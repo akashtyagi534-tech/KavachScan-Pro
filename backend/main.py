@@ -25,7 +25,11 @@ app.add_middleware(
 )
 
 DB_PATH = os.environ.get("DB_PATH", "kavachscan.db")
-ADMIN_PIN = os.environ.get("ADMIN_PIN", "998877")
+ADMIN_PIN = os.environ.get("ADMIN_PIN", "").strip()
+
+def verify_admin_pin(pin: str):
+    if not ADMIN_PIN or not pin or pin.strip() != ADMIN_PIN:
+        raise HTTPException(status_code=401, detail="Invalid or unconfigured Master Admin PIN")
 
 def get_db():
     conn = sqlite3.connect(DB_PATH)
@@ -273,8 +277,7 @@ async def ai_security_advisor(payload: AiAdvisorPayload):
 
 @app.post("/api/admin/system-config")
 def update_admin_config(payload: AdminConfigPayload):
-    if payload.pin != ADMIN_PIN:
-        raise HTTPException(status_code=401, detail="Invalid Admin PIN")
+    verify_admin_pin(payload.pin)
     conn = get_db()
     conn.execute(
         """UPDATE admin_config SET active_ai_model = ?, custom_ai_endpoint = ?,
@@ -288,8 +291,7 @@ def update_admin_config(payload: AdminConfigPayload):
 
 @app.get("/api/admin/red-alerts")
 def get_admin_red_alerts(pin: str):
-    if pin != ADMIN_PIN:
-        raise HTTPException(status_code=401, detail="Invalid Admin PIN")
+    verify_admin_pin(pin)
     conn = get_db()
     alerts = conn.execute("SELECT * FROM red_alert_scans ORDER BY id DESC LIMIT 200").fetchall()
     users = conn.execute("SELECT id, full_name, mobile, email, vulnerable_scans_count, daily_scans_used, is_vip, created_at FROM users ORDER BY id DESC").fetchall()
@@ -304,8 +306,7 @@ def get_admin_red_alerts(pin: str):
 
 @app.get("/api/admin/export-pdf/{alert_id}")
 def export_alert_pdf(alert_id: int, pin: str):
-    if pin != ADMIN_PIN:
-        raise HTTPException(status_code=401, detail="Invalid Admin PIN")
+    verify_admin_pin(pin)
     conn = get_db()
     row = conn.execute("SELECT * FROM red_alert_scans WHERE id = ?", (alert_id,)).fetchone()
     conn.close()
