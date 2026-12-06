@@ -64,7 +64,7 @@ class _AuthScreenState extends State<AuthScreen> {
   final nameCtrl = TextEditingController(text: "Akash Tyagi");
   final mobileCtrl = TextEditingController(text: "9876543210");
   final emailCtrl = TextEditingController(text: "akash@kavachscan.pro");
-  final passCtrl = TextEditingController(text: "Kavach@2026");
+  final passCtrl = TextEditingController();
   String? errorMsg;
 
   Future<void> submit() async {

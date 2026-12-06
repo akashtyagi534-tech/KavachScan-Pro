@@ -182,7 +182,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                 final a = redAlerts[i];
                 final bugs = (a["findings"] as List<dynamic>?) ?? [];
                 return Card(
-                  color: Colors.red.shade900.withValues(alpha: 0.55),
+                  color: const Color(0x8CB71C1C),
                   margin: const EdgeInsets.only(bottom: 12),
                   child: ExpansionTile(
                     leading: const Icon(Icons.warning_amber_rounded, color: Colors.redAccent, size: 32),
