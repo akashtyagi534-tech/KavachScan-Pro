@@ -166,6 +166,31 @@ server {{
         "5. Add `network_security_config.xml` and `proguard-rules.pro` to Android release builds.\n"
     )
 
+    gitignore_hardening = (
+        "# KavachScan Secret-Shield .gitignore\n"
+        ".env\n.env.*\n*.pem\n*.key\n*.jks\n*.keystore\n"
+        "google-services.json\nfirebase*.json\nsecrets.json\n"
+    )
+    pre_commit_yaml = (
+        "# .pre-commit-config.yaml (gitleaks secret blocker)\n"
+        "repos:\n"
+        "  - repo: https://github.com/gitleaks/gitleaks\n"
+        "    rev: v8.21.2\n"
+        "    hooks:\n"
+        "      - id: gitleaks\n"
+    )
+    certin_playbook_md = (
+        f"# CERT-In 6-Hour Incident Response Playbook — {target_name}\n\n"
+        f"- **Generated (UTC):** {datetime.utcnow().isoformat()}Z\n"
+        f"- **Findings Audited:** {len(findings)}\n\n"
+        "## Action Timeline (CERT-In Directions 28.04.2022)\n"
+        "1. **T+00m Containment & Key Rotation:** Revoke leaked keys, block `/.env` and `/.git`, rotate JWT secrets.\n"
+        "2. **T+60m Access Control:** Apply server JWT (`exp` + `HS256`) and object ownership checks on API routes.\n"
+        "3. **T+120m Log Preservation:** Archive proxy, WAF, DB & auth logs with NTP/IST sync for >= 180 days.\n"
+        "4. **T+240m CERT-In Reporting:** Notify `incident@cert-in.org.in` within 6 hours if breach/data exposure confirmed.\n"
+        "5. **T+360m Verification:** Run gitleaks + KavachScan Re-Scan until 100/100 verified clean.\n"
+    )
+
     return {
         "fastapi_jwt_rbac_lock.py": fastapi_lock,
         "nodejs_express_jwt_lock": express_lock,
@@ -176,6 +201,9 @@ server {{
         "nginx_security_headers.conf": nginx_headers,
         "network_security_config.xml": android_nsc,
         "proguard-rules.pro": proguard_rules,
+        ".gitignore": gitignore_hardening,
+        ".pre-commit-config.yaml": pre_commit_yaml,
+        "CERTIN_6HR_INCIDENT_PLAYBOOK.md": certin_playbook_md,
         "README_DEPLOY_FIX.md": readme_md,
     }
 
@@ -661,6 +689,16 @@ def generate_dual_mode_pdf(
                 c.drawString(52, y, f"Patch: {fix_line}")
                 y -= 20
 
+        c.setFillColor(colors.HexColor("#06090F"))
+        c.rect(40, 82, w - 80, 62, fill=1, stroke=0)
+        c.setFillColor(colors.HexColor("#00D9F5"))
+        c.setFont("Helvetica-Bold", 9.5)
+        c.drawString(52, 128, f"CERT-IN 6-HOUR INCIDENT PLAYBOOK ({target_name[:40]})")
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica", 8.5)
+        c.drawString(52, 112, "1) Rotate exposed keys & JWT secrets immediately; lock /.env, /.git, GraphQL & CORS.")
+        c.drawString(52, 99, "2) Preserve reverse-proxy, WAF & auth logs for >=180 days; report to incident@cert-in.org.in within 6h if compromised.")
+
         c.save()
         buf.seek(0)
         return buf.read()
@@ -715,6 +753,17 @@ def generate_dual_mode_pdf(
             c.setFillColor(colors.HexColor("#374151"))
             c.drawString(54, y, f"Business Impact: {str(f.get('attack_risk_en') or '')[:82]}")
             y -= 22
+
+    if y < 140:
+        c.showPage()
+    c.setFillColor(colors.HexColor("#0B1220"))
+    c.rect(40, 62, w - 80, 52, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#00D9F5"))
+    c.setFont("Helvetica-Bold", 9.5)
+    c.drawString(52, 99, f"CERT-In 6-Hour Incident Response Readiness ({target_name[:38]})")
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica", 8.5)
+    c.drawString(52, 83, "Rotate leaked keys at T+0h | Preserve logs >=180 days | Report incident@cert-in.org.in within 6h if breached.")
 
     c.save()
     buf.seek(0)
@@ -781,6 +830,20 @@ def generate_client_review_pdf(
             fix_line = str(f.get("remediation_code") or "Apply server JWT + TLS/manifest hardening").replace("\n", " ")[:78]
             c.drawString(54, y, f"Fix Action: {fix_line}")
             y -= 20
+
+    # CERT-In 6-Hour Incident Response Playbook summary box + White-Label Signature Footer
+    if y < 165:
+        c.showPage()
+        y = h - 70
+    c.setFillColor(colors.HexColor("#0F172A"))
+    c.rect(40, 82, w - 80, 56, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#00D9F5"))
+    c.setFont("Helvetica-Bold", 9.5)
+    c.drawString(52, 123, f"CERT-IN 6-HOUR INCIDENT PLAYBOOK & SECRET-SHIELD ({target_name[:36]})")
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica", 8.2)
+    c.drawString(52, 108, "T+0h: Rotate keys & lock /.env/.git + gitleaks | T+2h: Preserve logs >=180 days (CERT-In Directions).")
+    c.drawString(52, 95, "T+4h: Escalate verified breach to incident@cert-in.org.in within 6 hours | T+6h: Re-scan verification.")
 
     # White-Label Verified Consultant Signature Footer
     c.setFillColor(colors.HexColor("#06090F"))

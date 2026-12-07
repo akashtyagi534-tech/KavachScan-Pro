@@ -378,6 +378,43 @@ async def audit_website_detailed(
     if tls_info.get("valid"):
         tech_stack.append(f"{tls_info.get('tls_version')} ({tls_info.get('issuer')})")
 
+    raw_set_cookies: list[str] = []
+    if "resp" in locals():
+        try:
+            raw_set_cookies = resp.headers.get_list("set-cookie", split_commas=False)
+        except Exception:
+            sc_one = resp.headers.get("set-cookie")
+            raw_set_cookies = [sc_one] if sc_one else []
+
+    try:
+        from scanner.auto_deep_engine import run_auto_web_deep_audit
+        deep_pack = await run_auto_web_deep_audit(
+            target_url=str(resp.url) if "resp" in locals() else target_url,
+            headers_lower=headers_lower,
+            html=html if "html" in locals() else "",
+            set_cookies=raw_set_cookies,
+            existing_findings=findings,
+            extracted_urls=extracted_urls,
+            auth_headers=auth_headers,
+        )
+        findings = deep_pack.get("findings", findings)
+        extracted_urls = deep_pack.get("extracted_urls", extracted_urls)
+        stack_info = deep_pack.get("stack_info") or {}
+        certin_playbook = deep_pack.get("certin_playbook") or {}
+        extra_telem = deep_pack.get("extra_telemetry") or {}
+    except Exception:
+        stack_info = {"badges": []}
+        certin_playbook = {}
+        extra_telem = {}
+
+    merged_badges: list[str] = []
+    for b in (stack_info.get("badges") or []) + tech_stack:
+        if b and b not in merged_badges:
+            merged_badges.append(b)
+
+    crit_count = sum(1 for f in findings if f.get("severity") == "Critical")
+    secret_hits = sum(1 for f in findings if "Secret" in f.get("category", "") or "JWT" in f.get("category", ""))
+
     xray_modules = {
         "server_origin": {
             "hostname": host,
@@ -386,7 +423,8 @@ async def audit_website_detailed(
             "waf": waf_detected,
             "ssl_active": ssl_active,
             "tls": tls_info,
-            "tech_stack": tech_stack or ["Live HTTP/TLS X-Ray"],
+            "tech_stack": merged_badges or ["Live HTTP/TLS X-Ray"],
+            "stack_details": stack_info,
         },
         "github_public_audit": {
             "is_public": is_github_public,
@@ -404,7 +442,7 @@ async def audit_website_detailed(
         },
         "data_leak_check": {
             "all_data_exposed": crit_count > 0,
-            "cors_wildcard": cors_wildcard,
+            "cors_wildcard": cors_wildcard or bool(extra_telem.get("cors_reflection")),
             "firebase_open_db": any("firebaseio.com" in u for u in extracted_urls),
             "verdict_hi": (
                 "गंभीर खतरा! संवेदनशील कॉन्फ़िग या पब्लिक पाथ खुले मिले हैं।"
@@ -422,6 +460,9 @@ async def audit_website_detailed(
             "extracted_api_urls": extracted_urls,
             "hardcoded_keys_found": secret_hits,
         },
+        "tech_stack_badges": stack_info.get("badges") or [],
+        "certin_playbook": certin_playbook,
+        "auto_deep": extra_telem,
     }
 
     return {"findings": findings, "xray_modules": xray_modules}

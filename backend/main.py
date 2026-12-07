@@ -15,6 +15,11 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from scanner.apk_obb_analyzer import analyze_archive_bundle_detailed
+from scanner.auto_deep_engine import (
+    enrich_findings_and_report,
+    run_auto_apk_deep_audit,
+    run_auto_web_deep_audit,
+)
 from scanner.checks_500_registry import evaluate_audit_500, get_catalog_500
 from scanner.defense_generator import (
     build_client_poc_blueprint,
@@ -61,7 +66,7 @@ from scanner.voice_ai import (
 )
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, normalize_url
 
-app = FastAPI(title="KavachScan Pro Max Cyber-Audit & Defense API", version="3.5.0")
+app = FastAPI(title="KavachScan Pro Max Cyber-Audit & Defense API", version="3.6.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -781,7 +786,7 @@ def health():
     return {
         "status": "lockdown" if cfg.get("emergency_lockdown") == 1 else "online",
         "service": "KavachScan Pro Max",
-        "version": "3.5.0",
+        "version": "3.6.0",
         "tools_available": len(TOOLS_CATALOG),
         "timestamp": datetime.utcnow().isoformat(),
     }
@@ -833,8 +838,8 @@ async def app_latest_release():
     env_client = os.environ.get("CLIENT_APK_URL", "").strip()
     env_admin = os.environ.get("ADMIN_APK_URL", "").strip()
 
-    latest_version = env_ver or "3.5.0"
-    release_notes = "Custom Shield Icons, Hacker-Eye Deep X-Ray Crawler, Live Traffic Sandbox, Client Radar & Deal Closer CRM."
+    latest_version = env_ver or "3.6.0"
+    release_notes = "Autonomous Background Deep-Audit Engine (Tech Stack Badges, Cookie/CORS/GraphQL/JWT/IDOR, APK WebView/Ad-SDK/Pinning & CERT-In Playbook) + 500-Check Audit."
     client_url = env_client
     admin_url = env_admin
     release_html = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases"
@@ -1015,6 +1020,10 @@ async def scan_audit_500_endpoint(payload: Audit500Payload):
             pass
 
     full_audit = evaluate_audit_500(target, telemetry)
+    xm = telemetry.get("xray_modules") or {}
+    full_audit["tech_stack_badges"] = xm.get("tech_stack_badges") or ((xm.get("server_origin") or {}).get("tech_stack") or [])[:6]
+    if xm.get("certin_playbook"):
+        full_audit["certin_playbook"] = xm["certin_playbook"]
     _record_telemetry(
         event_type="audit_500",
         target_name=target,
@@ -1049,6 +1058,9 @@ async def scan_website_endpoint(payload: WebScanPayload):
         detailed["findings"],
         xray_modules=detailed["xray_modules"],
     )
+    report["tech_stack_badges"] = detailed["xray_modules"].get("tech_stack_badges") or (detailed["xray_modules"].get("server_origin", {}).get("tech_stack") or [])[:6]
+    if detailed["xray_modules"].get("certin_playbook"):
+        report["certin_playbook"] = detailed["xray_modules"]["certin_playbook"]
     report["audit_500_summary"] = _summarize_audit_500(
         payload.url.strip(),
         {"findings": detailed["findings"], "xray_modules": detailed["xray_modules"], "is_apk": False},
@@ -1080,12 +1092,17 @@ async def scan_file_endpoint(
     if scan_mode == "EOF Inspector":
         findings = analyze_eof(content, fname)
         xray_modules = {"reverse_engineering": {"manifest_flags": ["EOF Binary Inspector"], "extracted_api_urls": [], "hardcoded_keys_found": 0}}
+        apk_deep = {"findings": findings, "xray_modules": xray_modules, "stack_info": {"badges": ["EOF Binary"]}, "certin_playbook": {}, "extra_telemetry": {}}
     else:
         detailed = analyze_archive_bundle_detailed(content, fname)
-        findings = detailed["findings"]
-        xray_modules = detailed["xray_modules"]
+        apk_deep = run_auto_apk_deep_audit(content, fname, detailed["findings"], detailed["xray_modules"])
+        findings = apk_deep["findings"]
+        xray_modules = apk_deep["xray_modules"]
 
     report = evaluate_and_record(user_name, user_mobile, user_email, scan_mode, fname, findings, xray_modules=xray_modules)
+    report["tech_stack_badges"] = xray_modules.get("tech_stack_badges") or ((xray_modules.get("server_origin") or {}).get("tech_stack") or [])[:6]
+    if apk_deep.get("certin_playbook"):
+        report["certin_playbook"] = apk_deep["certin_playbook"]
     report["file_metadata"] = {
         "filename": fname,
         "size_bytes": meta["total_bytes"],
@@ -1097,7 +1114,7 @@ async def scan_file_endpoint(
     }
     report["audit_500_summary"] = _summarize_audit_500(
         fname,
-        {"findings": findings, "xray_modules": xray_modules, "is_apk": True},
+        {"findings": findings, "xray_modules": xray_modules, "extra_telemetry": apk_deep.get("extra_telemetry", {}), "is_apk": True},
     )
     return report
 
@@ -1127,6 +1144,21 @@ async def deep_hacker_xray_endpoint(payload: DeepHackerXrayPayload):
             threat_score=0,
         )
         raise HTTPException(status_code=500, detail=f"Deep X-Ray failed: {exc}")
+
+    # Run autonomous v3.6.0 stack, CORS-reflection, Cookie, GraphQL, JWT & IDOR pass cleanly
+    try:
+        auto_deep = await run_auto_web_deep_audit(
+            target_url=payload.url.strip(),
+            existing_findings=xray_res.get("findings") or [],
+            extracted_urls=xray_res.get("discovered_api_routes") or [],
+            auth_headers=session_hdrs or None,
+        )
+        xray_res["findings"] = auto_deep["findings"]
+        xray_res["tech_stack_badges"] = (auto_deep.get("stack_info") or {}).get("badges") or []
+        xray_res["certin_playbook"] = auto_deep.get("certin_playbook") or {}
+        xray_res["extra_telemetry"] = auto_deep.get("extra_telemetry") or {}
+    except Exception:
+        pass
 
     findings = xray_res.get("findings") or []
     score = int(xray_res.get("security_score", 100))

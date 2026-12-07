@@ -887,11 +887,18 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       final score =
           math.max(0, 100 - (crit * 30 + high * 20 + med * 10 + low * 5));
 
+      final fallbackBadges = <String>[
+        if ((respHeaders["server"] ?? "").isNotEmpty) respHeaders["server"]!,
+        if ((respHeaders["x-powered-by"] ?? "").isNotEmpty)
+          respHeaders["x-powered-by"]!,
+        sslActive ? "HTTPS / TLS" : "Plain HTTP",
+      ];
       final scanData = <String, dynamic>{
         "target_name": rawUrl,
         "target_type": "Live Website X-Ray",
         "security_score": score,
         "is_100_percent_safe": findings.isEmpty,
+        "tech_stack_badges": fallbackBadges,
         "summary": {
           "critical": crit,
           "high": high,
@@ -901,12 +908,13 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         },
         "findings": findings,
         "xray_modules": {
+          "tech_stack_badges": fallbackBadges,
           "server_origin": {
             "hostname": host,
             "server_ip": resolvedIp,
             "cloud_provider": respHeaders["server"] ?? "Origin Server",
             "ssl_active": sslActive,
-            "tech_stack": ["On-Device Live HTTP X-Ray"],
+            "tech_stack": fallbackBadges,
           },
           "github_public_audit": {
             "is_public": rawUrl.contains("github.com"),
@@ -1790,7 +1798,13 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   void showFixCodeModal(Map<String, dynamic> f) {
     HapticFeedback.mediumImpact();
     final hi = widget.isHindi;
-    final fixCode = (f["remediation_code"] ??
+    final title = (hi
+            ? (f["title_hi"] ?? f["title_en"])
+            : (f["title_en"] ?? f["title_hi"]))
+        .toString();
+    final cat = (f["category"] ?? "Security").toString();
+    final fixCode = (f["fix_code"] ??
+            f["remediation_code"] ??
             "# Restrict public access and move secrets to server .env")
         .toString();
     showModalBottomSheet(
@@ -1800,7 +1814,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       builder: (ctx) => Padding(
         padding: const EdgeInsets.all(16),
         child: FrostedGlassCard(
-          padding: const EdgeInsets.all(22),
+          padding: const EdgeInsets.all(20),
           borderColor: kElectricEmerald,
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1812,9 +1826,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      hi ? "1-Click Auto-Fix Patch Code" : "1-Click Fix Code",
+                      hi ? "1-Click Contextual Auto-Fix" : "1-Click Contextual Fix",
                       style: const TextStyle(
-                        fontSize: 16,
+                        fontSize: 15.5,
                         fontWeight: FontWeight.w800,
                         color: kElectricEmerald,
                       ),
@@ -1827,48 +1841,69 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 ],
               ),
               Text(
-                (hi
-                        ? (f["title_hi"] ?? f["title_en"])
-                        : (f["title_en"] ?? f["title_hi"]))
-                    .toString(),
-                style:
-                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                "$cat • $title",
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: kCyberCyan),
               ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF04070C),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0x6600F5A0)),
-                ),
-                child: SelectableText(
-                  fixCode,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                    color: kElectricEmerald,
-                    height: 1.45,
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 280),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF04070C),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0x6600F5A0)),
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      fixCode,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                        color: kElectricEmerald,
+                        height: 1.42,
+                      ),
+                    ),
                   ),
                 ),
               ),
               const SizedBox(height: 14),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: kElectricEmerald,
-                    foregroundColor: Colors.black,
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: kElectricEmerald,
+                        foregroundColor: Colors.black,
+                      ),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: fixCode));
+                        Navigator.pop(ctx);
+                        showKavachSnack(context, "Fix Code Copied ✅");
+                      },
+                      child: const Text("Copy Fix Code",
+                          style: TextStyle(fontWeight: FontWeight.w800)),
+                    ),
                   ),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: fixCode));
-                    Navigator.pop(ctx);
-                    showKavachSnack(context, "Fix Code Copied ✅");
-                  },
-                  child: const Text("Copy Fix Code (1-Click)",
-                      style: TextStyle(fontWeight: FontWeight.w800)),
-                ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kCyberCyan,
+                      side: const BorderSide(color: kCyberCyan),
+                    ),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      askAiSecurityCopilot(
+                        presetQuestion:
+                            "Bhai '$title' ($cat) ko simple Hinglish mein samjhao aur iska fix explain karo.",
+                        autoSpeak: true,
+                      );
+                    },
+                    icon: const Icon(Icons.volume_up_rounded, size: 17),
+                    label: const Text("Voice AI"),
+                  ),
+                ],
               ),
             ],
           ),
@@ -2901,6 +2936,10 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       "⚡ Storyboard & Ultra",
       "🔬 500 Checks (CHK-500)",
     ];
+    final rawBadges = (result?["tech_stack_badges"] as List<dynamic>?) ??
+        (xray["tech_stack_badges"] as List<dynamic>?) ??
+        (serverOrigin["tech_stack"] as List<dynamic>?) ??
+        const [];
 
     return Column(
       children: [
@@ -2951,6 +2990,47 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             ],
           ),
         ),
+
+        // Detected Tech Stack Badges (Cloudflare • FastAPI • React / APK Libs)
+        if (rawBadges.isNotEmpty)
+          SizedBox(
+            height: 28,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: rawBadges
+                  .take(6)
+                  .map(
+                    (b) => Container(
+                      margin: const EdgeInsets.only(right: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        color: kCyberCyan.withOpacity(0.12),
+                        border: Border.all(color: kCyberCyan.withOpacity(0.55)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.layers_rounded,
+                              size: 12, color: kCyberCyan),
+                          const SizedBox(width: 5),
+                          Text(
+                            b.toString(),
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: kCyberCyan,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ),
 
         // Voice Playback Controls (Play / Pause / Replay / Stop)
         if (_voice.lastSpokenText.isNotEmpty || _voice.isSpeaking)
@@ -3995,7 +4075,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     final sev = (f["severity"] ?? "Medium").toString().toUpperCase();
     final Color sevColor = sev.contains("CRIT")
         ? kAlertCrimson
-        : (sev.contains("HIGH") ? kAlertOrange : const Color(0xFFFACC15));
+        : (sev.contains("HIGH")
+            ? kAlertOrange
+            : (sev.contains("INFO") ? kCyberCyan : const Color(0xFFFACC15)));
     final title =
         (hi ? (f["title_hi"] ?? f["title_en"]) : (f["title_en"] ?? f["title_hi"]))
             .toString();

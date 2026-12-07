@@ -755,8 +755,48 @@ def _extract_telemetry_flags(target_name: str, telemetry: dict[str, Any]) -> set
             flags.add("open_supabase")
         if "s3" in title_l:
             flags.add("open_s3")
+        if "graphql" in title_l:
+            flags.add("open_graphql")
+        if "swagger" in title_l or "openapi" in title_l or "/docs" in title_l:
+            flags.add("open_swagger")
+        if "idor" in title_l or "ownership" in title_l or "object level auth" in title_l:
+            flags.add("idor_open")
+        if "jwt" in title_l or "alg=none" in title_l or "alg='none'" in title_l:
+            if "none" in title_l or "signature" in title_l:
+                flags.add("jwt_alg_none")
+            elif "exp" in title_l:
+                flags.add("jwt_no_exp")
+            else:
+                flags.add("jwt_priv_claim")
+        if "cookie" in title_l:
+            flags.add("cookie_flags")
+        if "banner" in title_l or "version" in title_l and "header" in title_l:
+            flags.add("server_leak")
+        if "webview" in title_l:
+            flags.add("apk_webview")
+        if "tracker" in title_l or "ad / tracking" in title_l:
+            flags.add("apk_high_perm")
         if "secret" in title_l or "api key" in title_l or "token" in title_l:
             flags.add("secret_key")
+
+    # v3.6.0 Auto Deep Engine telemetry signals
+    auto_deep = xray.get("auto_deep") or telemetry.get("extra_telemetry") or {}
+    if auto_deep.get("cors_reflection"):
+        flags.add("cors_wildcard")
+    if auto_deep.get("cookie_insecure"):
+        flags.add("cookie_flags")
+    if auto_deep.get("open_graphql"):
+        flags.add("open_graphql")
+    if auto_deep.get("open_swagger"):
+        flags.add("open_swagger")
+    if auto_deep.get("idor_open"):
+        flags.add("idor_open")
+    if auto_deep.get("server_banner"):
+        flags.add("server_leak")
+    if auto_deep.get("apk_webview_js"):
+        flags.add("apk_webview")
+    if auto_deep.get("apk_ad_sdks"):
+        flags.add("apk_high_perm")
 
     # Mobile rev engineering hints
     if rev.get("internal_ips"):
@@ -765,6 +805,8 @@ def _extract_telemetry_flags(target_name: str, telemetry: dict[str, Any]) -> set
         flags.add("apk_staging_url")
     if rev.get("weak_crypto_hits"):
         flags.add("apk_weak_crypto")
+    if rev.get("webview_risks"):
+        flags.add("apk_webview")
     if rev and rev.get("ssl_pinning_present") is False and rev.get("dex_files"):
         flags.add("apk_no_pinning")
     if not rev and not telemetry.get("is_apk"):
@@ -811,14 +853,31 @@ def evaluate_audit_500(target_name: str, telemetry: dict[str, Any] | None = None
                 else f"Mobile-specific forensic check ({c['title']}) applies to APK/OBB targets."
             )
         else:
-            # Find matching live finding context if present
+            # Find matching live finding context & custom fix_code if present
             matched_hint = ""
+            resolved_fix = c["fix_code"]
             for f in findings:
                 fl = str(f.get("title_en", "")).lower()
                 if any(w in fl for w in c["title"].lower().split()[:3] if len(w) > 3):
                     matched_hint = f" (Observed at {f.get('exact_location', target_name)})"
+                    custom_f = str(f.get("fix_code") or f.get("remediation_code") or "").strip()
+                    if len(custom_f) > len(resolved_fix):
+                        resolved_fix = custom_f
                     break
             detail = f"{status} exposure detected on '{target_name}' during live {cat} audit{matched_hint}. Apply fix patch below."
+            counts[status] += 1
+            row = {
+                "id": c["id"],
+                "title": c["title"],
+                "category": cat,
+                "status": status,
+                "detail": detail,
+                "fix_code": resolved_fix,
+            }
+            results.append(row)
+            if status in ("CRITICAL", "HIGH", "MEDIUM"):
+                failed_items.append(row)
+            continue
 
         counts[status] += 1
         row = {
