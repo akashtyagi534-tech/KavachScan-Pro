@@ -1,10 +1,18 @@
 import 'dart:convert';
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 const String kDefaultApiBase =
     "https://ais-pre-orps6lj7o4wiul54z5ok53-159986511094.asia-southeast1.run.app";
+
+const Color kObsidianBg = Color(0xFF06090F);
+const Color kMidnightNavy = Color(0xFF0B1220);
+const Color kElectricEmerald = Color(0xFF00F5A0);
+const Color kCyberCyan = Color(0xFF00D9F5);
+const Color kAlertCrimson = Color(0xFFFF2A5F);
+const Color kGlassBorder = Color(0x4000F5D4);
 
 void main() => runApp(const KavachAdminApp());
 
@@ -16,13 +24,52 @@ class KavachAdminApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'KavachScan Master Admin',
       theme: ThemeData.dark(useMaterial3: true).copyWith(
-        scaffoldBackgroundColor: const Color(0xFF070B14),
+        scaffoldBackgroundColor: kObsidianBg,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.redAccent,
+          seedColor: kAlertCrimson,
           brightness: Brightness.dark,
         ),
       ),
       home: const AdminHomeScreen(),
+    );
+  }
+}
+
+class AdminGlassCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final Color borderColor;
+
+  const AdminGlassCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(16),
+    this.borderColor = kGlassBorder,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+        child: Container(
+          padding: padding,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color(0x3316283E),
+                Color(0x1A09111C),
+              ],
+            ),
+            border: Border.all(color: borderColor, width: 1.1),
+          ),
+          child: child,
+        ),
+      ),
     );
   }
 }
@@ -42,9 +89,24 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   List<dynamic> redAlerts = [];
   List<dynamic> users = [];
   List<dynamic> keySlots = [
-    {"slot": 1, "name": "Primary Key Slot 1", "masked": "•••••••••••• (Server Env)", "active": true},
-    {"slot": 2, "name": "Backup Failover Key 2", "masked": "•••••••••••• (Server Env)", "active": false},
-    {"slot": 3, "name": "Backup Failover Key 3", "masked": "•••••••••••• (Server Env)", "active": false},
+    {
+      "slot": 1,
+      "name": "Primary Key Slot 1",
+      "masked": "•••••••••••• (Server Env)",
+      "active": true
+    },
+    {
+      "slot": 2,
+      "name": "Backup Failover Key 2",
+      "masked": "•••••••••••• (Server Env)",
+      "active": false
+    },
+    {
+      "slot": 3,
+      "name": "Backup Failover Key 3",
+      "masked": "•••••••••••• (Server Env)",
+      "active": false
+    },
   ];
 
   // Tab 3: AI API Keys & Model Control State
@@ -63,13 +125,15 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
 
   // Tab 4: 24x7 Watchdog & VIP License Keys State
   final telegramChatIdCtrl = TextEditingController();
-  final watchdogTargetsCtrl = TextEditingController(text: "https://example.com");
+  final watchdogTargetsCtrl =
+      TextEditingController(text: "https://example.com");
   bool watchdogEnabled = true;
   bool testingWatchdog = false;
   String? watchdogSummary;
   List<dynamic> vipKeys = [];
 
   Future<void> fetchAdminData() async {
+    HapticFeedback.lightImpact();
     final pin = pinCtrl.text.trim();
     if (pin.length < 4) {
       setState(() => authError = "Admin PIN must be at least 4 characters");
@@ -93,24 +157,36 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           if (data["key_slots"] != null) {
             keySlots = data["key_slots"] as List<dynamic>;
           }
-          activeAiModel = (cfg["active_ai_model"] ?? "gemini-2.5-flash").toString();
-          if (!["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.1-flash-lite", "gemini-4-hydrogen"].contains(activeAiModel)) {
+          activeAiModel =
+              (cfg["active_ai_model"] ?? "gemini-2.5-flash").toString();
+          if (![
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-3.1-flash-lite",
+            "gemini-4-hydrogen"
+          ].contains(activeAiModel)) {
             activeAiModel = "gemini-2.5-flash";
           }
-          customEndpointCtrl.text = (cfg["custom_ai_endpoint"] ?? "").toString();
+          customEndpointCtrl.text =
+              (cfg["custom_ai_endpoint"] ?? "").toString();
           failoverEnabled = cfg["failover_enabled"] != false;
-          dailyFreeScans = (cfg["daily_free_scans"] is int) ? cfg["daily_free_scans"] as int : 5;
+          dailyFreeScans = (cfg["daily_free_scans"] is int)
+              ? cfg["daily_free_scans"] as int
+              : 5;
           vipPaywallEnabled = cfg["vip_paywall_enabled"] == true;
-          telegramChatIdCtrl.text = (cfg["telegram_chat_id"] ?? "").toString();
+          telegramChatIdCtrl.text =
+              (cfg["telegram_chat_id"] ?? "").toString();
           watchdogEnabled = cfg["watchdog_enabled"] != false;
-          final targets = (cfg["watchdog_targets"] as List<dynamic>?) ?? ["https://example.com"];
+          final targets = (cfg["watchdog_targets"] as List<dynamic>?) ??
+              ["https://example.com"];
           watchdogTargetsCtrl.text = targets.join(", ");
           vipKeys = (cfg["vip_license_keys"] as List<dynamic>?) ?? [];
         });
         return;
       } else {
         final errData = jsonDecode(res.body);
-        setState(() => authError = (errData["detail"] ?? "Invalid Master Admin PIN").toString());
+        setState(() => authError =
+            (errData["detail"] ?? "Invalid Master Admin PIN").toString());
       }
     } catch (e) {
       setState(() => authError = "Connection error: $e");
@@ -120,6 +196,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   }
 
   Future<void> saveAiAndSystemConfig() async {
+    HapticFeedback.lightImpact();
     setState(() {
       savingConfig = true;
       configStatusMsg = null;
@@ -127,7 +204,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     try {
       final res = await http
           .post(
-            Uri.parse("$kDefaultApiBase/api/admin/system-config?pin=${pinCtrl.text.trim()}"),
+            Uri.parse(
+                "$kDefaultApiBase/api/admin/system-config?pin=${pinCtrl.text.trim()}"),
             headers: {"Content-Type": "application/json"},
             body: jsonEncode({
               "pin": pinCtrl.text.trim(),
@@ -153,10 +231,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
         key1Ctrl.clear();
         key2Ctrl.clear();
         key3Ctrl.clear();
-        setState(() => configStatusMsg = "Saved ✅ AI Keys (Masked on Server), Model & Failover updated!");
+        setState(() => configStatusMsg =
+            "Saved ✅ AI Keys (Masked on Server), Model & Failover updated!");
         await fetchAdminData();
       } else {
-        setState(() => configStatusMsg = "Error saving configuration (${res.statusCode})");
+        setState(() => configStatusMsg =
+            "Error saving configuration (${res.statusCode})");
       }
     } catch (e) {
       setState(() => configStatusMsg = "Network error saving config: $e");
@@ -166,6 +246,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   }
 
   Future<void> testAiConnectionLive() async {
+    HapticFeedback.lightImpact();
     setState(() {
       testingAi = true;
       aiTestResultLabel = null;
@@ -173,7 +254,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     try {
       final res = await http
           .post(
-            Uri.parse("$kDefaultApiBase/api/admin/test-ai?pin=${pinCtrl.text.trim()}"),
+            Uri.parse(
+                "$kDefaultApiBase/api/admin/test-ai?pin=${pinCtrl.text.trim()}"),
             headers: {"Content-Type": "application/json"},
             body: jsonEncode({
               "pin": pinCtrl.text.trim(),
@@ -187,17 +269,20 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             "${data['status_label'] ?? (data['connected'] == true ? 'Connected ✅' : 'Invalid Key ❌')} — ${data['used_slot'] ?? data['detail'] ?? ''}";
       });
     } catch (e) {
-      setState(() => aiTestResultLabel = "Invalid Key / Connection Error ❌ ($e)");
+      setState(() =>
+          aiTestResultLabel = "Invalid Key / Connection Error ❌ ($e)");
     } finally {
       if (mounted) setState(() => testingAi = false);
     }
   }
 
   Future<void> generateNewVipLicenseKey() async {
+    HapticFeedback.lightImpact();
     try {
       final res = await http
           .post(
-            Uri.parse("$kDefaultApiBase/api/admin/generate-vip-key?pin=${pinCtrl.text.trim()}"),
+            Uri.parse(
+                "$kDefaultApiBase/api/admin/generate-vip-key?pin=${pinCtrl.text.trim()}"),
             headers: {"Content-Type": "application/json"},
             body: jsonEncode({"pin": pinCtrl.text.trim()}),
           )
@@ -212,6 +297,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   }
 
   Future<void> runLiveWatchdogTest() async {
+    HapticFeedback.lightImpact();
     setState(() {
       testingWatchdog = true;
       watchdogSummary = null;
@@ -219,14 +305,16 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     try {
       final res = await http
           .post(
-            Uri.parse("$kDefaultApiBase/api/admin/test-watchdog?pin=${pinCtrl.text.trim()}"),
+            Uri.parse(
+                "$kDefaultApiBase/api/admin/test-watchdog?pin=${pinCtrl.text.trim()}"),
             headers: {"Content-Type": "application/json"},
             body: jsonEncode({"pin": pinCtrl.text.trim()}),
           )
           .timeout(const Duration(seconds: 15));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
-        setState(() => watchdogSummary = (data["summary_hi"] ?? "Watchdog scan complete ✅").toString());
+        setState(() => watchdogSummary =
+            (data["summary_hi"] ?? "Watchdog scan complete ✅").toString());
       }
     } catch (e) {
       setState(() => watchdogSummary = "Watchdog test error: $e");
@@ -239,33 +327,44 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     HapticFeedback.mediumImpact();
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF0F1624),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
+      backgroundColor: Colors.transparent,
       builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.record_voice_over, size: 48, color: Colors.amberAccent),
-            const SizedBox(height: 12),
-            const Text(
-              "Master Admin Voice Briefing",
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.redAccent),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              (f["voice_narration_hi"] ?? f["attack_risk_hi"] ?? "").toString(),
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 15, height: 1.5),
-            ),
-            const SizedBox(height: 20),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text("Close"),
-            ),
-          ],
+        padding: const EdgeInsets.all(16),
+        child: AdminGlassCard(
+          borderColor: kAlertCrimson,
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.record_voice_over,
+                  size: 48, color: kAlertCrimson),
+              const SizedBox(height: 12),
+              const Text(
+                "Master Admin Voice Briefing",
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: kAlertCrimson,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                (f["voice_narration_hi"] ?? f["attack_risk_hi"] ?? "")
+                    .toString(),
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 15, height: 1.5),
+              ),
+              const SizedBox(height: 20),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: kAlertCrimson,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text("Close"),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -275,46 +374,109 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   Widget build(BuildContext context) {
     if (!unlocked) {
       return Scaffold(
-        appBar: AppBar(title: const Text("KavachScan Master Admin")),
-        body: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.admin_panel_settings, size: 68, color: Colors.redAccent),
-              const SizedBox(height: 16),
-              const Text(
-                "KavachScan Red-Alert Master Control",
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: pinCtrl,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: "Enter Master Admin PIN / Password",
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              if (authError != null) ...[
-                const SizedBox(height: 10),
-                Text(authError!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
+        body: Container(
+          decoration: const BoxDecoration(
+            gradient: RadialGradient(
+              center: Alignment(0, -0.5),
+              radius: 1.3,
+              colors: [
+                Color(0xFF1F0E1C),
+                kMidnightNavy,
+                kObsidianBg,
               ],
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Colors.redAccent,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+          ),
+          child: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: AdminGlassCard(
+                  borderColor: kAlertCrimson,
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: const Color(0x28FF2A5F),
+                          border: Border.all(color: kAlertCrimson),
+                        ),
+                        child: const Icon(
+                          Icons.admin_panel_settings_rounded,
+                          size: 48,
+                          color: kAlertCrimson,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      const Text(
+                        "KavachScan Pro Max",
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        "RED-ALERT MASTER ADMIN CONTROL",
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 1.5,
+                          color: kAlertCrimson,
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      TextField(
+                        controller: pinCtrl,
+                        obscureText: true,
+                        decoration: InputDecoration(
+                          prefixIcon: const Icon(Icons.key_rounded,
+                              color: kAlertCrimson),
+                          labelText: "Enter Master Admin PIN / Password",
+                          filled: true,
+                          fillColor: const Color(0x6606090F),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                        ),
+                        onSubmitted: (_) => fetchAdminData(),
+                      ),
+                      if (authError != null) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          authError!,
+                          style: const TextStyle(
+                            color: kAlertCrimson,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 18),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: kAlertCrimson,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                          ),
+                          onPressed: loading ? null : fetchAdminData,
+                          icon: const Icon(Icons.lock_open_rounded),
+                          label: Text(
+                            loading
+                                ? "Verifying PIN..."
+                                : "Unlock Master Admin Panel",
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  onPressed: loading ? null : fetchAdminData,
-                  icon: const Icon(Icons.lock_open),
-                  label: Text(loading ? "Verifying PIN..." : "Unlock Master Admin Panel"),
                 ),
               ),
-            ],
+            ),
           ),
         ),
       );
@@ -323,11 +485,23 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     return DefaultTabController(
       length: 4,
       child: Scaffold(
+        backgroundColor: kObsidianBg,
         appBar: AppBar(
-          title: const Text("KavachScan Red-Alert Admin"),
-          actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: fetchAdminData)],
+          backgroundColor: kMidnightNavy,
+          title: const Text(
+            "KavachScan Master Admin",
+            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+          ),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh_rounded, color: kCyberCyan),
+              onPressed: fetchAdminData,
+            )
+          ],
           bottom: TabBar(
             isScrollable: true,
+            indicatorColor: kElectricEmerald,
+            labelColor: kElectricEmerald,
             tabs: [
               Tab(text: "1. RED ALERTS (${redAlerts.length})"),
               Tab(text: "2. Users (${users.length})"),
@@ -336,273 +510,456 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             ],
           ),
         ),
-        body: TabBarView(
-          children: [
-            // TAB 1: RED ALERTS FEED (ZERO-NOISE RULE)
-            redAlerts.isEmpty
-                ? const Center(child: Text("Zero Red Alerts — All recent scans are 100% clean."))
-                : ListView.builder(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: redAlerts.length,
-                    itemBuilder: (_, i) {
-                      final a = redAlerts[i];
-                      final bugs = (a["findings"] as List<dynamic>?) ?? [];
-                      return Card(
-                        color: const Color(0x8CB71C1C),
-                        margin: const EdgeInsets.only(bottom: 12),
-                        child: ExpansionTile(
-                          leading: const Icon(Icons.warning_amber_rounded, color: Colors.redAccent, size: 32),
-                          title: Text(
-                            "${a["target_name"]} (${a["target_type"]})",
-                            style: const TextStyle(fontWeight: FontWeight.bold),
+        body: Container(
+          decoration: const BoxDecoration(
+            gradient: RadialGradient(
+              center: Alignment(0, -0.5),
+              radius: 1.3,
+              colors: [
+                Color(0xFF0E2231),
+                kMidnightNavy,
+                kObsidianBg,
+              ],
+            ),
+          ),
+          child: TabBarView(
+            children: [
+              // TAB 1: RED ALERTS FEED (ZERO-NOISE RULE)
+              redAlerts.isEmpty
+                  ? const Center(
+                      child: Text(
+                        "Zero Red Alerts — All recent scans are 100% clean.",
+                        style: TextStyle(color: kElectricEmerald),
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(14),
+                      itemCount: redAlerts.length,
+                      itemBuilder: (_, i) {
+                        final a = redAlerts[i];
+                        final bugs = (a["findings"] as List<dynamic>?) ?? [];
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: AdminGlassCard(
+                            borderColor: kAlertCrimson,
+                            padding: EdgeInsets.zero,
+                            child: ExpansionTile(
+                              leading: const Icon(
+                                Icons.warning_amber_rounded,
+                                color: kAlertCrimson,
+                                size: 30,
+                              ),
+                              title: Text(
+                                "${a["target_name"]} (${a["target_type"]})",
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w800),
+                              ),
+                              subtitle: Text(
+                                "By: ${a["user_name"]} | ${a["user_mobile"]}\nEmail: ${a["user_email"]} | Score: ${a["security_score"]}/100",
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              children: bugs
+                                  .map(
+                                    (b) => ListTile(
+                                      title: Text(
+                                        "[${b["severity"]}] ${b["title_hi"] ?? b["title_en"]}",
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                      subtitle: Text(
+                                        "Location: ${b["exact_location"]}\n${b["attack_risk_hi"] ?? b["attack_risk_en"]}",
+                                        style: const TextStyle(fontSize: 12),
+                                      ),
+                                      trailing: IconButton(
+                                        icon: const Icon(
+                                          Icons.volume_up_rounded,
+                                          color: kCyberCyan,
+                                        ),
+                                        onPressed: () => showVoiceAlertModal(
+                                            Map<String, dynamic>.from(
+                                                b as Map)),
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
                           ),
-                          subtitle: Text(
-                            "By: ${a["user_name"]} | ${a["user_mobile"]}\nEmail: ${a["user_email"]} | Score: ${a["security_score"]}/100",
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          children: bugs
-                              .map(
-                                (b) => ListTile(
-                                  title: Text("[${b["severity"]}] ${b["title_hi"] ?? b["title_en"]}"),
-                                  subtitle: Text("Location: ${b["exact_location"]}\n${b["attack_risk_hi"] ?? b["attack_risk_en"]}"),
-                                  trailing: IconButton(
-                                    icon: const Icon(Icons.volume_up, color: Colors.amberAccent),
-                                    onPressed: () => showVoiceAlertModal(Map<String, dynamic>.from(b as Map)),
-                                  ),
-                                ),
-                              )
-                              .toList(),
+                        );
+                      },
+                    ),
+
+              // TAB 2: REGISTERED USERS
+              ListView.builder(
+                padding: const EdgeInsets.all(14),
+                itemCount: users.length,
+                itemBuilder: (_, i) {
+                  final u = users[i];
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: AdminGlassCard(
+                      padding: const EdgeInsets.all(8),
+                      child: ListTile(
+                        leading: const CircleAvatar(
+                          backgroundColor: Color(0x2400F5A0),
+                          child:
+                              Icon(Icons.person_rounded, color: kElectricEmerald),
                         ),
-                      );
-                    },
-                  ),
+                        title: Text(
+                          "${u["full_name"]} • ${u["mobile"]}",
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          "Email: ${u["email"]}\nRed-Alert Scans: ${u["vulnerable_scans_count"]} | VIP: ${u["is_vip"] == true ? 'YES 👑' : 'Free'}",
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
 
-            // TAB 2: REGISTERED USERS
-            ListView.builder(
-              padding: const EdgeInsets.all(12),
-              itemCount: users.length,
-              itemBuilder: (_, i) {
-                final u = users[i];
-                return Card(
-                  child: ListTile(
-                    leading: const CircleAvatar(child: Icon(Icons.person)),
-                    title: Text("${u["full_name"]} • ${u["mobile"]}"),
-                    subtitle: Text(
-                      "Email: ${u["email"]}\nRed-Alert Scans: ${u["vulnerable_scans_count"]} | VIP: ${u["is_vip"] == true ? 'YES 👑' : 'Free'}",
+              // TAB 3: 3-KEY AI API MANAGER, AUTOMATIC FAILOVER & MODEL SWITCHER
+              ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  AdminGlassCard(
+                    borderColor: kCyberCyan,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "Dynamic 3-Slot AI Key Manager (No-Rebuild Failover)",
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: kElectricEmerald,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          "Keys are stored securely on the backend and masked as ••••••••. If Slot 1 hits rate limits, the server automatically fails over to Slot 2 & Slot 3.",
+                          style: TextStyle(fontSize: 12, color: Colors.white70),
+                        ),
+                        const SizedBox(height: 12),
+                        ...keySlots.map(
+                          (slot) => Card(
+                            color: const Color(0xFF0B1422),
+                            child: ListTile(
+                              dense: true,
+                              leading: Icon(
+                                Icons.vpn_key_rounded,
+                                color: slot["active"] == true
+                                    ? kElectricEmerald
+                                    : Colors.grey,
+                              ),
+                              title: Text("${slot['name']}"),
+                              subtitle: Text(
+                                "Server Status: ${slot['masked']}",
+                                style: const TextStyle(fontFamily: 'monospace'),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: key1Ctrl,
+                          obscureText: true,
+                          decoration: const InputDecoration(
+                            labelText: "Update Primary AI API Key (Slot 1)",
+                            hintText:
+                                "•••••••• (Leave blank to keep current key)",
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: key2Ctrl,
+                          obscureText: true,
+                          decoration: const InputDecoration(
+                            labelText:
+                                "Update Backup AI Key 2 (Auto-Failover Slot 2)",
+                            hintText:
+                                "•••••••• (Leave blank to keep current key)",
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: key3Ctrl,
+                          obscureText: true,
+                          decoration: const InputDecoration(
+                            labelText:
+                                "Update Backup AI Key 3 (Auto-Failover Slot 3)",
+                            hintText:
+                                "•••••••• (Leave blank to keep current key)",
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        DropdownButtonFormField<String>(
+                          value: activeAiModel,
+                          decoration: const InputDecoration(
+                            labelText: "Active AI Security Expert Model",
+                            border: OutlineInputBorder(),
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: "gemini-2.5-flash",
+                              child: Text(
+                                  "gemini-2.5-flash (Fast Hinglish Copilot)"),
+                            ),
+                            DropdownMenuItem(
+                              value: "gemini-2.5-pro",
+                              child: Text(
+                                  "gemini-2.5-pro (Deep Reverse-Eng Reasoning)"),
+                            ),
+                            DropdownMenuItem(
+                              value: "gemini-3.1-flash-lite",
+                              child: Text(
+                                  "gemini-3.1-flash-lite (Ultra Low Latency)"),
+                            ),
+                            DropdownMenuItem(
+                              value: "gemini-4-hydrogen",
+                              child: Text(
+                                  "gemini-4-hydrogen (Default Server Alias)"),
+                            ),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setState(() => activeAiModel = v);
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                        SwitchListTile(
+                          value: failoverEnabled,
+                          activeColor: kElectricEmerald,
+                          onChanged: (v) =>
+                              setState(() => failoverEnabled = v),
+                          title: const Text(
+                              "Automatic 3-Key Failover (Zero Downtime)"),
+                          subtitle: const Text(
+                              "Auto-switch Key 1 → Key 2 → Key 3 on quota limit"),
+                        ),
+                        if (configStatusMsg != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            configStatusMsg!,
+                            style: const TextStyle(
+                              color: kElectricEmerald,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                        if (aiTestResultLabel != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            aiTestResultLabel!,
+                            style: const TextStyle(
+                              color: kCyberCyan,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: kElectricEmerald,
+                                  foregroundColor: Colors.black,
+                                ),
+                                onPressed: savingConfig
+                                    ? null
+                                    : saveAiAndSystemConfig,
+                                icon: const Icon(Icons.save_rounded),
+                                label: Text(
+                                  savingConfig ? "Saving..." : "Save AI Config",
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: kCyberCyan,
+                                  side: const BorderSide(color: kCyberCyan),
+                                ),
+                                onPressed:
+                                    testingAi ? null : testAiConnectionLive,
+                                icon: const Icon(Icons.bolt_rounded),
+                                label: Text(testingAi
+                                    ? "Testing..."
+                                    : "Test API Connection"),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
-                );
-              },
-            ),
+                ],
+              ),
 
-            // TAB 3: 3-KEY AI API MANAGER, AUTOMATIC FAILOVER & MODEL SWITCHER
-            ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                const Text(
-                  "Dynamic 3-Slot AI Key Manager (No-Rebuild Failover)",
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.amberAccent),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  "Keys are stored securely on the backend and masked as ••••••••. If Slot 1 hits rate limits, the server automatically fails over to Slot 2 & Slot 3.",
-                  style: TextStyle(fontSize: 12, color: Colors.white70),
-                ),
-                const SizedBox(height: 12),
-                ...keySlots.map(
-                  (slot) => Card(
-                    color: const Color(0xFF101826),
-                    child: ListTile(
-                      dense: true,
-                      leading: Icon(
-                        Icons.vpn_key,
-                        color: slot["active"] == true ? Colors.greenAccent : Colors.grey,
-                      ),
-                      title: Text("${slot['name']}"),
-                      subtitle: Text("Server Status: ${slot['masked']}", style: const TextStyle(fontFamily: 'monospace')),
+              // TAB 4: 24x7 WATCHDOG & VIP LICENSE KEY GENERATOR
+              ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  AdminGlassCard(
+                    borderColor: kElectricEmerald,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "24×7 Autonomous Watchdog & Telegram Alerts",
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: kElectricEmerald,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: telegramChatIdCtrl,
+                          decoration: const InputDecoration(
+                            labelText:
+                                "Telegram Admin Chat ID (for Instant Red-Alert Push)",
+                            hintText: "e.g. 123456789",
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: watchdogTargetsCtrl,
+                          decoration: const InputDecoration(
+                            labelText:
+                                "24×7 Watchdog Monitored URLs (Comma-separated)",
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: kElectricEmerald,
+                                  foregroundColor: Colors.black,
+                                ),
+                                onPressed: savingConfig
+                                    ? null
+                                    : saveAiAndSystemConfig,
+                                icon: const Icon(Icons.save_rounded),
+                                label: const Text(
+                                  "Save Watchdog",
+                                  style: TextStyle(fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: kCyberCyan,
+                                  side: const BorderSide(color: kCyberCyan),
+                                ),
+                                onPressed: testingWatchdog
+                                    ? null
+                                    : runLiveWatchdogTest,
+                                icon: const Icon(Icons.radar_rounded),
+                                label: Text(testingWatchdog
+                                    ? "Probing..."
+                                    : "Run Watchdog Now"),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (watchdogSummary != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            watchdogSummary!,
+                            style: const TextStyle(
+                                color: kElectricEmerald, fontSize: 12),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: key1Ctrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: "Update Primary AI API Key (Slot 1)",
-                    hintText: "•••••••• (Leave blank to keep current key)",
-                    border: OutlineInputBorder(),
+                  const SizedBox(height: 16),
+                  AdminGlassCard(
+                    borderColor: kCyberCyan,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              "Pro VIP License Key Generator",
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                color: kCyberCyan,
+                              ),
+                            ),
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: kCyberCyan,
+                                foregroundColor: Colors.black,
+                              ),
+                              onPressed: generateNewVipLicenseKey,
+                              icon: const Icon(Icons.add, size: 18),
+                              label: const Text(
+                                "Generate Key",
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        ...vipKeys.map(
+                          (k) => Card(
+                            color: const Color(0xFF0A1422),
+                            child: ListTile(
+                              dense: true,
+                              title: Text(
+                                "${k['key']}",
+                                style: const TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.bold,
+                                  color: kElectricEmerald,
+                                ),
+                              ),
+                              subtitle: Text(
+                                k["redeemed_by"] != null
+                                    ? "Redeemed by: ${k['redeemed_by']}"
+                                    : "Available (Unclaimed)",
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              trailing: IconButton(
+                                icon: const Icon(Icons.copy_rounded,
+                                    size: 18, color: kCyberCyan),
+                                onPressed: () {
+                                  Clipboard.setData(ClipboardData(
+                                      text: k["key"].toString()));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                        content: Text("Copied ${k['key']}")),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: key2Ctrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: "Update Backup AI Key 2 (Auto-Failover Slot 2)",
-                    hintText: "•••••••• (Leave blank to keep current key)",
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: key3Ctrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: "Update Backup AI Key 3 (Auto-Failover Slot 3)",
-                    hintText: "•••••••• (Leave blank to keep current key)",
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                DropdownButtonFormField<String>(
-                  value: activeAiModel,
-                  decoration: const InputDecoration(
-                    labelText: "Active AI Security Expert Model",
-                    border: OutlineInputBorder(),
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: "gemini-2.5-flash", child: Text("gemini-2.5-flash (Fast Hinglish Copilot)")),
-                    DropdownMenuItem(value: "gemini-2.5-pro", child: Text("gemini-2.5-pro (Deep Reverse-Eng Reasoning)")),
-                    DropdownMenuItem(value: "gemini-3.1-flash-lite", child: Text("gemini-3.1-flash-lite (Ultra Low Latency)")),
-                    DropdownMenuItem(value: "gemini-4-hydrogen", child: Text("gemini-4-hydrogen (Default Server Alias)")),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => activeAiModel = v);
-                  },
-                ),
-                const SizedBox(height: 10),
-                SwitchListTile(
-                  value: failoverEnabled,
-                  onChanged: (v) => setState(() => failoverEnabled = v),
-                  title: const Text("Automatic 3-Key Failover (Zero Downtime)"),
-                  subtitle: const Text("Auto-switch Key 1 → Key 2 → Key 3 on quota limit"),
-                ),
-                if (configStatusMsg != null) ...[
-                  const SizedBox(height: 8),
-                  Text(configStatusMsg!, style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold)),
                 ],
-                if (aiTestResultLabel != null) ...[
-                  const SizedBox(height: 8),
-                  Text(aiTestResultLabel!, style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold)),
-                ],
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
-                        onPressed: savingConfig ? null : saveAiAndSystemConfig,
-                        icon: const Icon(Icons.save),
-                        label: Text(savingConfig ? "Saving..." : "Save AI Config"),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: testingAi ? null : testAiConnectionLive,
-                        icon: const Icon(Icons.bolt),
-                        label: Text(testingAi ? "Testing..." : "Test API Connection"),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-
-            // TAB 4: 24x7 WATCHDOG & VIP LICENSE KEY GENERATOR
-            ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                const Text(
-                  "24×7 Autonomous Watchdog & Telegram Alerts",
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.amberAccent),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: telegramChatIdCtrl,
-                  decoration: const InputDecoration(
-                    labelText: "Telegram Admin Chat ID (for Instant Red-Alert Push)",
-                    hintText: "e.g. 123456789",
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: watchdogTargetsCtrl,
-                  decoration: const InputDecoration(
-                    labelText: "24×7 Watchdog Monitored URLs (Comma-separated)",
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: savingConfig ? null : saveAiAndSystemConfig,
-                        icon: const Icon(Icons.save),
-                        label: const Text("Save Watchdog"),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: testingWatchdog ? null : runLiveWatchdogTest,
-                        icon: const Icon(Icons.radar),
-                        label: Text(testingWatchdog ? "Probing..." : "Run Watchdog Now"),
-                      ),
-                    ),
-                  ],
-                ),
-                if (watchdogSummary != null) ...[
-                  const SizedBox(height: 8),
-                  Text(watchdogSummary!, style: const TextStyle(color: Colors.greenAccent, fontSize: 12)),
-                ],
-                const Divider(height: 28),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      "Pro VIP License Key Generator",
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.amberAccent),
-                    ),
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(backgroundColor: Colors.amber, foregroundColor: Colors.black),
-                      onPressed: generateNewVipLicenseKey,
-                      icon: const Icon(Icons.add, size: 18),
-                      label: const Text("Generate Key", style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                ...vipKeys.map(
-                  (k) => Card(
-                    color: const Color(0xFF101826),
-                    child: ListTile(
-                      dense: true,
-                      title: Text(
-                        "${k['key']}",
-                        style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.bold, color: Colors.amberAccent),
-                      ),
-                      subtitle: Text(
-                        k["redeemed_by"] != null ? "Redeemed by: ${k['redeemed_by']}" : "Available (Unclaimed)",
-                        style: const TextStyle(fontSize: 11),
-                      ),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.copy, size: 18),
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: k["key"].toString()));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text("Copied ${k['key']}")),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
+              ),
+            ],
+          ),
         ),
       ),
     );
