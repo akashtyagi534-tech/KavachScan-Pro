@@ -3603,7 +3603,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           ],
         ),
       );
-    } else {
+    } else if (tabIdx == 6) {
       // TAB 6: ULTRA-02 EXPLOIT CHAIN STORYBOARD + ULTRA-01/03/04/05/06/09/10
       final steps = (storyboardData?["steps"] as List<dynamic>?) ?? [];
       return FrostedGlassCard(

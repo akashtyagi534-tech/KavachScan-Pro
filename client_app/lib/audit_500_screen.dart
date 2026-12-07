@@ -32,7 +32,7 @@ List<Map<String, dynamic>> buildOfflineChecks500(
 ) {
   final ranges = <List<dynamic>>[
     [1, 20, "Infrastructure & TLS", "TLS/HSTS/DNS/Origin Hardening", "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;"],
-    [21, 40, "GitHub, JS & Secrets", "JS Bundle, Source-Map & API Secret Hygiene", "location ~* \\.(env|git|map)$ { deny all; return 403; }"],
+    [21, 40, "GitHub, JS & Secrets", "JS Bundle, Source-Map & API Secret Hygiene", r"location ~* \.(env|git|map)$ { deny all; return 403; }"],
     [41, 60, "APK, DEX & Native Binary", "AndroidManifest, .so/.dex & SSL Pinning", "<application android:debuggable=\"false\" android:allowBackup=\"false\" android:usesCleartextTraffic=\"false\" />"],
     [61, 80, "Cloud DB, Auth & IDOR", "Cloud DB Rules, JWT Auth & Anti-IDOR Guard", "if row.owner_id != user['sub']: raise HTTPException(403)"],
     [81, 100, "Attack-Chain & Compliance", "OWASP Top 10 / MASVS / DPDP Readiness", "# Enforce centralized RBAC + server validation across all routes"],
