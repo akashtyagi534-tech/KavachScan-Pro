@@ -1,6 +1,6 @@
 name: kavachscan_client
-description: KavachScan Pro Max - Cyber-Audit, APK/OBB & Autonomous Defense Client App
-version: 3.1.0+4
+description: KavachScan Pro Max - Cyber-Audit, Consultancy & Autonomous Defense Client App
+version: 3.2.0+5
 environment:
   sdk: ">=3.4.0 <4.0.0"
 dependencies:
@@ -18,5 +18,6 @@ dependencies:
   package_info_plus: 8.1.2
   dio: 5.7.0
   open_filex: 5.0.0
+  share_plus: 10.1.4
 flutter:
   uses-material-design: true

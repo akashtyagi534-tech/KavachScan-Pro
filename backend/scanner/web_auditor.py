@@ -128,7 +128,10 @@ def inspect_tls_cert(host: str, port: int = 443) -> dict:
         return {"tls_version": "Unavailable", "valid": False, "error": str(e)[:120]}
 
 
-async def audit_website_detailed(target_url: str) -> dict:
+async def audit_website_detailed(
+    target_url: str,
+    auth_headers: dict[str, str] | None = None,
+) -> dict:
     target_url = normalize_url(target_url)
     parsed = urlparse(target_url)
     host = parsed.hostname or target_url
@@ -339,6 +342,30 @@ async def audit_website_detailed(target_url: str) -> dict:
                         })
             except Exception:
                 continue
+
+        # 5. Authenticated Session Vault Deep-Scan (Inside-Login X-Ray)
+        if auth_headers:
+            for p_path in ["/api/profile", "/api/wallet", "/api/dashboard", "/api/admin"]:
+                p_url = urljoin(str(resp.url), p_path)
+                try:
+                    auth_r = await client.get(p_url, headers=auth_headers)
+                    guest_r = await client.get(p_url)
+                    if auth_r.status_code == 200:
+                        findings.extend(scan_text_for_secrets(auth_r.text[:100_000], f"{p_url} (Inside Login)"))
+                        if guest_r.status_code == 200 and auth_r.text[:120] == guest_r.text[:120] and "<html" not in guest_r.text[:120].lower():
+                            findings.append({
+                                "severity": "High",
+                                "category": "Authenticated Session RBAC Check",
+                                "title_en": f"Protected Route {p_path} Responds Without Session Auth",
+                                "title_hi": f"लॉगिन के अंदर का रूट {p_path} बिना टोकन के भी खुल रहा है",
+                                "exact_location": p_url,
+                                "masked_preview": f"Guest={guest_r.status_code} vs Auth={auth_r.status_code}",
+                                "attack_risk_en": f"Authenticated endpoint {p_path} returns identical response without session credentials.",
+                                "attack_risk_hi": f"रूट {p_path} बिना सेशन टोकन के भी 200 OK दे रहा है।",
+                                "remediation_code": "Enforce server-side Bearer JWT / Session verification middleware on all dashboard & wallet routes.",
+                            })
+                except Exception:
+                    continue
 
     crit_count = sum(1 for f in findings if f.get("severity") == "Critical")
     secret_hits = sum(1 for f in findings if "Secret" in f.get("category", ""))

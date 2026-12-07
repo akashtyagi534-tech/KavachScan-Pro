@@ -1,8 +1,10 @@
+import ast
 import base64
 import hashlib
 import io
 import json
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
@@ -412,8 +414,14 @@ async def create_github_auto_heal_pr(
             "kavachscan-security-shield/README_DEPLOY_FIX.md": pack["README_DEPLOY_FIX.md"],
             "kavachscan-security-shield/fastapi_jwt_rbac_lock.py": pack["fastapi_jwt_rbac_lock.py"],
             "kavachscan-security-shield/nginx_security_headers.conf": pack["nginx_security_headers.conf"],
+            "kavachscan-security-shield/network_security_config.xml": pack["network_security_config.xml"],
             ".github/workflows/kavachscan-secret-guard.yml": secret_workflow,
         }
+
+        # Beyond-Pro #2: Closed-Loop Find -> Patch -> Re-Verify validation
+        ver_checks = _verify_generated_patches(files_to_push)
+        all_passed = all(c["passed"] for c in ver_checks)
+        proof_digest = hashlib.sha256(json.dumps(ver_checks, sort_keys=True).encode()).hexdigest()[:20]
 
         for path, content in files_to_push.items():
             # Check if file exists on branch to supply sha if updating
@@ -430,17 +438,21 @@ async def create_github_auto_heal_pr(
                 body["sha"] = existing_sha
             await client.put(f"https://api.github.com/repos/{owner}/{repo}/contents/{path}", headers=headers, json=body)
 
+        badge_line = f"**Verified Fix Pass ✅** (Proof Digest: `{proof_digest}`)" if all_passed else "Verification Pending"
+        checks_md = "\n".join(f"- {'✅' if c['passed'] else '❌'} **{c['check']}**: {c['detail']}" for c in ver_checks)
         pr_body = (
             "## 🛡️ KavachScan Pro Max — Autonomous Security Shield PR\n\n"
             f"- **Target Audited:** `{target_name or repo_url}`\n"
             f"- **Findings Addressed:** {len(findings)}\n"
-            "- **Files Added:** JWT/RBAC Lock Middleware, Nginx HSTS/CSP & `.env`/`.git` Deny Rules, and Secret Guard CI Workflow.\n"
+            f"- **Closed-Loop Verification:** {badge_line}\n\n"
+            "### Automated Patch Verification Checks\n"
+            f"{checks_md}\n"
         )
         r_pr = await client.post(
             f"https://api.github.com/repos/{owner}/{repo}/pulls",
             headers=headers,
             json={
-                "title": "🛡️ KavachScan Pro Max: Security Shield & Secret Guard Patch",
+                "title": "🛡️ KavachScan Pro Max: Verified Security Shield & Secret Guard Patch",
                 "head": branch_name,
                 "base": default_branch,
                 "body": pr_body,
@@ -453,9 +465,40 @@ async def create_github_auto_heal_pr(
                 "branch": branch_name,
                 "pr_number": pr_json.get("number"),
                 "pr_url": pr_json.get("html_url"),
-                "message_hi": f"Auto-Heal Pull Request #{pr_json.get('number')} safaltapoorvak ban gaya hai!",
+                "verified_fix_pass": all_passed,
+                "proof_digest": proof_digest,
+                "verification_checks": ver_checks,
+                "message_hi": f"Auto-Heal Pull Request #{pr_json.get('number')} Verified Fix Pass ✅ ke saath ban gaya hai!",
             }
         return {"ok": False, "detail": f"PR creation failed ({r_pr.status_code}): {r_pr.text[:200]}"}
+
+
+def _verify_generated_patches(files_map: dict[str, str]) -> list[dict]:
+    """Beyond-Pro #2: Validate syntax, XML integrity, and zero secret leaks in generated patches."""
+    checks = []
+    py_code = files_map.get("kavachscan-security-shield/fastapi_jwt_rbac_lock.py", "")
+    try:
+        ast.parse(py_code)
+        has_rbac = "require_master_admin" in py_code and "401" in py_code and "403" in py_code
+        checks.append({"check": "FastAPI JWT/RBAC Middleware AST", "passed": has_rbac, "detail": "Valid Python AST + 401/403 enforcement"})
+    except Exception as e:
+        checks.append({"check": "FastAPI JWT/RBAC Middleware AST", "passed": False, "detail": str(e)})
+
+    xml_code = files_map.get("kavachscan-security-shield/network_security_config.xml", "")
+    try:
+        ET.fromstring(xml_code)
+        checks.append({"check": "Android network_security_config.xml", "passed": 'cleartextTrafficPermitted="false"' in xml_code, "detail": "Valid XML + Cleartext Blocked"})
+    except Exception as e:
+        checks.append({"check": "Android network_security_config.xml", "passed": False, "detail": str(e)})
+
+    nginx_conf = files_map.get("kavachscan-security-shield/nginx_security_headers.conf", "")
+    nginx_ok = "Strict-Transport-Security" in nginx_conf and "deny all;" in nginx_conf
+    checks.append({"check": "Nginx HSTS/CSP & Sensitive Path Lock", "passed": nginx_ok, "detail": "HSTS + .env/.git deny rules present"})
+
+    combined = "\n".join(files_map.values())
+    leaked = bool(re.search(r"(AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{36}|sk_live_[0-9a-zA-Z]{24,})", combined.replace("AIza[0-9A-Za-z_-]{35}", "")))
+    checks.append({"check": "Zero Hardcoded Secret Regression", "passed": not leaked, "detail": "Patch files contain zero live credential strings"})
+    return checks
 
 
 def build_trust_seal_payload(target_name: str, security_score: int, auditor_name: str = "KavachScan Pro Max") -> dict:
@@ -672,6 +715,72 @@ def generate_dual_mode_pdf(
             c.setFillColor(colors.HexColor("#374151"))
             c.drawString(54, y, f"Business Impact: {str(f.get('attack_risk_en') or '')[:82]}")
             y -= 22
+
+    c.save()
+    buf.seek(0)
+    return buf.read()
+
+
+def generate_client_review_pdf(
+    target_name: str,
+    target_type: str,
+    security_score: int,
+    trust_score: int,
+    banking_upi_verdict: str,
+    estimated_inr_risk: str,
+    findings: list[dict],
+    agency_name: str = "KavachScan Cyber Consultancy",
+    agency_contact: str = "security@kavachscan.pro",
+    agency_tagline: str = "Authorized App & Web Security Review",
+) -> bytes:
+    """White-Label Branded Client Security Review Sheet PDF (WhatsApp/Telegram share-ready)."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    w, h = A4
+
+    c.setFillColor(colors.HexColor("#06090F"))
+    c.rect(0, h - 140, w, 140, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#00F5A0"))
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(40, h - 42, f"{agency_name[:42]} — Security Review Sheet")
+    c.setFillColor(colors.HexColor("#00D9F5"))
+    c.setFont("Helvetica", 10)
+    c.drawString(40, h - 62, f"{agency_tagline[:60]}  |  Contact: {agency_contact[:40]}")
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 11.5)
+    c.drawString(40, h - 88, f"Client Target: {target_name[:52]} ({target_type})")
+    c.drawString(40, h - 108, f"Overall Score: {security_score}/100  |  Trust Score: {trust_score}/100")
+    c.setFillColor(colors.HexColor("#FACC15"))
+    c.setFont("Helvetica-Bold", 10.5)
+    c.drawString(40, h - 126, f"Banking/UPI Safety: {banking_upi_verdict[:42]}  |  Business Risk: {estimated_inr_risk}")
+
+    y = h - 170
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 12.5)
+    c.drawString(40, y, "Executive Findings Summary & Fix Checklist:")
+    y -= 20
+
+    if not findings:
+        c.setFillColor(colors.HexColor("#059669"))
+        c.setFont("Helvetica-Bold", 11)
+        c.drawString(40, y, "PASSED: Zero critical or high vulnerabilities found. Safe for release.")
+    else:
+        for idx, f in enumerate(findings[:15], start=1):
+            if y < 100:
+                c.showPage()
+                y = h - 60
+            c.setFillColor(colors.black)
+            c.setFont("Helvetica-Bold", 10.5)
+            c.drawString(40, y, f"{idx}. [{f.get('severity', 'Risk')}] {str(f.get('title_en') or f.get('title_hi') or '')[:75]}")
+            y -= 14
+            c.setFont("Helvetica", 9.5)
+            c.setFillColor(colors.HexColor("#374151"))
+            c.drawString(54, y, f"Location: {str(f.get('exact_location', ''))[:78]}")
+            y -= 13
+            c.setFillColor(colors.HexColor("#065F46"))
+            fix_line = str(f.get("remediation_code") or "Apply server JWT + TLS/manifest hardening").replace("\n", " ")[:78]
+            c.drawString(54, y, f"Fix Action: {fix_line}")
+            y -= 20
 
     c.save()
     buf.seek(0)

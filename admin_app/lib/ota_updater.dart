@@ -156,7 +156,7 @@ class _AdminOtaBannerState extends State<AdminOtaBanner> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  "🚀 New Update Available (v${widget.ota.latestVersion}) — Current v${widget.ota.currentVersion}",
+                  "🚀 Update Available — Install Now (v${widget.ota.latestVersion}) — Current v${widget.ota.currentVersion}",
                   style: const TextStyle(
                     fontWeight: FontWeight.w800,
                     fontSize: 12.5,
@@ -182,7 +182,7 @@ class _AdminOtaBannerState extends State<AdminOtaBanner> {
                       ),
                       onPressed: _installUpdate,
                       child: const Text(
-                        "Update Inside App",
+                        "Update Available — Install Now",
                         style: TextStyle(fontWeight: FontWeight.w800),
                       ),
                     ),

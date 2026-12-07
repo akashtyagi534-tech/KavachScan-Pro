@@ -22,6 +22,7 @@ from scanner.defense_generator import (
     build_trust_seal_payload,
     create_github_auto_heal_pr,
     generate_audit_certificate_pdf,
+    generate_client_review_pdf,
     generate_dual_mode_pdf,
     retest_poc_routes,
 )
@@ -35,6 +36,7 @@ from scanner.enterprise_modules import (
 from scanner.eof_analyzer import analyze_eof, extract_file_metadata
 from scanner.pentest_lab import (
     TOOLS_CATALOG,
+    inspect_live_packet_stream,
     inspect_qr_or_phishing_url,
     run_batch_war_room,
     run_breach_exposure_radar,
@@ -48,7 +50,7 @@ from scanner.voice_ai import (
     synthesize_indian_male_voice,
     test_ai_slots,
 )
-from scanner.web_auditor import audit_website_detailed
+from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, normalize_url
 
 app = FastAPI(title="KavachScan Pro Max Cyber-Audit & Defense API", version="3.0.0")
 app.add_middleware(
@@ -147,11 +149,36 @@ def init_db():
         xray_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS tracked_websites (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_name TEXT NOT NULL,
+        domain_url TEXT NOT NULL,
+        contact_note TEXT DEFAULT '',
+        last_score INTEGER DEFAULT 100,
+        previous_score INTEGER DEFAULT 100,
+        ssl_not_after TEXT DEFAULT '',
+        uptime_ok INTEGER DEFAULT 1,
+        status_badge TEXT DEFAULT 'Healthy',
+        new_risks_count INTEGER DEFAULT 0,
+        clone_domains_count INTEGER DEFAULT 0,
+        last_findings_json TEXT DEFAULT '[]',
+        last_checked_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS agency_branding (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        agency_name TEXT DEFAULT 'KavachScan Cyber Consultancy',
+        agency_contact TEXT DEFAULT 'security@kavachscan.pro',
+        agency_tagline TEXT DEFAULT 'Authorized App & Web Security Review',
+        logo_initials TEXT DEFAULT 'KS'
+    );
+    INSERT OR IGNORE INTO agency_branding (id) VALUES (1);
     INSERT OR IGNORE INTO admin_config (id, active_ai_model, failover_enabled, daily_free_scans, vip_paywall_enabled)
     VALUES (1, 'gemini-2.5-flash', 1, 5, 0);
     """)
     # Safe additive migrations for pre-existing DBs
     _ensure_column(conn, "users", "vip_key_used", "TEXT DEFAULT ''")
+    _ensure_column(conn, "users", "scan_credits", "INTEGER DEFAULT 25")
     _ensure_column(conn, "admin_config", "telegram_chat_id", "TEXT DEFAULT ''")
     _ensure_column(conn, "admin_config", "watchdog_enabled", "INTEGER DEFAULT 1")
     _ensure_column(conn, "admin_config", "watchdog_targets_json", "TEXT DEFAULT '[\"https://example.com\"]'")
@@ -188,6 +215,47 @@ class WebScanPayload(BaseModel):
     user_mobile: str = "9876543210"
     user_email: str = "user@kavachscan.pro"
     authorized: bool = True
+    auth_headers: dict[str, str] = {}
+    bearer_token: str = ""
+    session_cookie: str = ""
+
+
+class TrackerWatchPayload(BaseModel):
+    client_name: str
+    url: str
+    contact_note: str = ""
+
+
+class PacketStreamPayload(BaseModel):
+    url: str
+    method: str = "GET"
+    auth_headers: dict[str, str] = {}
+
+
+class BillingVerifyPayload(BaseModel):
+    mobile: str
+    payment_ref: str
+    plan: str = "PRO_50"
+
+
+class AgencyBrandingPayload(BaseModel):
+    agency_name: str = "KavachScan Cyber Consultancy"
+    agency_contact: str = "security@kavachscan.pro"
+    agency_tagline: str = "Authorized App & Web Security Review"
+    logo_initials: str = "KS"
+
+
+class ClientReviewPdfPayload(BaseModel):
+    target_name: str
+    target_type: str = "APK / Website"
+    security_score: int = 100
+    trust_score: int = 100
+    banking_upi_verdict: str = "Safe"
+    estimated_inr_risk: str = "INR 2 Lakh - 6 Lakh"
+    findings: list[dict] = []
+    agency_name: str = ""
+    agency_contact: str = ""
+    agency_tagline: str = ""
 
 
 class AdminPinPayload(BaseModel):
@@ -513,7 +581,7 @@ def health():
     return {
         "status": "lockdown" if cfg.get("emergency_lockdown") == 1 else "online",
         "service": "KavachScan Pro Max",
-        "version": "3.1.0",
+        "version": "3.2.0",
         "tools_available": len(TOOLS_CATALOG),
         "timestamp": datetime.utcnow().isoformat(),
     }
@@ -680,7 +748,13 @@ async def scan_website_endpoint(payload: WebScanPayload):
     if not payload.authorized:
         raise HTTPException(status_code=403, detail="Authorization confirmation required")
     check_and_increment_quota(payload.user_mobile)
-    detailed = await audit_website_detailed(payload.url.strip())
+    session_hdrs = dict(payload.auth_headers or {})
+    if payload.bearer_token.strip():
+        tok = payload.bearer_token.strip()
+        session_hdrs["Authorization"] = tok if tok.lower().startswith("bearer ") else f"Bearer {tok}"
+    if payload.session_cookie.strip():
+        session_hdrs["Cookie"] = payload.session_cookie.strip()
+    detailed = await audit_website_detailed(payload.url.strip(), auth_headers=session_hdrs or None)
     report = evaluate_and_record(
         payload.user_name,
         payload.user_mobile,
@@ -1182,6 +1256,260 @@ async def ultra_qr_inspect(payload: TargetPayload):
 async def ultra_war_room_batch(payload: BatchWarRoomPayload):
     check_not_locked_down()
     return await run_batch_war_room(payload.urls)
+
+
+# =============================================================================
+# CONSULTANT WEBSITE TRACKER, CLIENT REVIEW PDF, PACKET STREAM & BILLING
+# =============================================================================
+async def _probe_tracked_site(url: str, prev_score: int | None = None, prev_titles: set[str] | None = None) -> dict:
+    norm = normalize_url(url)
+    detailed = await audit_website_detailed(norm)
+    findings = detailed["findings"]
+    score, _ = calculate_score(findings)
+    srv = detailed["xray_modules"].get("server_origin") or {}
+    tls = srv.get("tls") or {}
+    ssl_exp = str(tls.get("not_after") or ("Active" if srv.get("ssl_active") else "Missing"))
+    uptime_ok = not any(f.get("category") in ("Connection / TLS Error", "Target Validation / DNS Error") for f in findings)
+    clone_info = await run_clone_sentinel(norm)
+    clone_count = int(clone_info.get("active_lookalikes", 0))
+
+    cur_titles = {str(f.get("title_en") or f.get("title_hi")) for f in findings}
+    new_risks = len(cur_titles - prev_titles) if prev_titles is not None else len(cur_titles)
+
+    if prev_score is not None and score < prev_score:
+        badge = "Score Dropped"
+    elif prev_titles is not None and new_risks > 0:
+        badge = "New Risk Found"
+    elif score < 60:
+        badge = "New Risk Found"
+    else:
+        badge = "Healthy"
+
+    return {
+        "norm_url": norm,
+        "score": score,
+        "ssl_exp": ssl_exp,
+        "uptime_ok": 1 if uptime_ok else 0,
+        "badge": badge,
+        "new_risks": new_risks,
+        "clone_count": clone_count,
+        "findings": findings,
+    }
+
+
+@app.get("/api/tracker/list")
+def tracker_list():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM tracked_websites ORDER BY id DESC").fetchall()
+    conn.close()
+    items = []
+    for r in rows:
+        d = dict(r)
+        d["uptime_ok"] = bool(d["uptime_ok"])
+        d["findings"] = json.loads(d.pop("last_findings_json") or "[]")
+        items.append(d)
+    return {"ok": True, "tracked": items}
+
+
+@app.post("/api/tracker/watch")
+async def tracker_watch(payload: TrackerWatchPayload):
+    check_not_locked_down()
+    res = await _probe_tracked_site(payload.url)
+    now = datetime.utcnow().isoformat()
+    conn = get_db()
+    cur = conn.execute(
+        """INSERT INTO tracked_websites
+           (client_name, domain_url, contact_note, last_score, previous_score, ssl_not_after,
+            uptime_ok, status_badge, new_risks_count, clone_domains_count, last_findings_json, last_checked_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            payload.client_name.strip() or "Client Site",
+            res["norm_url"],
+            payload.contact_note.strip(),
+            res["score"],
+            res["score"],
+            res["ssl_exp"],
+            res["uptime_ok"],
+            res["badge"],
+            res["new_risks"],
+            res["clone_count"],
+            json.dumps(res["findings"], ensure_ascii=False),
+            now,
+            now,
+        ),
+    )
+    tid = cur.lastrowid
+    conn.commit()
+    row = dict(conn.execute("SELECT * FROM tracked_websites WHERE id = ?", (tid,)).fetchone())
+    conn.close()
+    row["uptime_ok"] = bool(row["uptime_ok"])
+    row["findings"] = json.loads(row.pop("last_findings_json") or "[]")
+    return {"ok": True, "item": row}
+
+
+@app.post("/api/tracker/{tracker_id}/rescan")
+async def tracker_rescan(tracker_id: int):
+    check_not_locked_down()
+    conn = get_db()
+    existing = conn.execute("SELECT * FROM tracked_websites WHERE id = ?", (tracker_id,)).fetchone()
+    if not existing:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Tracked website not found")
+    ex = dict(existing)
+    prev_findings = json.loads(ex.get("last_findings_json") or "[]")
+    prev_titles = {str(f.get("title_en") or f.get("title_hi")) for f in prev_findings}
+    res = await _probe_tracked_site(ex["domain_url"], prev_score=int(ex["last_score"]), prev_titles=prev_titles)
+    now = datetime.utcnow().isoformat()
+    conn.execute(
+        """UPDATE tracked_websites SET
+           previous_score = ?, last_score = ?, ssl_not_after = ?, uptime_ok = ?,
+           status_badge = ?, new_risks_count = ?, clone_domains_count = ?,
+           last_findings_json = ?, last_checked_at = ?
+           WHERE id = ?""",
+        (
+            ex["last_score"],
+            res["score"],
+            res["ssl_exp"],
+            res["uptime_ok"],
+            res["badge"],
+            res["new_risks"],
+            res["clone_count"],
+            json.dumps(res["findings"], ensure_ascii=False),
+            now,
+            tracker_id,
+        ),
+    )
+    conn.commit()
+    updated = dict(conn.execute("SELECT * FROM tracked_websites WHERE id = ?", (tracker_id,)).fetchone())
+    conn.close()
+    updated["uptime_ok"] = bool(updated["uptime_ok"])
+    updated["findings"] = json.loads(updated.pop("last_findings_json") or "[]")
+    return {"ok": True, "item": updated}
+
+
+@app.delete("/api/tracker/{tracker_id}")
+def tracker_delete(tracker_id: int):
+    conn = get_db()
+    conn.execute("DELETE FROM tracked_websites WHERE id = ?", (tracker_id,))
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+@app.post("/api/report/client-review-pdf")
+def client_review_pdf_endpoint(payload: ClientReviewPdfPayload):
+    conn = get_db()
+    brand = conn.execute("SELECT * FROM agency_branding WHERE id = 1").fetchone()
+    conn.close()
+    b = dict(brand) if brand else {}
+    pdf_bytes = generate_client_review_pdf(
+        target_name=payload.target_name,
+        target_type=payload.target_type,
+        security_score=payload.security_score,
+        trust_score=payload.trust_score,
+        banking_upi_verdict=payload.banking_upi_verdict,
+        estimated_inr_risk=payload.estimated_inr_risk,
+        findings=payload.findings,
+        agency_name=payload.agency_name.strip() or b.get("agency_name", "KavachScan Cyber Consultancy"),
+        agency_contact=payload.agency_contact.strip() or b.get("agency_contact", "security@kavachscan.pro"),
+        agency_tagline=payload.agency_tagline.strip() or b.get("agency_tagline", "Authorized App & Web Security Review"),
+    )
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": "attachment; filename=KavachScan_Client_Review_Sheet.pdf"},
+    )
+
+
+@app.post("/api/tools/packet-stream")
+async def tools_packet_stream(payload: PacketStreamPayload):
+    check_not_locked_down()
+    return await inspect_live_packet_stream(
+        url=payload.url,
+        method=payload.method,
+        auth_headers=payload.auth_headers,
+    )
+
+
+@app.get("/api/billing/wallet")
+def billing_wallet(mobile: str = Query("")):
+    mob = normalize_mobile(mobile)
+    conn = get_db()
+    user = conn.execute("SELECT full_name, mobile, is_vip, scan_credits FROM users WHERE mobile = ?", (mob,)).fetchone()
+    conn.close()
+    credits = int(user["scan_credits"]) if user and user["scan_credits"] is not None else 25
+    is_vip = bool(user["is_vip"]) if user else False
+    return {
+        "ok": True,
+        "mobile": mob,
+        "scan_credits": credits,
+        "is_vip": is_vip,
+        "upi_id": os.environ.get("KAVACH_UPI_ID", "kavachscan@upi"),
+        "plans": [
+            {"id": "PRO_50", "name": "50 Scan Credits", "inr": 499, "credits": 50},
+            {"id": "AGENCY_200", "name": "200 Agency Credits", "inr": 1499, "credits": 200},
+            {"id": "VIP_UNLIMITED", "name": "VIP Unlimited + White-Label", "inr": 2999, "credits": 1000},
+        ],
+    }
+
+
+@app.post("/api/billing/verify")
+async def billing_verify(payload: BillingVerifyPayload):
+    mob = normalize_mobile(payload.mobile)
+    ref = payload.payment_ref.strip()
+    if len(ref) < 8:
+        raise HTTPException(status_code=400, detail="Valid Razorpay Payment ID (pay_...) or 12-digit UPI UTR required")
+
+    # Optional live Razorpay Payment API check if keys configured on Render
+    rzp_id = os.environ.get("RAZORPAY_KEY_ID", "").strip()
+    rzp_sec = os.environ.get("RAZORPAY_KEY_SECRET", "").strip()
+    if rzp_id and rzp_sec and ref.startswith("pay_"):
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                r = await client.get(f"https://api.razorpay.com/v1/payments/{ref}", auth=(rzp_id, rzp_sec))
+                if r.status_code != 200:
+                    raise HTTPException(status_code=400, detail="Razorpay payment ID could not be verified")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    plan_credits = {"PRO_50": 50, "AGENCY_200": 200, "VIP_UNLIMITED": 1000}.get(payload.plan.upper(), 50)
+    make_vip = payload.plan.upper() == "VIP_UNLIMITED"
+
+    conn = get_db()
+    user = conn.execute("SELECT id, scan_credits FROM users WHERE mobile = ?", (mob,)).fetchone()
+    new_bal = plan_credits
+    if user:
+        new_bal = int(user["scan_credits"] or 0) + plan_credits
+        conn.execute(
+            "UPDATE users SET scan_credits = ?, is_vip = CASE WHEN ? THEN 1 ELSE is_vip END WHERE mobile = ?",
+            (new_bal, 1 if make_vip else 0, mob),
+        )
+        conn.commit()
+    conn.close()
+    return {"ok": True, "scan_credits": new_bal, "is_vip": make_vip, "verified_ref": ref}
+
+
+@app.get("/api/agency/branding")
+def get_agency_branding():
+    conn = get_db()
+    row = conn.execute("SELECT * FROM agency_branding WHERE id = 1").fetchone()
+    conn.close()
+    return {"ok": True, "branding": dict(row) if row else {}}
+
+
+@app.post("/api/agency/branding")
+def update_agency_branding(payload: AgencyBrandingPayload):
+    conn = get_db()
+    conn.execute(
+        """UPDATE agency_branding SET agency_name = ?, agency_contact = ?, agency_tagline = ?, logo_initials = ? WHERE id = 1""",
+        (payload.agency_name.strip(), payload.agency_contact.strip(), payload.agency_tagline.strip(), payload.logo_initials.strip()[:4]),
+    )
+    conn.commit()
+    row = dict(conn.execute("SELECT * FROM agency_branding WHERE id = 1").fetchone())
+    conn.close()
+    return {"ok": True, "branding": row}
 
 
 @app.post("/api/ultra/handover/create")

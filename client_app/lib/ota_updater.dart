@@ -195,7 +195,7 @@ class _OtaUpdateBannerState extends State<OtaUpdateBanner> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    "🚀 New Update Available (v${widget.ota.latestVersion})",
+                    "🚀 Update Available — Install Now (v${widget.ota.latestVersion})",
                     style: const TextStyle(
                       fontWeight: FontWeight.w800,
                       fontSize: 13.5,
@@ -246,7 +246,7 @@ class _OtaUpdateBannerState extends State<OtaUpdateBanner> {
                   onPressed: _downloadAndInstall,
                   icon: const Icon(Icons.download_for_offline_rounded, size: 18),
                   label: const Text(
-                    "Update Inside App",
+                    "Update Available — Install Now",
                     style: TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),

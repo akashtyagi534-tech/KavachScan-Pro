@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import 'consultancy_screens.dart';
 import 'enterprise_screens.dart';
 import 'ota_updater.dart';
 import 'theme.dart';
@@ -439,6 +440,21 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   OtaState otaState = const OtaState();
   bool checkingOta = false;
 
+  // Authenticated Session Vault (Inside-Login X-Ray)
+  bool showSessionVault = false;
+  final bearerTokenCtrl = TextEditingController();
+  final sessionCookieCtrl = TextEditingController();
+  final customAuthHeaderCtrl = TextEditingController();
+
+  // White-Label Agency Branding state
+  String agencyName = "KavachScan Cyber Consultancy";
+  String agencyContact = "security@kavachscan.pro";
+  String agencyTagline = "Authorized App & Web Security Review";
+
+  // Direct Shared APK/OBB Receiver Channel (WhatsApp / Telegram / Storage)
+  static const MethodChannel _sharedFileChannel =
+      MethodChannel("com.kavachscan/shared_file");
+
   @override
   void initState() {
     super.initState();
@@ -450,6 +466,115 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     )..repeat(reverse: true);
     _voice = KavachVoiceService()..addListener(_onVoiceChanged);
     _syncOta();
+    _initSharedFileReceiver();
+    _loadAgencyBrandingSilent();
+  }
+
+  Future<void> _initSharedFileReceiver() async {
+    _sharedFileChannel.setMethodCallHandler((call) async {
+      if (call.method == "onSharedFile" && call.arguments != null) {
+        await _handleSharedBinaryPath(call.arguments.toString());
+      }
+    });
+    try {
+      final initialPath =
+          await _sharedFileChannel.invokeMethod<String>("getInitialSharedFile");
+      if (initialPath != null && initialPath.trim().isNotEmpty) {
+        await _handleSharedBinaryPath(initialPath.trim());
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _handleSharedBinaryPath(String rawPath) async {
+    try {
+      final cleanPath = rawPath.startsWith("file://")
+          ? Uri.parse(rawPath).toFilePath()
+          : rawPath;
+      final f = File(cleanPath);
+      if (!f.existsSync()) return;
+      final bytes = await f.readAsBytes();
+      final digest = sha256.convert(bytes).toString();
+      final sizeMb =
+          double.parse((bytes.length / (1024 * 1024)).toStringAsFixed(2));
+      final fname = cleanPath.split(Platform.pathSeparator).last;
+      if (!mounted) return;
+      setState(() {
+        activeActionCard = 'APK_OBB';
+        bottomDockIndex = 0;
+        selectedFileName = fname;
+        selectedFileBytes = bytes;
+        selectedFileSizeMb = sizeMb;
+        selectedFileSha256 = digest;
+        scanError = null;
+      });
+      showKavachSnack(context, "Received $fname — Running Instant Review...");
+      await runDeepBinaryScan();
+      if (result != null && mounted) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ApkReviewSheetScreen(
+              apiBase: widget.apiBase,
+              currentResult: result,
+              agencyName: agencyName,
+              agencyContact: agencyContact,
+              agencyTagline: agencyTagline,
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        showKavachSnack(context, "Shared APK open error: $e", isError: true);
+      }
+    }
+  }
+
+  Future<void> _loadAgencyBrandingSilent() async {
+    try {
+      final res = await http
+          .get(Uri.parse("${widget.apiBase}/api/agency/branding"))
+          .timeout(const Duration(seconds: 4));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final brand = (data["branding"] as Map<String, dynamic>?) ?? data;
+        if (mounted) {
+          setState(() {
+            if ((brand["agency_name"] ?? "").toString().trim().isNotEmpty) {
+              agencyName = brand["agency_name"].toString();
+            }
+            if ((brand["agency_contact"] ?? "").toString().trim().isNotEmpty) {
+              agencyContact = brand["agency_contact"].toString();
+            }
+            if ((brand["agency_tagline"] ?? "").toString().trim().isNotEmpty) {
+              agencyTagline = brand["agency_tagline"].toString();
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Map<String, String> _buildSessionAuthHeaders() {
+    final headers = <String, String>{};
+    final bearer = bearerTokenCtrl.text.trim();
+    if (bearer.isNotEmpty) {
+      headers["Authorization"] =
+          bearer.toLowerCase().startsWith("bearer ") ? bearer : "Bearer $bearer";
+    }
+    final cookie = sessionCookieCtrl.text.trim();
+    if (cookie.isNotEmpty) {
+      headers["Cookie"] = cookie;
+    }
+    for (final line in customAuthHeaderCtrl.text.split("\n")) {
+      final idx = line.indexOf(":");
+      if (idx > 0) {
+        final k = line.substring(0, idx).trim();
+        final v = line.substring(idx + 1).trim();
+        if (k.isNotEmpty && v.isNotEmpty) headers[k] = v;
+      }
+    }
+    return headers;
   }
 
   Future<void> _syncOta() async {
@@ -472,6 +597,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
   @override
   void dispose() {
+    _sharedFileChannel.setMethodCallHandler(null);
     _voice.removeListener(_onVoiceChanged);
     _voice.dispose();
     _animCtrl.dispose();
@@ -483,6 +609,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     repeaterHeaderCtrl.dispose();
     apiUrlEditCtrl.dispose();
     vipKeyCtrl.dispose();
+    bearerTokenCtrl.dispose();
+    sessionCookieCtrl.dispose();
+    customAuthHeaderCtrl.dispose();
     super.dispose();
   }
 
@@ -584,6 +713,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     });
 
     final targetTab = rawUrl.contains("github.com") ? 1 : 0;
+    final authHdrs = _buildSessionAuthHeaders();
 
     // 1. Live Cloud Backend Scan
     try {
@@ -597,6 +727,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               "user_mobile": widget.user["mobile"] ?? "9876543210",
               "user_email": widget.user["email"] ?? "user@kavachscan.pro",
               "authorized": authorized,
+              if (bearerTokenCtrl.text.trim().isNotEmpty)
+                "bearer_token": bearerTokenCtrl.text.trim(),
+              if (sessionCookieCtrl.text.trim().isNotEmpty)
+                "session_cookie": sessionCookieCtrl.text.trim(),
+              if (authHdrs.isNotEmpty) "auth_headers": authHdrs,
             }),
           )
           .timeout(const Duration(seconds: 18));
@@ -619,7 +754,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       } catch (_) {}
 
       final findings = <Map<String, dynamic>>[];
-      final mainResp = await http.get(uri).timeout(const Duration(seconds: 8));
+      final mainResp = await http
+          .get(uri, headers: authHdrs.isEmpty ? null : authHdrs)
+          .timeout(const Duration(seconds: 8));
       final respHeaders =
           mainResp.headers.map((k, v) => MapEntry(k.toLowerCase(), v));
       final bool sslActive = uri.scheme == "https";
@@ -839,6 +976,54 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 "attack_risk_hi": "ऐप में HTTP क्लियर-टेक्स्ट ट्रैफ़िक चालू है।",
                 "remediation_code":
                     "<application android:usesCleartextTraffic=\"false\" ... />",
+              });
+            }
+            if (stripped.contains("debuggable")) {
+              manifestFlags.add("android:debuggable");
+              findings.add({
+                "severity": "High",
+                "category": "APK Hardening",
+                "title_en": "Debuggable Flag Referenced in AndroidManifest",
+                "title_hi": "ऐप मेनिफ़ेस्ट में debuggable फ़्लैग मौजूद मिला",
+                "exact_location": "$fname -> AndroidManifest.xml [debuggable]",
+                "attack_risk_en":
+                    "If debuggable is true in release APKs, runtime memory and tokens can be inspected via ADB.",
+                "attack_risk_hi":
+                    "अगर रिलीज़ APK में debuggable चालू हो, तो ADB से ऐप मेमोरी और डेटा निकाला जा सकता है।",
+                "remediation_code":
+                    "<application android:debuggable=\"false\" ... />",
+              });
+            }
+            if (stripped.contains("allowBackup")) {
+              manifestFlags.add("android:allowBackup");
+              findings.add({
+                "severity": "Medium",
+                "category": "Backup Data Exposure",
+                "title_en": "Backup Extraction Surface (allowBackup) Detected",
+                "title_hi": "AndroidManifest में allowBackup एंट्री मिली",
+                "exact_location": "$fname -> AndroidManifest.xml [allowBackup]",
+                "attack_risk_en":
+                    "Unrestricted backup flags may permit local database extraction over USB backup.",
+                "attack_risk_hi":
+                    "allowBackup के कारण ऐप का लोकल डेटा बैकअप से एक्सट्रैक्ट हो सकता है।",
+                "remediation_code":
+                    "<application android:allowBackup=\"false\" ... />",
+              });
+            }
+            if (stripped.contains("exported")) {
+              manifestFlags.add("android:exported");
+              findings.add({
+                "severity": "Low",
+                "category": "IPC Surface",
+                "title_en": "Exported Activity/Receiver/Service Reference Found",
+                "title_hi": "Manifest में Exported कॉम्पोनेंट (IPC) मिला",
+                "exact_location": "$fname -> AndroidManifest.xml [exported]",
+                "attack_risk_en":
+                    "Verify exported activities, receivers, or providers enforce strict caller permissions.",
+                "attack_risk_hi":
+                    "सुनिश्चित करें कि सभी exported कंपोनेंट्स पर कड़ा परमिशन चेक लगा हो।",
+                "remediation_code":
+                    "android:exported=\"false\" // or enforce android:permission",
               });
             }
           }
@@ -1824,6 +2009,10 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           _buildApkObbDropzoneCapsule(hi)
         else
           _buildUrlInputCapsule(hi),
+        if (activeActionCard != 'APK_OBB' && activeActionCard != 'LAB50') ...[
+          const SizedBox(height: 8),
+          _buildSessionVaultCard(),
+        ],
 
         const SizedBox(height: 12),
         // Ultra-Pro Quick Launch Row (QR Guard, Agency War-Room, Handover/PDF, Auto-Heal PR)
@@ -1970,6 +2159,77 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   ),
                 ),
               ),
+              _buildUltraQuickChip(
+                icon: Icons.track_changes_rounded,
+                label: "Client Tracker",
+                color: kCyberCyan,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ClientTrackerScreen(apiBase: widget.apiBase),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.share_rounded,
+                label: "Client Review PDF",
+                color: kElectricEmerald,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ApkReviewSheetScreen(
+                      apiBase: widget.apiBase,
+                      currentResult: result,
+                      agencyName: agencyName,
+                      agencyContact: agencyContact,
+                      agencyTagline: agencyTagline,
+                    ),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.wifi_tethering_rounded,
+                label: "Live Packet Stream",
+                color: kAlertOrange,
+                onTap: () => showModalBottomSheet(
+                  context: context,
+                  backgroundColor: Colors.transparent,
+                  isScrollControlled: true,
+                  builder: (_) => LivePacketInspectorSheet(
+                    apiBase: widget.apiBase,
+                    initialUrl: urlCtrl.text.trim().isNotEmpty
+                        ? urlCtrl.text.trim()
+                        : (result?["target_name"] ?? "https://example.com")
+                            .toString(),
+                    authHeaders: _buildSessionAuthHeaders(),
+                    onSpeak: (txt) =>
+                        _voice.speakText(apiBase: widget.apiBase, text: txt),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.account_balance_wallet_rounded,
+                label: "Wallet & Branding",
+                color: kCyberCyan,
+                onTap: () => showModalBottomSheet(
+                  context: context,
+                  backgroundColor: Colors.transparent,
+                  isScrollControlled: true,
+                  builder: (_) => WalletAndBrandingSheet(
+                    apiBase: widget.apiBase,
+                    mobile: (widget.user["mobile"] ?? "9876543210").toString(),
+                    onBrandingSaved: (n, c, t) {
+                      if (mounted) {
+                        setState(() {
+                          agencyName = n;
+                          agencyContact = c;
+                          agencyTagline = t;
+                        });
+                      }
+                    },
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -2078,6 +2338,92 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSessionVaultCard() {
+    final activeCount = _buildSessionAuthHeaders().length;
+    return FrostedGlassCard(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      borderRadius: 18,
+      borderColor:
+          activeCount > 0 ? kElectricEmerald : const Color(0x4400D9F5),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          GestureDetector(
+            onTap: () => setState(() => showSessionVault = !showSessionVault),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.vpn_key_rounded,
+                  size: 16,
+                  color: activeCount > 0 ? kElectricEmerald : kCyberCyan,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    activeCount > 0
+                        ? "Session Vault Active ($activeCount Header${activeCount > 1 ? 's' : ''} Attached)"
+                        : "Session Vault (Optional Auth Header / JWT / Cookie)",
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: activeCount > 0 ? kElectricEmerald : Colors.white70,
+                    ),
+                  ),
+                ),
+                Icon(
+                  showSessionVault
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  color: kCyberCyan,
+                  size: 18,
+                ),
+              ],
+            ),
+          ),
+          if (showSessionVault) ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: bearerTokenCtrl,
+              onChanged: (_) => setState(() {}),
+              style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+              decoration: const InputDecoration(
+                labelText: "Bearer JWT / API Token (Optional)",
+                hintText: "eyJhbGciOi...",
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: sessionCookieCtrl,
+              onChanged: (_) => setState(() {}),
+              style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+              decoration: const InputDecoration(
+                labelText: "Session Cookie (Optional)",
+                hintText: "session=abc123; sid=xyz",
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: customAuthHeaderCtrl,
+              onChanged: (_) => setState(() {}),
+              maxLines: 2,
+              style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+              decoration: const InputDecoration(
+                labelText: "Custom Auth Headers (Key: Value per line)",
+                hintText: "X-API-Key: my_key\nX-Tenant-Id: 101",
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -3147,6 +3493,56 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                     ),
                   ),
                 ),
+                ActionChip(
+                  avatar: const Icon(Icons.track_changes_rounded, size: 16),
+                  label: const Text("Client Tracker"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ClientTrackerScreen(apiBase: widget.apiBase),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.share_rounded, size: 16),
+                  label: const Text("Client Review & Share PDF"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ApkReviewSheetScreen(
+                        apiBase: widget.apiBase,
+                        currentResult: result,
+                        agencyName: agencyName,
+                        agencyContact: agencyContact,
+                        agencyTagline: agencyTagline,
+                      ),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.wifi_tethering_rounded, size: 16),
+                  label: const Text("Live Packet Stream"),
+                  onPressed: () => showModalBottomSheet(
+                    context: context,
+                    backgroundColor: Colors.transparent,
+                    isScrollControlled: true,
+                    builder: (_) => LivePacketInspectorSheet(
+                      apiBase: widget.apiBase,
+                      initialUrl: result?["target_name"]
+                                  ?.toString()
+                                  .trim()
+                                  .isNotEmpty ==
+                              true
+                          ? result!["target_name"].toString()
+                          : (urlCtrl.text.trim().isNotEmpty
+                              ? urlCtrl.text.trim()
+                              : "https://example.com"),
+                      authHeaders: _buildSessionAuthHeaders(),
+                      onSpeak: (txt) =>
+                          _voice.speakText(apiBase: widget.apiBase, text: txt),
+                    ),
+                  ),
+                ),
               ],
             ),
             if (ultraRadarData != null) ...[
@@ -3569,6 +3965,37 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 ),
               ),
               const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: kCyberCyan,
+                    side: const BorderSide(color: Color(0x6600D9F5)),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                  ),
+                  onPressed: () => showModalBottomSheet(
+                    context: context,
+                    backgroundColor: Colors.transparent,
+                    isScrollControlled: true,
+                    builder: (_) => LivePacketInspectorSheet(
+                      apiBase: widget.apiBase,
+                      initialUrl: lab50TargetCtrl.text.trim().isNotEmpty
+                          ? lab50TargetCtrl.text.trim()
+                          : "https://example.com",
+                      authHeaders: _buildSessionAuthHeaders(),
+                      onSpeak: (txt) =>
+                          _voice.speakText(apiBase: widget.apiBase, text: txt),
+                    ),
+                  ),
+                  icon: const Icon(Icons.wifi_tethering_rounded, size: 17),
+                  label: const Text(
+                    "Open Live HTTP/API Packet & Header Stream Inspector",
+                    style:
+                        TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
               Row(
                 children: [
                   DropdownButton<String>(
@@ -3775,6 +4202,95 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 label: Text(checkingOta
                     ? "Syncing OTA..."
                     : "Sync Live Rules & Check APK Update"),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        FrostedGlassCard(
+          borderColor: kElectricEmerald,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                "Consultancy Suite • $agencyName",
+                style: const TextStyle(
+                    fontWeight: FontWeight.w800, color: kElectricEmerald),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                "$agencyTagline  •  $agencyContact",
+                style: const TextStyle(fontSize: 11, color: Colors.white60),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kCyberCyan,
+                      side: const BorderSide(color: kCyberCyan),
+                    ),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            ClientTrackerScreen(apiBase: widget.apiBase),
+                      ),
+                    ),
+                    icon: const Icon(Icons.track_changes_rounded, size: 17),
+                    label: const Text("Client Tracker"),
+                  ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kElectricEmerald,
+                      side: const BorderSide(color: kElectricEmerald),
+                    ),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ApkReviewSheetScreen(
+                          apiBase: widget.apiBase,
+                          currentResult: result,
+                          agencyName: agencyName,
+                          agencyContact: agencyContact,
+                          agencyTagline: agencyTagline,
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.share_rounded, size: 17),
+                    label: const Text("Client Review PDF"),
+                  ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kAlertOrange,
+                      side: const BorderSide(color: kAlertOrange),
+                    ),
+                    onPressed: () => showModalBottomSheet(
+                      context: context,
+                      backgroundColor: Colors.transparent,
+                      isScrollControlled: true,
+                      builder: (_) => WalletAndBrandingSheet(
+                        apiBase: widget.apiBase,
+                        mobile:
+                            (widget.user["mobile"] ?? "9876543210").toString(),
+                        onBrandingSaved: (n, c, t) {
+                          if (mounted) {
+                            setState(() {
+                              agencyName = n;
+                              agencyContact = c;
+                              agencyTagline = t;
+                            });
+                          }
+                        },
+                      ),
+                    ),
+                    icon: const Icon(Icons.account_balance_wallet_rounded,
+                        size: 17),
+                    label: const Text("Wallet & Branding"),
+                  ),
+                ],
               ),
             ],
           ),
