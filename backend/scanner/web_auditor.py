@@ -278,6 +278,7 @@ async def audit_website_detailed(
 
         for h_key, (t_en, t_hi, fix_hdr) in REQUIRED_HEADERS.items():
             if h_key not in headers_lower:
+                nginx_hdr = fix_hdr.replace(': ', ' "')
                 findings.append({
                     "severity": "Low",
                     "category": "Missing Security Header",
@@ -289,7 +290,7 @@ async def audit_website_detailed(
                     "attack_risk_hi": f"{h_key} हेडर न होने से वेबसाइट पर क्लिकजैकिंग या XSS का खतरा बढ़ता है।",
                     "voice_narration_en": f"{t_en} on {resp.url}. Add this header in your web server config.",
                     "voice_narration_hi": f"आपकी वेबसाइट पर {t_hi}। इसे सर्वर सेटिंग में जोड़ें।",
-                    "remediation_code": f"# Nginx / Edge Header\nadd_header {fix_hdr.replace(': ', ' \"')}\" always;",
+                    "remediation_code": f"# Nginx / Edge Header\nadd_header {nginx_hdr}\" always;",
                 })
 
         # 3. Scan HTML + JS Bundles for Secrets & API Endpoints
