@@ -1042,10 +1042,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       }
     } catch (_) {}
 
-    await askAiSecurityCopilot(spokenText, autoSpeak: true);
+    await askAiSecurityCopilot(presetQuestion: spokenText, autoSpeak: true);
   }
 
-  Future<void> askAiSecurityCopilot([String? presetQuestion, bool autoSpeak = true]) async {
+  Future<void> askAiSecurityCopilot(
+      {String? presetQuestion, bool autoSpeak = true}) async {
     final q = (presetQuestion ?? chatCtrl.text).trim();
     if (q.isEmpty) return;
     if (presetQuestion == null) chatCtrl.clear();
@@ -2880,7 +2881,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   onPressed: () {
                     setState(() => clientPitchMode = !clientPitchMode);
                     askAiSecurityCopilot(
-                        "Explain financial loss in INR/USD, DPDP Act & CERT-In penalty impact, and patch ROI to my client.",
+                        presetQuestion:
+                            "Explain financial loss in INR/USD, DPDP Act & CERT-In penalty impact, and patch ROI to my client.",
                         autoSpeak: true);
                   },
                 ),
