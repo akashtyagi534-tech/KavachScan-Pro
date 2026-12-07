@@ -18,7 +18,7 @@ jobs:
         with:
           flutter-version: '3.24.5'
           channel: 'stable'
-      - name: Initialize, Patch Gradle & Build Client APK
+      - name: Initialize, Patch Gradle/Manifest & Build Client APK
         working-directory: client_app
         run: |
           rm -f pubspec.lock
@@ -47,12 +47,26 @@ jobs:
               with open(p, 'w') as f: f.write(c)
           for p in glob.glob('android/app/build.gradle*'):
               with open(p, 'r') as f: c = f.read()
+              c = re.sub(r'compileSdk\s*=\s*flutter\.compileSdkVersion', 'compileSdk = 34', c)
+              c = re.sub(r'compileSdkVersion\s+flutter\.compileSdkVersion', 'compileSdkVersion 34', c)
               c = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 24', c)
               c = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 24', c)
               c = re.sub(r'minSdk\s+flutter\.minSdkVersion', 'minSdk 24', c)
               c = re.sub(r'minSdkVersion\s+\d+', 'minSdkVersion 24', c)
               c = re.sub(r'minSdk\s*=\s*\d+', 'minSdk = 24', c)
               with open(p, 'w') as f: f.write(c)
+          manifest_path = 'android/app/src/main/AndroidManifest.xml'
+          with open(manifest_path, 'r') as f: m = f.read()
+          perms = '''
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
+          '''
+          if 'READ_EXTERNAL_STORAGE' not in m:
+              m = m.replace('<application', perms + '\n    <application', 1)
+          if 'usesCleartextTraffic' not in m:
+              m = m.replace('<application', '<application android:requestLegacyExternalStorage="true"', 1)
+          with open(manifest_path, 'w') as f: f.write(m)
           PYEOF
           flutter pub get
           flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons
@@ -74,7 +88,7 @@ jobs:
         with:
           flutter-version: '3.24.5'
           channel: 'stable'
-      - name: Initialize, Patch Gradle & Build Admin APK
+      - name: Initialize, Patch Gradle/Manifest & Build Admin APK
         working-directory: admin_app
         run: |
           rm -f pubspec.lock
@@ -103,12 +117,19 @@ jobs:
               with open(p, 'w') as f: f.write(c)
           for p in glob.glob('android/app/build.gradle*'):
               with open(p, 'r') as f: c = f.read()
+              c = re.sub(r'compileSdk\s*=\s*flutter\.compileSdkVersion', 'compileSdk = 34', c)
+              c = re.sub(r'compileSdkVersion\s+flutter\.compileSdkVersion', 'compileSdkVersion 34', c)
               c = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 24', c)
               c = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 24', c)
               c = re.sub(r'minSdk\s+flutter\.minSdkVersion', 'minSdk 24', c)
               c = re.sub(r'minSdkVersion\s+\d+', 'minSdkVersion 24', c)
               c = re.sub(r'minSdk\s*=\s*\d+', 'minSdk = 24', c)
               with open(p, 'w') as f: f.write(c)
+          manifest_path = 'android/app/src/main/AndroidManifest.xml'
+          with open(manifest_path, 'r') as f: m = f.read()
+          if 'android.permission.INTERNET' not in m:
+              m = m.replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application', 1)
+          with open(manifest_path, 'w') as f: f.write(m)
           PYEOF
           flutter pub get
           flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons

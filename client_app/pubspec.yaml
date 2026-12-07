@@ -1,11 +1,14 @@
 name: kavachscan_client
-description: KavachScan Pro 1-Click Security, APK/OBB & EOF Auditor Client App
-version: 1.0.0+1
+description: KavachScan Pro Max 1-Click Security, APK/OBB & EOF Auditor Client App
+version: 2.0.0+2
 environment:
   sdk: ">=3.2.0 <4.0.0"
 dependencies:
   flutter:
     sdk: flutter
   http: ^1.2.2
+  file_picker: ^8.0.0+1
+  crypto: ^3.0.3
+  archive: ^3.6.1
 flutter:
   uses-material-design: true

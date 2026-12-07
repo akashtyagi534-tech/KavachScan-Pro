@@ -222,6 +222,7 @@ async def scan_website_endpoint(payload: WebScanPayload):
     findings = await audit_website(payload.url.strip())
     return evaluate_and_record(payload.user_name, payload.user_mobile, payload.user_email, "Website / GitHub X-Ray", payload.url.strip(), findings)
 
+@app.post("/api/scan/apk")
 @app.post("/api/scan/file")
 async def scan_file_endpoint(
     file: UploadFile = File(...),
@@ -235,12 +236,21 @@ async def scan_file_endpoint(
         raise HTTPException(status_code=403, detail="Authorization confirmation required")
     check_and_increment_quota(user_mobile)
     content = await file.read()
-    fname = file.filename or "uploaded_target.bin"
+    fname = file.filename or "uploaded_target.apk"
+    file_sha256 = hashlib.sha256(content).hexdigest()
+    file_size_mb = round(len(content) / (1024 * 1024), 2)
     if scan_mode == "EOF Inspector":
         findings = analyze_eof(content, fname)
     else:
         findings = analyze_archive_bundle(content, fname)
-    return evaluate_and_record(user_name, user_mobile, user_email, scan_mode, fname, findings)
+    report = evaluate_and_record(user_name, user_mobile, user_email, scan_mode, fname, findings)
+    report["file_metadata"] = {
+        "filename": fname,
+        "size_bytes": len(content),
+        "size_mb": file_size_mb,
+        "sha256_hash": file_sha256,
+    }
+    return report
 
 @app.post("/api/ai/security-advisor")
 async def ai_security_advisor(payload: AiAdvisorPayload):
