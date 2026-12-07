@@ -1,3 +1,4 @@
+import hashlib
 import math
 import re
 import struct
@@ -80,3 +81,25 @@ def analyze_eof(data: bytes, filename: str) -> list[dict]:
             "remediation_code": f"# Strip post-EOF trailing bytes safely:\nhead -c {eof_offset} '{filename}' > 'clean_{filename}'"
         })
     return findings
+
+
+def extract_file_metadata(data: bytes, filename: str) -> dict:
+    """Return non-destructive binary container, EOF, entropy, and hash metadata."""
+    fmt, eof_offset = find_true_eof(data, filename)
+    total_size = len(data)
+    trailing_bytes = max(0, total_size - eof_offset)
+    overlay = data[eof_offset:] if trailing_bytes > 0 else b""
+    ascii_strings = re.findall(rb"[ -~]{6,}", overlay)
+    return {
+        "filename": filename,
+        "format": fmt,
+        "total_bytes": total_size,
+        "size_mb": round(total_size / (1024 * 1024), 3),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "overall_entropy": shannon_entropy(data[:200_000]),
+        "true_eof_offset": eof_offset,
+        "trailing_overlay_bytes": trailing_bytes,
+        "overlay_entropy": shannon_entropy(overlay) if trailing_bytes > 0 else 0.0,
+        "overlay_strings_preview": [s.decode("utf-8", errors="ignore") for s in ascii_strings[:8]],
+        "eof_clean": trailing_bytes == 0,
+    }

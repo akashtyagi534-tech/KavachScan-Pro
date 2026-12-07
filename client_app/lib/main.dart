@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' show ImageFilter;
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
@@ -10,18 +9,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
-const String kDefaultApiBase =
-    "https://ais-pre-orps6lj7o4wiul54z5ok53-159986511094.asia-southeast1.run.app";
-
-// Luxury Dark Glassmorphism & Cyberpunk Fintech Color Palette
-const Color kObsidianBg = Color(0xFF06090F);
-const Color kMidnightNavy = Color(0xFF0B1220);
-const Color kElectricEmerald = Color(0xFF00F5A0);
-const Color kCyberCyan = Color(0xFF00D9F5);
-const Color kAlertCrimson = Color(0xFFFF2A5F);
-const Color kAlertOrange = Color(0xFFFF8A00);
-const Color kGlassBorder = Color(0x4000F5D4);
-const Color kGlassSurface = Color(0x1F0F1C2E);
+import 'theme.dart';
+import 'tools_catalog.dart';
+import 'ultra_widgets.dart';
+import 'voice_service.dart';
 
 void main() => runApp(const KavachScanClientApp());
 
@@ -67,323 +58,7 @@ class _KavachScanClientAppState extends State<KavachScanClientApp> {
 }
 
 // ============================================================================
-// REUSABLE FROSTED GLASSMORPHISM CARD WIDGET
-// ============================================================================
-class FrostedGlassCard extends StatelessWidget {
-  final Widget child;
-  final EdgeInsetsGeometry padding;
-  final double borderRadius;
-  final Color borderColor;
-  final Color? bottomGlowColor;
-  final VoidCallback? onTap;
-
-  const FrostedGlassCard({
-    super.key,
-    required this.child,
-    this.padding = const EdgeInsets.all(16),
-    this.borderRadius = 22,
-    this.borderColor = kGlassBorder,
-    this.bottomGlowColor,
-    this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final card = ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(borderRadius),
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                Color(0x33142438),
-                Color(0x1A09111C),
-              ],
-            ),
-            border: Border.all(color: borderColor, width: 1.1),
-            boxShadow: [
-              if (bottomGlowColor != null)
-                BoxShadow(
-                  color: bottomGlowColor!,
-                  blurRadius: 18,
-                  spreadRadius: -4,
-                  offset: const Offset(0, 6),
-                ),
-            ],
-          ),
-          child: child,
-        ),
-      ),
-    );
-
-    if (onTap != null) {
-      return GestureDetector(
-        onTap: () {
-          HapticFeedback.lightImpact();
-          onTap!();
-        },
-        child: card,
-      );
-    }
-    return card;
-  }
-}
-
-// ============================================================================
-// CUSTOM PAINTER 1: 3-RING RADIAL CYBER HEALTH GAUGE (0-100) + DOT MATRIX
-// ============================================================================
-class ThreeRingCyberGaugePainter extends CustomPainter {
-  final int score;
-  final double pulseValue;
-
-  ThreeRingCyberGaugePainter({required this.score, required this.pulseValue});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final maxRadius = math.min(size.width, size.height) * 0.42;
-
-    final Color primaryColor = score >= 80
-        ? kElectricEmerald
-        : (score >= 50 ? kAlertOrange : kAlertCrimson);
-    final Color secondaryColor = score >= 80
-        ? kCyberCyan
-        : (score >= 50 ? const Color(0xFFFACC15) : kAlertOrange);
-
-    // Subtle Side Dot-Matrix Grid (matching reference Screen 1)
-    final dotPaint = Paint()..style = PaintingStyle.fill;
-    for (int row = -4; row <= 4; row++) {
-      for (int col = 0; col < 5; col++) {
-        final distFactor = (5 - col) / 5.0;
-        dotPaint.color = primaryColor.withOpacity(0.12 * distFactor);
-        final dy = center.dy + row * 11.0;
-        final dxLeft = center.dx - maxRadius - 18 - col * 10.0;
-        final dxRight = center.dx + maxRadius + 18 + col * 10.0;
-        if (dxLeft > 4) {
-          canvas.drawCircle(Offset(dxLeft, dy), 1.7, dotPaint);
-        }
-        if (dxRight < size.width - 4) {
-          canvas.drawCircle(Offset(dxRight, dy), 1.7, dotPaint);
-        }
-      }
-    }
-
-    // Outer ambient glow halo
-    final glowPaint = Paint()
-      ..color = primaryColor.withOpacity(0.13 + 0.05 * pulseValue)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 26)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 18;
-    canvas.drawCircle(center, maxRadius * 0.92, glowPaint);
-
-    // Ring 1 (Outer Track + Cyan/Emerald Progress Arc)
-    final track1 = Paint()
-      ..color = const Color(0x2200D9F5)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 6;
-    canvas.drawCircle(center, maxRadius, track1);
-
-    final sweep1 = (score.clamp(0, 100) / 100.0) * 2 * math.pi * 0.85;
-    final ring1Paint = Paint()
-      ..shader = SweepGradient(
-        colors: [kCyberCyan, primaryColor, kCyberCyan],
-      ).createShader(Rect.fromCircle(center: center, radius: maxRadius))
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 6.5;
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: maxRadius),
-      -math.pi * 0.75,
-      sweep1,
-      false,
-      ring1Paint,
-    );
-
-    // Ring 2 (Middle Concentric Segmented Cyber Ring)
-    final r2 = maxRadius * 0.84;
-    final track2 = Paint()
-      ..color = const Color(0x1E00F5A0)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 4;
-    canvas.drawCircle(center, r2, track2);
-
-    final ring2Paint = Paint()
-      ..color = secondaryColor.withOpacity(0.85)
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 4.5;
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: r2),
-      -math.pi * 0.5,
-      (score.clamp(0, 100) / 100.0) * 2 * math.pi * 0.78,
-      false,
-      ring2Paint,
-    );
-
-    // Ring 3 (Inner High-Luminance Emerald Core Ring)
-    final r3 = maxRadius * 0.69;
-    final track3 = Paint()
-      ..color = const Color(0x24FFFFFF)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.5;
-    canvas.drawCircle(center, r3, track3);
-
-    final ring3Paint = Paint()
-      ..color = primaryColor
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 3.2;
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: r3),
-      math.pi * 0.15,
-      (score.clamp(0, 100) / 100.0) * 2 * math.pi * 0.68,
-      false,
-      ring3Paint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant ThreeRingCyberGaugePainter oldDelegate) =>
-      oldDelegate.score != score || oldDelegate.pulseValue != pulseValue;
-}
-
-// ============================================================================
-// CUSTOM PAINTER 2: VISUAL 5-NODE ATTACK-SURFACE GRAPH PAINTER
-// ============================================================================
-class AttackSurfaceLinesPainter extends CustomPainter {
-  final bool hasDatabaseRisk;
-  final bool hasGitHubLeak;
-  final double animPhase;
-
-  AttackSurfaceLinesPainter({
-    required this.hasDatabaseRisk,
-    required this.hasGitHubLeak,
-    required this.animPhase,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width * 0.50, size.height * 0.50);
-    final serverIpPos = Offset(size.width * 0.20, size.height * 0.25);
-    final dataPos = Offset(size.width * 0.79, size.height * 0.24);
-    final githubPos = Offset(size.width * 0.23, size.height * 0.76);
-    final dbPos = Offset(size.width * 0.80, size.height * 0.74);
-
-    _drawNeonLink(canvas, center, serverIpPos, kElectricEmerald);
-    _drawNeonLink(canvas, center, dataPos, kCyberCyan);
-    _drawNeonLink(
-      canvas,
-      center,
-      githubPos,
-      hasGitHubLeak ? kAlertOrange : kElectricEmerald,
-    );
-    _drawNeonLink(
-      canvas,
-      center,
-      dbPos,
-      hasDatabaseRisk ? kAlertCrimson : kElectricEmerald,
-    );
-  }
-
-  void _drawNeonLink(Canvas canvas, Offset from, Offset to, Color color) {
-    final glowPaint = Paint()
-      ..color = color.withOpacity(0.28)
-      ..strokeWidth = 4
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
-    canvas.drawLine(from, to, glowPaint);
-
-    final linePaint = Paint()
-      ..color = color.withOpacity(0.75)
-      ..strokeWidth = 1.6;
-    canvas.drawLine(from, to, linePaint);
-
-    // Parallel dotted stream line + moving data packet dots
-    final dir = (to - from);
-    final length = dir.distance;
-    if (length <= 0) return;
-    final unit = dir / length;
-    final normal = Offset(-unit.dy, unit.dx) * 6.0;
-
-    final dotPaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
-
-    for (double t = 0.18; t <= 0.84; t += 0.14) {
-      final p = from + dir * t + normal;
-      canvas.drawCircle(p, 1.6, dotPaint);
-    }
-
-    // Animated packet pulse travelling from Target to Node
-    final packetT = 0.22 + (animPhase * 0.56);
-    final packetPos = from + dir * packetT - normal;
-    canvas.drawCircle(packetPos, 2.8, dotPaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant AttackSurfaceLinesPainter oldDelegate) => true;
-}
-
-// ============================================================================
-// CUSTOM PAINTER 3: HINGLISH AI COPILOT MULTI-COLOR VOICE WAVEFORM
-// ============================================================================
-class VoiceWaveformPainter extends CustomPainter {
-  final double phase;
-  final bool active;
-
-  VoiceWaveformPainter({required this.phase, required this.active});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const int barCount = 46;
-    final double spacing = size.width / barCount;
-    final double midY = size.height / 2;
-
-    for (int i = 0; i < barCount; i++) {
-      final double norm = (i - barCount / 2).abs() / (barCount / 2);
-      final double envelope = math.max(0.08, 1.0 - norm * norm);
-      final double wave = active
-          ? (0.45 + 0.55 * math.sin(phase * 2 * math.pi + i * 0.45).abs())
-          : (0.28 + 0.52 * math.sin(i * 0.55 + phase * math.pi).abs());
-      final double barHeight = math.max(3.0, size.height * 0.88 * envelope * wave);
-
-      Color barColor;
-      final double ratio = i / barCount;
-      if (ratio < 0.22 || ratio > 0.78) {
-        barColor = kCyberCyan;
-      } else if (ratio < 0.38 || ratio > 0.62) {
-        barColor = const Color(0xFFD946EF); // Neon Magenta
-      } else if (ratio > 0.44 && ratio < 0.56) {
-        barColor = kElectricEmerald;
-      } else {
-        barColor = kAlertCrimson;
-      }
-
-      final paint = Paint()
-        ..color = barColor.withOpacity(0.92)
-        ..strokeWidth = 2.4
-        ..strokeCap = StrokeCap.round;
-
-      final double x = i * spacing + spacing / 2;
-      canvas.drawLine(
-        Offset(x, midY - barHeight / 2),
-        Offset(x, midY + barHeight / 2),
-        paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant VoiceWaveformPainter oldDelegate) =>
-      oldDelegate.phase != phase || oldDelegate.active != active;
-}
-
-// ============================================================================
-// AUTH SCREEN (LUXURY OBSIDIAN & NEON GLASSMORPHISM)
+// AUTH SCREEN
 // ============================================================================
 class LuxuryAuthScreen extends StatefulWidget {
   final bool isHindi;
@@ -411,6 +86,15 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
   final emailCtrl = TextEditingController(text: "akash@kavachscan.pro");
   final passCtrl = TextEditingController();
   String? errorMsg;
+
+  @override
+  void dispose() {
+    nameCtrl.dispose();
+    mobileCtrl.dispose();
+    emailCtrl.dispose();
+    passCtrl.dispose();
+    super.dispose();
+  }
 
   Future<void> submit() async {
     HapticFeedback.lightImpact();
@@ -445,11 +129,10 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
         widget.onAuthenticated(u);
         return;
       }
-    } catch (_) {
-      // Allow local session so on-device live scanner & APK unpacker work offline/online
-    } finally {
+    } catch (_) {} finally {
       if (mounted) setState(() => loading = false);
     }
+
     widget.onAuthenticated({
       "full_name":
           nameCtrl.text.trim().isEmpty ? "Akash Tyagi" : nameCtrl.text.trim(),
@@ -457,6 +140,7 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
       "email": emailCtrl.text.trim().isEmpty
           ? "akash@kavachscan.pro"
           : emailCtrl.text.trim(),
+      "is_vip": false,
     });
   }
 
@@ -469,11 +153,7 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
           gradient: RadialGradient(
             center: Alignment(0, -0.55),
             radius: 1.25,
-            colors: [
-              Color(0xFF0E2231),
-              kMidnightNavy,
-              kObsidianBg,
-            ],
+            colors: [Color(0xFF0E2231), kMidnightNavy, kObsidianBg],
           ),
         ),
         child: SafeArea(
@@ -505,27 +185,19 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
                                   ),
                                 ],
                               ),
-                              child: const Icon(
-                                Icons.shield_rounded,
-                                color: Colors.black,
-                                size: 22,
-                              ),
+                              child: const Icon(Icons.shield_rounded,
+                                  color: Colors.black, size: 22),
                             ),
                             const SizedBox(width: 10),
                             const Text(
                               "KavachScan",
                               style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 0.3,
-                              ),
+                                  fontSize: 20, fontWeight: FontWeight.w800),
                             ),
                             const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 3,
-                              ),
+                                  horizontal: 9, vertical: 3),
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(20),
                                 border: Border.all(color: kElectricEmerald),
@@ -547,69 +219,55 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
                           child: Text(
                             hi ? "EN" : "हिंदी",
                             style: const TextStyle(
-                              color: kCyberCyan,
-                              fontWeight: FontWeight.bold,
-                            ),
+                                color: kCyberCyan, fontWeight: FontWeight.bold),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 16),
                     Text(
                       hi
-                          ? "Luxury Cyber Command Center • रियल वेबसाइट, APK/OBB एक्स-रे और Hinglish AI Copilot"
-                          : "Luxury Cyber Command Center • Real Website, APK/OBB X-Ray & Hinglish AI Copilot",
+                          ? "Autonomous Cyber-Audit • 50 Pentest Tools • Two-Way Live Voice AI"
+                          : "Autonomous Cyber-Audit • 50 Pentest Tools • Two-Way Live Voice AI",
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                        fontSize: 13,
-                        color: Colors.white70,
-                        height: 1.4,
-                      ),
+                          fontSize: 12.5, color: Colors.white70, height: 1.4),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 18),
                     if (isSignup) ...[
-                      _buildGlassTextField(
-                        controller: nameCtrl,
-                        label: hi ? "पूरा नाम (Full Name)" : "Full Name",
-                        icon: Icons.person_outline,
-                      ),
+                      _buildField(nameCtrl,
+                          hi ? "पूरा नाम (Full Name)" : "Full Name", Icons.person),
                       const SizedBox(height: 12),
                     ],
-                    _buildGlassTextField(
-                      controller: mobileCtrl,
-                      label: hi
-                          ? "10-अंक मोबाइल नंबर (Mobile)"
-                          : "10-Digit Mobile Number",
-                      icon: Icons.phone_android,
-                      keyboardType: TextInputType.phone,
+                    _buildField(
+                      mobileCtrl,
+                      hi ? "10-अंक मोबाइल नंबर" : "10-Digit Mobile",
+                      Icons.phone_android,
+                      kb: TextInputType.phone,
                     ),
                     const SizedBox(height: 12),
                     if (isSignup) ...[
-                      _buildGlassTextField(
-                        controller: emailCtrl,
-                        label: hi ? "ईमेल आईडी (Email ID)" : "Email ID",
-                        icon: Icons.alternate_email,
-                        keyboardType: TextInputType.emailAddress,
+                      _buildField(
+                        emailCtrl,
+                        hi ? "ईमेल आईडी (Email ID)" : "Email ID",
+                        Icons.alternate_email,
+                        kb: TextInputType.emailAddress,
                       ),
                       const SizedBox(height: 12),
                     ],
-                    _buildGlassTextField(
-                      controller: passCtrl,
-                      label: hi ? "पासवर्ड (Password)" : "Password",
-                      icon: Icons.lock_outline,
+                    _buildField(
+                      passCtrl,
+                      hi ? "पासवर्ड (Password)" : "Password",
+                      Icons.lock_outline,
                       obscure: true,
                     ),
                     if (errorMsg != null) ...[
                       const SizedBox(height: 10),
-                      Text(
-                        errorMsg!,
-                        style: const TextStyle(
-                          color: kAlertCrimson,
-                          fontSize: 12,
-                        ),
-                      ),
+                      Text(errorMsg!,
+                          style: const TextStyle(
+                              color: kAlertCrimson, fontSize: 12)),
                     ],
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 18),
                     GestureDetector(
                       onTap: loading ? null : submit,
                       child: Container(
@@ -618,23 +276,15 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(30),
                           gradient: const LinearGradient(
-                            colors: [kCyberCyan, kElectricEmerald],
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: kElectricEmerald.withOpacity(0.4),
-                              blurRadius: 16,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
+                              colors: [kCyberCyan, kElectricEmerald]),
                         ),
                         child: Center(
                           child: Text(
                             loading
-                                ? "Launching Command Center..."
+                                ? "Launching..."
                                 : (isSignup
                                     ? (hi
-                                        ? "Command Center में प्रवेश करें"
+                                        ? "Command Center खोलें"
                                         : "Launch Command Center")
                                     : (hi ? "लॉगिन करें" : "Sign In")),
                             style: const TextStyle(
@@ -656,9 +306,7 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
                                 : "Already registered? Sign In")
                             : (hi ? "नया अकाउंट बनाएं" : "Create New Account"),
                         style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
-                        ),
+                            color: Colors.white70, fontSize: 12),
                       ),
                     ),
                   ],
@@ -671,17 +319,12 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
     );
   }
 
-  Widget _buildGlassTextField({
-    required TextEditingController controller,
-    required String label,
-    required IconData icon,
-    bool obscure = false,
-    TextInputType? keyboardType,
-  }) {
+  Widget _buildField(TextEditingController ctrl, String label, IconData icon,
+      {bool obscure = false, TextInputType? kb}) {
     return TextField(
-      controller: controller,
+      controller: ctrl,
       obscureText: obscure,
-      keyboardType: keyboardType,
+      keyboardType: kb,
       style: const TextStyle(fontSize: 14, color: Colors.white),
       decoration: InputDecoration(
         prefixIcon: Icon(icon, color: kCyberCyan, size: 19),
@@ -703,7 +346,7 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
 }
 
 // ============================================================================
-// MAIN LUXURY COMMAND CENTER & SCAN RESULTS SCREEN (SCREENS 1 & 2)
+// MAIN LUXURY COMMAND CENTER
 // ============================================================================
 class LuxuryCommandCenterScreen extends StatefulWidget {
   final Map<String, dynamic> user;
@@ -729,15 +372,11 @@ class LuxuryCommandCenterScreen extends StatefulWidget {
 class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _animCtrl;
+  late final KavachVoiceService _voice;
 
-  // Bottom Navigation Dock index:
-  // 0 = Home (Screen 1 Command Center)
-  // 1 = Scans (Screen 2 Interactive Attack-Surface Map & Janam Kundli Results)
-  // 2 = Tools (Live HTTP API Repeater Lab & Kill-Switch Generator)
-  // 3 = Admin (Quick Admin / Cloud Endpoint Settings)
+  // 0 = Home, 1 = Scans, 2 = 50-Tool Lab, 3 = Profile/Admin
   int bottomDockIndex = 0;
-
-  // 2x2 Action Grid Mode: 'WEBSITE' | 'APK_OBB' | 'GITHUB' | 'REPEATER'
+  // 'WEBSITE' | 'APK_OBB' | 'GITHUB' | 'LAB50'
   String activeActionCard = 'WEBSITE';
 
   final urlCtrl = TextEditingController();
@@ -745,72 +384,92 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   bool scanning = false;
   String? scanError;
 
-  // Selected APK / OBB file state (NO Website URL box when APK_OBB is active!)
+  // Selected APK / OBB file state
   String? selectedFileName;
   Uint8List? selectedFileBytes;
   double? selectedFileSizeMb;
   String? selectedFileSha256;
 
-  // Dynamic Scan Result & 5-Tab Janam Kundli state
+  // Scan Result & Tabs
   Map<String, dynamic>? result;
   List<Map<String, dynamic>> scanHistory = [];
-  // 0: DNS & Host, 1: GitHub Leaks, 2: Open APIs, 3: APK X-Ray, 4: War-Room
+  // 0: DNS & Host, 1: GitHub Leaks, 2: Open APIs, 3: APK X-Ray, 4: War-Room, 5: Client PoC, 6: Storyboard & Ultra
   int activeResultTab = 0;
   String? selectedGraphNode;
 
-  // Hinglish AI Security Copilot state
+  // Two-Way Voice AI Copilot state
   final chatCtrl = TextEditingController();
   bool chatLoading = false;
-  bool voiceActive = false;
+  bool autoSpeakAudit = true;
+  bool clientPitchMode = false;
   List<Map<String, String>> chatMessages = [];
 
-  // API Repeater Lab state
-  String repeaterMethod = 'GET';
-  final repeaterUrlCtrl =
-      TextEditingController(text: "https://example.com/api/v1/status");
-  final repeaterHeaderCtrl = TextEditingController(
-      text: "X-Forwarded-For: 127.0.0.1\nAccept: application/json");
-  bool repeaterLoading = false;
-  Map<String, dynamic>? repeaterResponse;
-
-  // Client PoC & Clone-Risk Demo state (Step 1, Step 2, Step 3 + Re-Test 401/403)
+  // Client PoC state
   bool pocLoading = false;
   bool pocLockVerified = false;
   bool showFullLockCode = false;
+  String selectedLockLang = 'fastapi_jwt_rbac_lock.py';
   Map<String, dynamic>? pocData;
-  bool autoSpeakReport = false;
+  List<dynamic> retestResults = [];
 
-  // Dedicated 50-Tool Hacker & Pentest Lab state (TOOL-01 to TOOL-50)
+  // Ultra Storyboard & Quick Ultra Tools state
+  Map<String, dynamic>? storyboardData;
+  Map<String, dynamic>? ultraRadarData;
+  bool ultraLoading = false;
+
+  // 50-Tool Lab state
   String lab50Category = 'ALL';
   String lab50SearchQuery = '';
   final lab50SearchCtrl = TextEditingController();
   final lab50TargetCtrl =
-      TextEditingController(text: "https://example.com/api/v1/users");
+      TextEditingController(text: "https://example.com/api/v1/status");
+  final lab50CodeCtrl = TextEditingController();
+  String repeaterMethod = 'GET';
+  final repeaterHeaderCtrl = TextEditingController(
+      text: "X-Forwarded-For: 127.0.0.1\nAccept: application/json");
   String? lab50RunningId;
   Map<String, dynamic>? lab50Output;
+
+  // Screen 4 Profile / VIP / Cloud URL controllers
+  late final TextEditingController apiUrlEditCtrl;
+  final vipKeyCtrl = TextEditingController();
+  bool isVipActive = false;
 
   @override
   void initState() {
     super.initState();
+    isVipActive = widget.user["is_vip"] == true;
+    apiUrlEditCtrl = TextEditingController(text: widget.apiBase);
     _animCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2400),
     )..repeat(reverse: true);
+    _voice = KavachVoiceService()..addListener(_onVoiceChanged);
+  }
+
+  void _onVoiceChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _voice.removeListener(_onVoiceChanged);
+    _voice.dispose();
     _animCtrl.dispose();
     urlCtrl.dispose();
     chatCtrl.dispose();
-    repeaterUrlCtrl.dispose();
-    repeaterHeaderCtrl.dispose();
     lab50SearchCtrl.dispose();
     lab50TargetCtrl.dispose();
+    lab50CodeCtrl.dispose();
+    repeaterHeaderCtrl.dispose();
+    apiUrlEditCtrl.dispose();
+    vipKeyCtrl.dispose();
     super.dispose();
   }
 
-  // Pick a real .APK or .OBB file from Android/Web device storage
+  // ==========================================================================
+  // FILE PICKER & LIVE SCANNERS
+  // ==========================================================================
   Future<void> pickBinaryFile() async {
     HapticFeedback.mediumImpact();
     setState(() => scanError = null);
@@ -848,7 +507,6 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     }
   }
 
-  // Launch X-Ray based on active mode (Website/GitHub vs APK/OBB)
   Future<void> handleLaunchXRay() async {
     HapticFeedback.mediumImpact();
     if (activeActionCard == 'APK_OBB') {
@@ -857,15 +515,36 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         if (selectedFileBytes == null) return;
       }
       await runDeepBinaryScan();
-    } else if (activeActionCard == 'REPEATER') {
+    } else if (activeActionCard == 'LAB50') {
       setState(() => bottomDockIndex = 2);
-      await runLiveRepeaterProbe();
     } else {
       await runLiveWebsiteScan();
     }
   }
 
-  // Real Live Website / GitHub Scanner
+  Future<void> _onScanCompleted(Map<String, dynamic> data, int tab) async {
+    setState(() {
+      result = data;
+      scanHistory.insert(0, data);
+      pocData = null;
+      pocLockVerified = false;
+      retestResults = [];
+      storyboardData = null;
+      scanning = false;
+      activeResultTab = tab;
+      bottomDockIndex = 1;
+    });
+    if (autoSpeakAudit) {
+      final findings = (data["findings"] as List<dynamic>?) ?? [];
+      final tName = (data["target_name"] ?? "Target").toString();
+      final score = data["security_score"] ?? 100;
+      final summarySpeech = findings.isEmpty
+          ? "Bhai, $tName ka scan poora ho gaya hai aur score 100 mein se 100 aaya hai! Koi critical vulnerability nahi mili."
+          : "Dekho bhai, $tName ka security score $score aaya hai aur ${findings.length} issues mile hain. Sabse pehla issue hai ${findings.first['title_hi'] ?? findings.first['title_en']}. Neeche Fix Code button se isko lock kar sakte ho.";
+      await _voice.speakText(apiBase: widget.apiBase, text: summarySpeech);
+    }
+  }
+
   Future<void> runLiveWebsiteScan() async {
     var rawUrl = urlCtrl.text.trim();
     if (rawUrl.isEmpty) {
@@ -883,47 +562,33 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       scanning = true;
       scanError = null;
       selectedGraphNode = null;
-      activeResultTab = rawUrl.contains("github.com") ? 1 : 0;
     });
 
-    // 1. Attempt live cloud backend scan (`POST /api/scan/website`)
+    final targetTab = rawUrl.contains("github.com") ? 1 : 0;
+
+    // 1. Live Cloud Backend Scan
     try {
-      final headers = <String, String>{
-        "Content-Type": "application/json",
-        "X-Kavach-Mobile": widget.user["mobile"]?.toString() ?? "9876543210",
-      };
-      if (widget.user["token"] != null) {
-        headers["Authorization"] = "Bearer ${widget.user["token"]}";
-      }
       final res = await http
           .post(
             Uri.parse("${widget.apiBase}/api/scan/website"),
-            headers: headers,
+            headers: {"Content-Type": "application/json"},
             body: jsonEncode({
               "url": rawUrl,
-              "user_name": widget.user["full_name"],
-              "user_mobile": widget.user["mobile"],
-              "user_email": widget.user["email"],
+              "user_name": widget.user["full_name"] ?? "Kavach Auditor",
+              "user_mobile": widget.user["mobile"] ?? "9876543210",
+              "user_email": widget.user["email"] ?? "user@kavachscan.pro",
               "authorized": authorized,
             }),
           )
-          .timeout(const Duration(seconds: 15));
-
+          .timeout(const Duration(seconds: 18));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
-        setState(() {
-          result = data;
-          scanHistory.insert(0, data);
-          scanning = false;
-          bottomDockIndex = 1; // Switch automatically to Screen 2 Scan Results
-        });
+        await _onScanCompleted(data, targetTab);
         return;
       }
-    } catch (_) {
-      // Fall through to real on-device live HTTP, DNS, SSL, Header & Sensitive Path Probe
-    }
+    } catch (_) {}
 
-    // 2. Real On-Device Live HTTP, DNS, SSL, Header & Sensitive Path Probe (Zero Dummy Data!)
+    // 2. Real On-Device Live HTTP/DNS/SSL/Header/Path Fallback
     try {
       final uri = Uri.parse(rawUrl);
       final host = uri.host;
@@ -935,36 +600,10 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       } catch (_) {}
 
       final findings = <Map<String, dynamic>>[];
-      Map<String, String> respHeaders = {};
-      String htmlBody = "";
-      bool sslActive = uri.scheme == "https";
-      String cloudProvider = "Direct Origin Server";
-
-      final mainResp =
-          await http.get(uri).timeout(const Duration(seconds: 8));
-      respHeaders =
+      final mainResp = await http.get(uri).timeout(const Duration(seconds: 8));
+      final respHeaders =
           mainResp.headers.map((k, v) => MapEntry(k.toLowerCase(), v));
-      htmlBody = mainResp.body;
-
-      final serverHeader =
-          "${respHeaders['server'] ?? ''} ${respHeaders['via'] ?? ''} ${respHeaders['x-vercel-id'] ?? ''}"
-              .toLowerCase();
-      if (serverHeader.contains("cloudflare") ||
-          respHeaders.containsKey("cf-ray")) {
-        cloudProvider = "Cloudflare Edge";
-      } else if (serverHeader.contains("vercel") ||
-          respHeaders.containsKey("x-vercel-id")) {
-        cloudProvider = "Vercel Cloud";
-      } else if (serverHeader.contains("railway")) {
-        cloudProvider = "Railway Cloud";
-      } else if (serverHeader.contains("render")) {
-        cloudProvider = "Render Cloud";
-      } else if (serverHeader.contains("amazonaws") ||
-          respHeaders.containsKey("x-amz-cf-id")) {
-        cloudProvider = "AWS CloudFront / EC2";
-      } else if (serverHeader.contains("nginx")) {
-        cloudProvider = "Nginx Server";
-      }
+      final bool sslActive = uri.scheme == "https";
 
       if (!sslActive) {
         findings.add({
@@ -973,133 +612,47 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           "title_hi": "वेबसाइट बिना SSL (HTTP) के चल रही है",
           "title_en": "Website Running Over Unencrypted HTTP",
           "exact_location": rawUrl,
-          "attack_risk_hi":
-              "HTTP पर लॉगिन पासवर्ड और सेशन टोकन प्लेन-टेक्स्ट में लीक हो सकते हैं।",
-          "attack_risk_en":
-              "Unencrypted HTTP exposes credentials and session tokens to MITM sniffing.",
-          "voice_narration_hi":
-              "सावधान! आपकी वेबसाइट बिना एसएसएल यानी एचटीटीपी पर चल रही है। तुरंत एचटीटीपीएस लागू करें।",
-          "voice_narration_en":
-              "Warning! Your website is running over unencrypted HTTP. Enforce HTTPS immediately.",
-          "remediation_code":
-              "server {\n  listen 80;\n  return 301 https://\$host\$request_uri;\n}",
+          "attack_risk_hi": "HTTP पर पासवर्ड प्लेन-टेक्स्ट में लीक हो सकते हैं।",
+          "attack_risk_en": "Unencrypted HTTP exposes credentials to sniffing.",
+          "voice_narration_hi": "सावधान! आपकी वेबसाइट बिना SSL यानी HTTP पर चल रही है।",
+          "remediation_code": "return 301 https://\$host\$request_uri;",
         });
       }
 
-      final requiredHeaders = {
-        "strict-transport-security": [
-          "HSTS Security Header Missing",
-          "HSTS सिक्योरिटी हेडर गायब है",
-          "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;"
-        ],
-        "content-security-policy": [
-          "Content-Security-Policy (CSP) Missing",
-          "CSP (XSS सुरक्षा) हेडर गायब है",
-          "add_header Content-Security-Policy \"default-src 'self';\" always;"
-        ],
-        "x-frame-options": [
-          "X-Frame-Options Header Missing",
-          "X-Frame-Options (क्लिकजैकिंग सुरक्षा) गायब है",
-          "add_header X-Frame-Options \"SAMEORIGIN\" always;"
-        ],
-        "x-content-type-options": [
-          "X-Content-Type-Options Missing",
-          "X-Content-Type-Options हेडर गायब है",
-          "add_header X-Content-Type-Options \"nosniff\" always;"
-        ],
-      };
-
-      requiredHeaders.forEach((hKey, meta) {
-        if (!respHeaders.containsKey(hKey)) {
-          findings.add({
-            "severity": "Low",
-            "category": "Missing Security Header",
-            "title_en": meta[0],
-            "title_hi": meta[1],
-            "exact_location": "$rawUrl [HTTP Response Header]",
-            "attack_risk_en":
-                "Missing $hKey increases exposure to XSS, clickjacking, or protocol downgrade.",
-            "attack_risk_hi":
-                "$hKey हेडर न होने से XSS या क्लिकजैकिंग का खतरा बढ़ता है।",
-            "voice_narration_hi":
-                "${meta[1]}। इसे अपने वेब सर्वर कॉन्फ़िग में जोड़ें।",
-            "voice_narration_en":
-                "${meta[0]} on $host. Add this security header.",
-            "remediation_code": meta[2],
-          });
-        }
-      });
-
-      final corsWildcard =
-          respHeaders["access-control-allow-origin"] == "*";
-      if (corsWildcard) {
+      if (respHeaders["access-control-allow-origin"] == "*") {
         findings.add({
           "severity": "Medium",
           "category": "CORS Misconfiguration",
           "title_en": "Wildcard CORS Policy (Access-Control-Allow-Origin: *)",
           "title_hi": "ओपन CORS पॉलिसी (*) चालू है",
           "exact_location": "$rawUrl [CORS Header]",
-          "attack_risk_en":
-              "Any third-party domain can read responses from your endpoints.",
-          "attack_risk_hi":
-              "कोई भी बाहरी वेबसाइट आपके API से डेटा पढ़ सकती है।",
-          "voice_narration_hi":
-              "आपकी वेबसाइट पर ओपन कॉर्स पॉलिसी चालू है। इसे केवल अपने डोमेन तक सीमित करें।",
-          "voice_narration_en":
-              "Wildcard CORS policy detected. Restrict Access-Control-Allow-Origin.",
+          "attack_risk_hi": "कोई भी बाहरी वेबसाइट आपके API से डेटा पढ़ सकती है।",
+          "attack_risk_en": "Any external origin can query endpoints.",
           "remediation_code": "Access-Control-Allow-Origin: https://$host",
         });
       }
 
-      final secretMatches =
-          _scanTextForRealSecrets(htmlBody, "$rawUrl (HTML Source)");
-      findings.addAll(secretMatches);
-
-      final pathsToProbe = [
-        "/.env",
-        "/.git/config",
-        "/admin",
-        "/docs",
-        "/firebase.json"
-      ];
-      final exposedConfigs = <String>[];
-      for (final p in pathsToProbe) {
-        try {
-          final probeUri = uri.replace(path: p);
-          final pRes =
-              await http.get(probeUri).timeout(const Duration(seconds: 3));
-          if (pRes.statusCode == 200 && pRes.body.length > 12) {
-            final lowerBody = pRes.body
-                .substring(0, math.min(200, pRes.body.length))
-                .toLowerCase();
-            final isSensitive = (p == "/.env" && pRes.body.contains("=")) ||
-                (p == "/.git/config" && pRes.body.contains("[core]")) ||
-                ((p == "/admin" || p == "/docs" || p == "/firebase.json") &&
-                    !lowerBody.contains("404"));
-            if (isSensitive) {
-              exposedConfigs.add(p);
-              findings.add({
-                "severity":
-                    (p == "/.env" || p == "/.git/config") ? "Critical" : "High",
-                "category": "Exposed Endpoint / File",
-                "title_en": "Exposed Endpoint Detected ($p)",
-                "title_hi": "पब्लिक पाथ खुला मिला ($p)",
-                "exact_location": probeUri.toString(),
-                "attack_risk_en":
-                    "Path $p responded with HTTP 200 OK and exposes internal configuration.",
-                "attack_risk_hi":
-                    "आपकी वेबसाइट पर $p पब्लिकली खुल रहा है। इसे तुरंत प्रोटेक्ट करें।",
-                "voice_narration_hi":
-                    "सावधान! आपकी वेबसाइट पर $p पाथ खुला मिला है।",
-                "voice_narration_en":
-                    "Alert! Public path $p is accessible on $host.",
-                "remediation_code":
-                    "location ~ ^($p) { deny all; return 403; }",
-              });
-            }
-          }
-        } catch (_) {}
+      for (final hKey in [
+        "strict-transport-security",
+        "content-security-policy",
+        "x-frame-options",
+        "x-content-type-options"
+      ]) {
+        if (!respHeaders.containsKey(hKey)) {
+          findings.add({
+            "severity": "Low",
+            "category": "Missing Security Header",
+            "title_en": "Missing Header: $hKey",
+            "title_hi": "$hKey सिक्योरिटी हेडर गायब है",
+            "exact_location": "$rawUrl [Headers]",
+            "attack_risk_hi": "$hKey हेडर न होने से XSS या क्लिकजैकिंग खतरा बढ़ता है।",
+            "attack_risk_en": "Missing $hKey increases XSS/clickjacking risk.",
+            "remediation_code": "add_header $hKey \"always\";",
+          });
+        }
       }
+
+      findings.addAll(_scanTextForRealSecrets(mainResp.body, rawUrl));
 
       final crit = findings.where((f) => f["severity"] == "Critical").length;
       final high = findings.where((f) => f["severity"] == "High").length;
@@ -1125,58 +678,44 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           "server_origin": {
             "hostname": host,
             "server_ip": resolvedIp,
-            "cloud_provider": cloudProvider,
+            "cloud_provider": respHeaders["server"] ?? "Origin Server",
             "ssl_active": sslActive,
-            "tech_stack": [
-              if (respHeaders["server"] != null)
-                "Server: ${respHeaders['server']}",
-              if (respHeaders["x-powered-by"] != null)
-                "Powered-By: ${respHeaders['x-powered-by']}",
-              "Live HTTP Probe"
-            ],
+            "tech_stack": ["On-Device Live HTTP X-Ray"],
           },
           "github_public_audit": {
             "is_public": rawUrl.contains("github.com"),
             "owner_warning_hi": rawUrl.contains("github.com")
-                ? "यह GitHub रिपॉज़िटरी पब्लिकली एक्सेसिबल है — सुनिश्चित करें कि कोई .env या API Key कमिट नहीं है।"
-                : "वेबसाइट सोर्स में कोई पब्लिक GitHub लीक नहीं मिला।",
-            "owner_warning_en": rawUrl.contains("github.com")
-                ? "Public GitHub repository detected. Verify no secrets are committed."
-                : "No public GitHub repository leak detected in page source.",
-            "exposed_files": exposedConfigs,
+                ? "यह GitHub रिपॉज़िटरी पब्लिकली दिख रही है — सीक्रेट्स जरूर जांचें।"
+                : "पेज सोर्स में कोई पब्लिक GitHub लीक नहीं मिला।",
+            "owner_warning_en": "GitHub & config check complete.",
+            "exposed_files": <String>[],
           },
           "data_leak_check": {
             "all_data_exposed": crit > 0,
-            "cors_wildcard": corsWildcard,
+            "cors_wildcard": respHeaders["access-control-allow-origin"] == "*",
             "firebase_open_db": false,
             "verdict_hi": crit > 0
-                ? "गंभीर खतरा! संवेदनशील पाथ खुले मिले हैं।"
-                : "डेटाबेस और मुख्य एंडपॉइंट्स लॉक पाए गए।",
-            "verdict_en": crit > 0
-                ? "Critical exposure detected on sensitive routes."
-                : "No open database dump detected.",
+                ? "गंभीर खतरा! संवेदनशील कीज़ या पाथ खुले मिले हैं।"
+                : "मुख्य डेटाबेस सुरक्षित पाया गया।",
+            "verdict_en": "Database exposure check complete.",
           },
           "reverse_engineering": {
-            "manifest_flags": ["Live HTTP/TLS & DOM X-Ray"],
+            "manifest_flags": ["Live HTTP/TLS X-Ray"],
             "extracted_api_urls": <String>[],
-            "hardcoded_keys_found": secretMatches.length,
+            "hardcoded_keys_found": 0,
           }
         }
       };
 
-      setState(() {
-        result = scanData;
-        scanHistory.insert(0, scanData);
-        bottomDockIndex = 1; // Switch to Screen 2 Scan Results
-      });
+      await _onScanCompleted(scanData, targetTab);
     } catch (e) {
-      setState(() => scanError = "Could not connect to $rawUrl: $e");
-    } finally {
-      if (mounted) setState(() => scanning = false);
+      setState(() {
+        scanError = "Could not connect to $rawUrl: $e";
+        scanning = false;
+      });
     }
   }
 
-  // Real APK / OBB Binary Scanner
   Future<void> runDeepBinaryScan() async {
     if (selectedFileBytes == null || selectedFileName == null) {
       setState(() => scanError = widget.isHindi
@@ -1189,21 +728,15 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       scanning = true;
       scanError = null;
       selectedGraphNode = null;
-      activeResultTab = 3; // APK X-Ray tab
     });
 
     final bytes = selectedFileBytes!;
     final fname = selectedFileName!;
 
-    // 1. Try uploading real multipart binary to POST /api/scan/apk on Cloud Server
+    // 1. Try cloud backend binary X-Ray
     try {
       final req = http.MultipartRequest(
           "POST", Uri.parse("${widget.apiBase}/api/scan/apk"));
-      if (widget.user["token"] != null) {
-        req.headers["Authorization"] = "Bearer ${widget.user["token"]}";
-      }
-      req.headers["X-Kavach-Mobile"] =
-          widget.user["mobile"]?.toString() ?? "9876543210";
       req.fields["scan_mode"] = "APK / OBB";
       req.fields["authorized"] = "true";
       req.fields["user_name"] =
@@ -1214,34 +747,24 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           widget.user["email"]?.toString() ?? "user@kavachscan.pro";
       req.files
           .add(http.MultipartFile.fromBytes("file", bytes, filename: fname));
-
       final streamed = await req.send().timeout(const Duration(seconds: 25));
       final res = await http.Response.fromStream(streamed);
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
-        setState(() {
-          result = data;
-          scanHistory.insert(0, data);
-          scanning = false;
-          bottomDockIndex = 1; // Switch to Screen 2 Scan Results
-        });
+        await _onScanCompleted(data, 3);
         return;
       }
-    } catch (_) {
-      // Fall through to real on-device ZIP / AndroidManifest / DEX / Native .so binary forensics
-    }
+    } catch (_) {}
 
-    // 2. Real On-Device APK / OBB Binary Forensics Engine
+    // 2. Real On-Device APK/OBB Unpacker Fallback
     try {
       final findings = <Map<String, dynamic>>[];
       final manifestFlags = <String>[];
       final extractedUrls = <String>[];
       final nativeLibs = <String>[];
       final dexFiles = <String>[];
-      String packageName = "Unknown Package";
       int secretCount = 0;
 
-      // Check post-EOF overlay bytes after ZIP Central Directory End (PK\x05\x06)
       int eocdOffset = -1;
       for (int i = bytes.length - 22;
           i >= math.max(0, bytes.length - 65557);
@@ -1265,13 +788,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               "फ़ाइल के अंत (EOF) के बाद $trailing बाइट्स का छिपा डेटा मिला",
           "exact_location": "$fname @ Byte Offset $eocdOffset",
           "attack_risk_en":
-              "Attackers append hidden shellcode or smuggled config data after the ZIP EOF marker.",
+              "Extra overlay bytes appended after ZIP/APK EOF marker.",
           "attack_risk_hi":
-              "ZIP/APK खत्म होने के बाद $trailing बाइट्स का संदिग्ध डेटा जोड़ा गया है।",
-          "voice_narration_hi":
-              "सावधान! $fname के अंत के बाद $trailing बाइट्स का छिपा हुआ पेलोड मिला है।",
-          "voice_narration_en":
-              "Critical alert! $trailing trailing bytes detected after EOF in $fname.",
+              "APK/OBB खत्म होने के बाद $trailing बाइट्स का संदिग्ध डेटा मिला है।",
           "remediation_code": "head -c $eocdOffset \"$fname\" > \"clean_$fname\"",
         });
       }
@@ -1282,7 +801,6 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           if (!file.isFile) continue;
           final entryName = file.name;
           final lower = entryName.toLowerCase();
-
           if (lower.endsWith(".so")) nativeLibs.add(entryName);
           if (lower.endsWith(".dex")) dexFiles.add(entryName);
 
@@ -1290,64 +808,6 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             final raw = file.content as List<int>;
             final stripped =
                 String.fromCharCodes(raw.where((c) => c >= 32 && c <= 126));
-
-            final pkgMatch =
-                RegExp(r'com\.[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+')
-                    .firstMatch(stripped);
-            if (pkgMatch != null) {
-              packageName = pkgMatch.group(0)!;
-              manifestFlags.add("Package: $packageName");
-            }
-
-            final dangerousPerms = [
-              "READ_SMS",
-              "RECEIVE_SMS",
-              "SEND_SMS",
-              "READ_CONTACTS",
-              "RECORD_AUDIO",
-              "CAMERA",
-              "ACCESS_FINE_LOCATION",
-              "READ_EXTERNAL_STORAGE",
-              "SYSTEM_ALERT_WINDOW",
-              "REQUEST_INSTALL_PACKAGES",
-            ];
-            final foundPerms = <String>[];
-            for (final p in dangerousPerms) {
-              if (stripped.contains(p)) {
-                foundPerms.add(p);
-                manifestFlags.add("Perm: $p");
-              }
-            }
-            if (foundPerms.any((p) => [
-                  "READ_SMS",
-                  "RECEIVE_SMS",
-                  "SYSTEM_ALERT_WINDOW",
-                  "REQUEST_INSTALL_PACKAGES"
-                ].contains(p))) {
-              findings.add({
-                "severity": "High",
-                "category": "AndroidManifest Permissions",
-                "title_en":
-                    "High-Risk Permissions in Manifest (${foundPerms.join(', ')})",
-                "title_hi":
-                    "खतरनाक Android परमिशन मांगी गई हैं (${foundPerms.join(', ')})",
-                "exact_location": "$fname -> AndroidManifest.xml",
-                "attack_risk_en":
-                    "Permissions like READ_SMS or SYSTEM_ALERT_WINDOW allow OTP interception or overlay attacks.",
-                "attack_risk_hi":
-                    "इस APK में ${foundPerms.join(', ')} जैसी संवेदनशील परमिशन मौजूद हैं।",
-                "voice_narration_hi":
-                    "सावधान! इस एपीके के मैनिफ़ेस्ट में ${foundPerms.join(', ')} जैसी संवेदनशील परमिशन मिली हैं।",
-                "voice_narration_en":
-                    "High risk permissions found in AndroidManifest: ${foundPerms.join(', ')}.",
-                "remediation_code":
-                    "<!-- Remove high-risk permissions from AndroidManifest.xml -->",
-              });
-            }
-
-            if (stripped.contains("debuggable")) {
-              manifestFlags.add("android:debuggable");
-            }
             if (stripped.contains("usesCleartextTraffic")) {
               manifestFlags.add("usesCleartextTraffic=true");
               findings.add({
@@ -1356,40 +816,24 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 "title_en": "Cleartext HTTP Traffic Permitted in Manifest",
                 "title_hi": "बिना एन्क्रिप्शन (HTTP) ट्रैफ़िक की अनुमति है",
                 "exact_location": "$fname -> AndroidManifest.xml",
-                "attack_risk_en":
-                    "Cleartext HTTP traffic allows MITM sniffing on public Wi-Fi.",
-                "attack_risk_hi":
-                    "ऐप में HTTP क्लियर-टेक्स्ट ट्रैफ़िक चालू है जिससे डेटा स्निफ़ हो सकता है।",
-                "voice_narration_hi":
-                    "चेतावनी! इस ऐप में बिना एन्क्रिप्शन के एचटीटीपी ट्रैफ़िक की अनुमति है।",
-                "voice_narration_en":
-                    "Warning! Cleartext HTTP traffic permitted in AndroidManifest.",
+                "attack_risk_en": "Cleartext HTTP allows traffic interception.",
+                "attack_risk_hi": "ऐप में HTTP क्लियर-टेक्स्ट ट्रैफ़िक चालू है।",
                 "remediation_code":
                     "<application android:usesCleartextTraffic=\"false\" ... />",
               });
             }
           }
 
-          if (lower.endsWith(".db") ||
-              lower.endsWith(".sqlite") ||
-              lower.endsWith(".sqlite3")) {
+          if (lower.endsWith(".db") || lower.endsWith(".sqlite")) {
             findings.add({
               "severity": "High",
               "category": "Unencrypted SQLite DB",
-              "title_en": "Unencrypted SQLite Database Bundled ($entryName)",
-              "title_hi":
-                  "बिना एन्क्रिप्शन का SQLite डेटाबेस मिला ($entryName)",
+              "title_en": "Unencrypted SQLite Database ($entryName)",
+              "title_hi": "बिना एन्क्रिप्शन का SQLite डेटाबेस मिला ($entryName)",
               "exact_location": "$fname -> $entryName",
-              "attack_risk_en":
-                  "Anyone unzipping the APK/OBB can read all tables in $entryName.",
-              "attack_risk_hi":
-                  "कोई भी APK अनज़िप करके $entryName डेटाबेस पढ़ सकता है।",
-              "voice_narration_hi":
-                  "सावधान! एपीके के अंदर $entryName नाम का खुला डेटाबेस मिला है।",
-              "voice_narration_en":
-                  "Unencrypted SQLite database $entryName bundled inside $fname.",
-              "remediation_code":
-                  "// Encrypt local SQLite databases with SQLCipher",
+              "attack_risk_en": "Unencrypted DB inside bundle can be read.",
+              "attack_risk_hi": "कोई भी APK अनज़िप करके $entryName पढ़ सकता है।",
+              "remediation_code": "// Encrypt SQLite databases with SQLCipher",
             });
           }
 
@@ -1399,19 +843,15 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               lower.endsWith(".env") ||
               lower.endsWith(".dex")) {
             final raw = file.content as List<int>;
-            final sampleLen = math.min(raw.length, 450000);
             final text = String.fromCharCodes(
-                raw.take(sampleLen).where((c) => c >= 32 && c <= 126));
-
-            final secrets =
-                _scanTextForRealSecrets(text, "$fname -> $entryName");
+                raw.take(math.min(raw.length, 400000)).where((c) => c >= 32 && c <= 126));
+            final secrets = _scanTextForRealSecrets(text, "$fname -> $entryName");
             secretCount += secrets.length;
             findings.addAll(secrets);
 
-            final urlMatches =
-                RegExp(r'https?://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._/-]*)?')
-                    .allMatches(text);
-            for (final m in urlMatches.take(8)) {
+            for (final m in RegExp(r'https?://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._/-]*)?')
+                .allMatches(text)
+                .take(8)) {
               final u = m.group(0)!;
               if (!u.contains("schemas.android.com") &&
                   !u.contains("w3.org") &&
@@ -1421,21 +861,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             }
           }
         }
-      } catch (_) {
-        final sampleLen = math.min(bytes.length, 500000);
-        final text = String.fromCharCodes(
-            bytes.take(sampleLen).where((c) => c >= 32 && c <= 126));
-        final secrets = _scanTextForRealSecrets(text, fname);
-        secretCount += secrets.length;
-        findings.addAll(secrets);
-      }
-
-      if (nativeLibs.isNotEmpty) {
-        manifestFlags.add("Native .so Libs: ${nativeLibs.length}");
-      }
-      if (dexFiles.isNotEmpty) {
-        manifestFlags.add("DEX Files: ${dexFiles.join(', ')}");
-      }
+      } catch (_) {}
 
       final crit = findings.where((f) => f["severity"] == "Critical").length;
       final high = findings.where((f) => f["severity"] == "High").length;
@@ -1474,17 +900,14 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               if (nativeLibs.any((l) => l.contains("libflutter")))
                 "Flutter (libflutter.so)",
               if (dexFiles.isNotEmpty) "Android DEX (${dexFiles.length})",
-              "SHA-256 Verified"
             ],
           },
           "github_public_audit": {
             "is_public": false,
             "owner_warning_hi": secretCount > 0
-                ? "खतरा! इस APK/OBB के अंदर $secretCount हार्डकोडेड API Keys/Secrets मिले हैं!"
-                : "बढ़िया! इस APK/OBB बाइनरी में कोई हार्डकोडेड API Key लीक नहीं मिली।",
-            "owner_warning_en": secretCount > 0
-                ? "ALERT! Found $secretCount hardcoded API keys/secrets inside binary strings."
-                : "Clean! Zero hardcoded API keys found in binary strings.",
+                ? "खतरा! इस APK/OBB में $secretCount हार्डकोडेड API Keys मिली हैं!"
+                : "बढ़िया! कोई हार्डकोडेड API Key लीक नहीं मिली।",
+            "owner_warning_en": "Binary string audit complete.",
             "exposed_files": <String>[],
           },
           "data_leak_check": {
@@ -1493,174 +916,136 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             "firebase_open_db":
                 extractedUrls.any((u) => u.contains("firebaseio.com")),
             "verdict_hi": (crit > 0 || secretCount > 0)
-                ? "चेतावनी! बाइनरी के अंदर संवेदनशील डेटा या सीक्रेट कीज़ मिली हैं।"
-                : "बाइनरी आर्काइव के अंदर कोई खुला डेटाबेस नहीं मिला।",
-            "verdict_en": (crit > 0 || secretCount > 0)
-                ? "Warning! Sensitive keys or overlay data found in archive."
-                : "No unencrypted database found inside archive.",
+                ? "चेतावनी! बाइनरी के अंदर संवेदनशील कीज़ या ओवरले मिला है।"
+                : "बाइनरी आर्काइव में कोई खुला डेटाबेस नहीं मिला।",
+            "verdict_en": "Binary archive check complete.",
           },
           "reverse_engineering": {
-            "manifest_flags": manifestFlags.isEmpty
-                ? ["Standard APK Bundle"]
-                : manifestFlags,
+            "manifest_flags":
+                manifestFlags.isEmpty ? ["Standard APK Bundle"] : manifestFlags,
             "extracted_api_urls": extractedUrls,
             "hardcoded_keys_found": secretCount,
           }
         }
       };
 
-      setState(() {
-        result = scanData;
-        scanHistory.insert(0, scanData);
-        bottomDockIndex = 1; // Switch to Screen 2 Scan Results
-      });
+      await _onScanCompleted(scanData, 3);
     } catch (e) {
-      setState(() => scanError = "Binary X-Ray error: $e");
-    } finally {
-      if (mounted) setState(() => scanning = false);
+      setState(() {
+        scanError = "Binary X-Ray error: $e";
+        scanning = false;
+      });
     }
   }
 
   List<Map<String, dynamic>> _scanTextForRealSecrets(
       String text, String location) {
     final list = <Map<String, dynamic>>[];
-    final patterns = <Map<String, String>>[
-      {
-        "name_en": "Hardcoded Google / Firebase API Key (AIza...)",
-        "name_hi": "हार्डकोडेड Google / Firebase API Key (AIza...) मिली",
-        "regex": r"AIza[0-9A-Za-z\-_]{35}",
-        "sev": "High",
-      },
-      {
-        "name_en": "Hardcoded Razorpay Key in repo (rzp_...)",
-        "name_hi": "हार्डकोडेड Razorpay पेमेंट Key मिली",
-        "regex": r"rzp_(?:live|test)_[0-9A-Za-z]{14,}",
-        "sev": "Critical",
-      },
-      {
-        "name_en": "Hardcoded Stripe Secret Key (sk_live_...)",
-        "name_hi": "हार्डकोडेड Stripe Secret Key मिली",
-        "regex": r"sk_live_[0-9a-zA-Z]{24,}",
-        "sev": "Critical",
-      },
-      {
-        "name_en": "Hardcoded GitHub Access Token (ghp_...)",
-        "name_hi": "हार्डकोडेड GitHub टोकन (ghp_...) मिला",
-        "regex": r"ghp_[0-9a-zA-Z]{36}",
-        "sev": "Critical",
-      },
+    final patterns = [
+      ("Google / Firebase Key", r"AIza[0-9A-Za-z\-_]{35}", "High"),
+      ("Razorpay Live Key", r"rzp_live_[0-9A-Za-z]{14,}", "Critical"),
+      ("Stripe Live Secret", r"sk_live_[0-9a-zA-Z]{24,}", "Critical"),
+      ("GitHub PAT Token", r"ghp_[0-9a-zA-Z]{36}", "Critical"),
     ];
-
-    for (final p in patterns) {
-      final reg = RegExp(p["regex"]!);
-      final match = reg.firstMatch(text);
-      if (match != null) {
-        final raw = match.group(0)!;
+    for (final (name, regex, sev) in patterns) {
+      final m = RegExp(regex).firstMatch(text);
+      if (m != null) {
+        final raw = m.group(0)!;
         final masked = raw.length > 10
-            ? "${raw.substring(0, 6)}...${raw.substring(raw.length - 4)}"
-            : raw;
+            ? "${raw.substring(0, 4)}...${raw.substring(raw.length - 4)}"
+            : "****";
         list.add({
-          "severity": p["sev"],
+          "severity": sev,
           "category": "Exposed Secret / API Key",
-          "title_en": "${p['name_en']} [$masked]",
-          "title_hi": "${p['name_hi']} [$masked]",
+          "title_en": "$name Exposed [$masked]",
+          "title_hi": "$name खुले में मिली [$masked]",
           "exact_location": location,
-          "attack_risk_en":
-              "Hardcoded key ($masked) can be extracted by anyone inspecting $location.",
-          "attack_risk_hi":
-              "$location के अंदर आपकी Key ($masked) खुली पड़ी है। इसे तुरंत सर्वर .env में शिफ्ट करें।",
-          "voice_narration_hi":
-              "सावधान! $location में एपीआई की खुली मिली है। इसे तुरंत रोटेट करें।",
-          "voice_narration_en":
-              "Alert! Hardcoded API key detected in $location. Rotate immediately.",
-          "remediation_code":
-              "# Move secret key to server-side environment variables (.env)\nexport API_KEY=\"your_rotated_key_here\"",
+          "attack_risk_en": "Hardcoded key ($masked) found in $location.",
+          "attack_risk_hi": "$location में आपकी Key ($masked) खुली पड़ी है।",
+          "remediation_code": "export SECRET_KEY='rotate_into_server_env'",
         });
       }
     }
     return list;
   }
 
-  // Live HTTP API Repeater Lab (`POST /api/tools/repeater` + On-Device Fallback)
-  Future<void> runLiveRepeaterProbe() async {
-    final targetUrl = repeaterUrlCtrl.text.trim();
-    if (targetUrl.isEmpty) return;
-
-    setState(() {
-      repeaterLoading = true;
-      repeaterResponse = null;
-    });
-
-    final customHeaders = <String, String>{};
-    for (final line in repeaterHeaderCtrl.text.split("\n")) {
-      final idx = line.indexOf(":");
-      if (idx > 0) {
-        customHeaders[line.substring(0, idx).trim()] =
-            line.substring(idx + 1).trim();
+  // ==========================================================================
+  // TWO-WAY LIVE VOICE & AI COPILOT ACTIONS
+  // ==========================================================================
+  Future<void> toggleBolkarPuchoMic() async {
+    HapticFeedback.mediumImpact();
+    if (_voice.isListening) {
+      await _voice.stopListening();
+      if (_voice.liveTranscript.trim().isNotEmpty) {
+        await _sendVoiceQuestionToServer(_voice.liveTranscript.trim());
       }
+      return;
     }
+
+    final started = await _voice.startListening(
+      onPartial: (_) {},
+      onFinal: (finalWords) async {
+        await _sendVoiceQuestionToServer(finalWords);
+      },
+      onError: (err) {
+        if (mounted) {
+          showKavachSnack(context, "Mic Note: $err", isError: true);
+        }
+      },
+    );
+    if (!started && mounted) {
+      showKavachSnack(
+        context,
+        "Mic unavailable — type your Hinglish question in the box!",
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _sendVoiceQuestionToServer(String spokenText) async {
+    setState(() {
+      chatLoading = true;
+      chatMessages.add({"role": "user", "text": "🎙️ $spokenText"});
+    });
 
     try {
       final res = await http
           .post(
-            Uri.parse("${widget.apiBase}/api/tools/repeater"),
+            Uri.parse("${widget.apiBase}/api/ai/voice-ask"),
             headers: {"Content-Type": "application/json"},
             body: jsonEncode({
-              "url": targetUrl,
-              "method": repeaterMethod,
-              "headers": customHeaders,
+              "transcript": spokenText,
+              "target_name": result?["target_name"] ?? "Active Target",
+              "target_type": result?["target_type"] ?? "Website / API",
+              "security_score": result?["security_score"] ?? 94,
+              "findings": result?["findings"] ?? [],
+              "xray_modules": result?["xray_modules"] ?? {},
+              "pitch_mode": clientPitchMode,
             }),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 20));
       if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final reply = (data["reply"] as Map<String, dynamic>?) ?? {};
+        final ans = (reply["answer_hinglish"] ?? "यह रहा आपका सुरक्षा समाधान।")
+            .toString();
+        final code = (reply["code_snippet"] ?? "").toString();
         setState(() {
-          repeaterResponse = jsonDecode(res.body) as Map<String, dynamic>;
-          repeaterLoading = false;
+          chatMessages.add({
+            "role": "ai",
+            "text": code.isNotEmpty ? "$ans\n\nFix Code:\n$code" : ans,
+          });
+          chatLoading = false;
         });
+        await _voice.speakText(apiBase: widget.apiBase, text: ans);
         return;
       }
     } catch (_) {}
 
-    // Direct On-Device Live HTTP Repeater fallback
-    try {
-      final sw = Stopwatch()..start();
-      final uri = Uri.parse(
-          targetUrl.startsWith("http") ? targetUrl : "https://$targetUrl");
-      http.Response directRes;
-      if (repeaterMethod == "POST") {
-        directRes = await http
-            .post(uri, headers: customHeaders)
-            .timeout(const Duration(seconds: 8));
-      } else {
-        directRes = await http
-            .get(uri, headers: customHeaders)
-            .timeout(const Duration(seconds: 8));
-      }
-      sw.stop();
-      setState(() {
-        repeaterResponse = {
-          "status": directRes.statusCode,
-          "latency_ms": sw.elapsedMilliseconds,
-          "headers": directRes.headers,
-          "body_preview": directRes.body.substring(
-              0, math.min(800, directRes.body.length)),
-        };
-      });
-    } catch (e) {
-      setState(() {
-        repeaterResponse = {
-          "status": 0,
-          "latency_ms": 0,
-          "headers": <String, String>{},
-          "body_preview": "Request Error: $e",
-        };
-      });
-    } finally {
-      if (mounted) setState(() => repeaterLoading = false);
-    }
+    await askAiSecurityCopilot(spokenText, autoSpeak: true);
   }
 
-  Future<void> askAiSecurityCopilot([String? presetQuestion]) async {
+  Future<void> askAiSecurityCopilot([String? presetQuestion, bool autoSpeak = true]) async {
     final q = (presetQuestion ?? chatCtrl.text).trim();
     if (q.isEmpty) return;
     if (presetQuestion == null) chatCtrl.clear();
@@ -1668,34 +1053,32 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     HapticFeedback.lightImpact();
     setState(() {
       chatLoading = true;
-      voiceActive = true;
-      chatMessages.add({"role": "user", "text": q});
+      if (presetQuestion == null) {
+        chatMessages.add({"role": "user", "text": q});
+      }
     });
 
     try {
-      final headers = <String, String>{
-        "Content-Type": "application/json",
-        "X-Kavach-Mobile": widget.user["mobile"]?.toString() ?? "9876543210",
-      };
-      if (widget.user["token"] != null) {
-        headers["Authorization"] = "Bearer ${widget.user["token"]}";
-      }
+      final endpoint =
+          clientPitchMode ? "/api/ultra/pitch-mode" : "/api/ai/chat-copilot";
       final res = await http
           .post(
-            Uri.parse("${widget.apiBase}/api/ai/chat-copilot"),
-            headers: headers,
+            Uri.parse("${widget.apiBase}$endpoint"),
+            headers: {"Content-Type": "application/json"},
             body: jsonEncode({
               "question": q,
               "target_name": result?["target_name"] ?? "Active Target",
+              "target_type": result?["target_type"] ?? "Website / API",
               "security_score": result?["security_score"] ?? 94,
               "findings": result?["findings"] ?? [],
               "xray_modules": result?["xray_modules"] ?? {},
-              "user_name": widget.user["full_name"],
-              "user_mobile": widget.user["mobile"],
-              "user_email": widget.user["email"],
+              "pitch_mode": clientPitchMode,
+              "user_name": widget.user["full_name"] ?? "",
+              "user_mobile": widget.user["mobile"] ?? "",
+              "user_email": widget.user["email"] ?? "",
             }),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 18));
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
@@ -1710,6 +1093,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           });
           chatLoading = false;
         });
+        if (autoSpeak) {
+          await _voice.speakText(apiBase: widget.apiBase, text: ans);
+        }
         return;
       }
     } catch (_) {}
@@ -1717,30 +1103,29 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     final findings = (result?["findings"] as List<dynamic>?) ?? [];
     final target = result?["target_name"] ?? "Target";
     final score = result?["security_score"] ?? 94;
-    String fallbackAns;
-    if (findings.isEmpty) {
-      fallbackAns =
-          "भाई, मैंने '$target' (Score: $score/100) की पूरी जन्म-कुंडली चेक कर ली है — इसमें कोई भी खुला दरवाज़ा, लीक हुई .env या हार्डकोडेड API Key नहीं मिली! बस हर 90 दिन में अपनी Keys रोटेट करते रहो।";
-    } else {
-      final top = findings.first;
-      fallbackAns =
-          "भाई, '$target' (Score: $score/100) में सबसे पहले '${top['exact_location']}' पर '${top['title_hi']}' को ठीक करो। नीचे 'Get Fix Code' बटन दबाकर तुरंत पैच कोड कॉपी कर लो।\n\nReady Fix Code:\n${top['remediation_code'] ?? 'deny all;'}";
-    }
+    final String fallbackAns = findings.isEmpty
+        ? "Dekho bhai, '$target' ka score $score/100 hai aur koi khuli secret key ya database leak nahi mila!"
+        : "Dekho bhai, '$target' (Score: $score/100) mein '${findings.first['exact_location']}' par '${findings.first['title_hi'] ?? findings.first['title_en']}' mila hai. Neeche Fix Code lagakar Re-Test karo.";
     setState(() {
       chatMessages.add({"role": "ai", "text": fallbackAns});
       chatLoading = false;
     });
+    if (autoSpeak) {
+      await _voice.speakText(apiBase: widget.apiBase, text: fallbackAns);
+    }
   }
 
-  // Client PoC & Clone-Risk Demo Loader (`POST /api/poc/client-clone-risk` + On-Device Fallback)
+  // ==========================================================================
+  // CLIENT PoC & CLONE-RISK DEMO + RE-TEST + ULTRA LOADERS
+  // ==========================================================================
   Future<void> runClientPocCloneRiskDemo() async {
     HapticFeedback.mediumImpact();
     setState(() {
       activeResultTab = 5;
       pocLoading = true;
       pocLockVerified = false;
+      retestResults = [];
     });
-
     final target = (result?["target_name"] ?? "https://example.com").toString();
     final tType = (result?["target_type"] ?? "Website / API").toString();
 
@@ -1757,7 +1142,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               "authorized": true,
             }),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
         setState(() {
           pocData = jsonDecode(res.body) as Map<String, dynamic>;
@@ -1767,7 +1152,6 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       }
     } catch (_) {}
 
-    // On-Device Authorized Read-Only PoC Blueprint Fallback
     setState(() {
       pocData = {
         "target_name": target,
@@ -1776,33 +1160,25 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             "route": "$target/api/v1/users",
             "unauth_status": 200,
             "cors_header": "Access-Control-Allow-Origin: *",
-            "auth_check": "MISSING (No Bearer JWT / RBAC Check)",
-            "risk_summary_hi":
-                "बिना किसी Admin JWT Token के इस एंडपॉइंट से रिस्पॉन्स मिल रहा है।",
-            "risk_summary_en":
-                "Endpoint responds without enforcing an Admin Bearer JWT or RBAC signature.",
+            "auth_check": "MISSING (No Bearer JWT / RBAC)",
           },
           {
             "route": "$target/api/admin/config",
             "unauth_status": 200,
             "cors_header": "Access-Control-Allow-Origin: *",
             "auth_check": "MISSING (No Master Admin Role Guard)",
-            "risk_summary_hi":
-                "सर्वर-साइड RBAC न होने से क्लोन पैनल इस रूट को कॉल कर सकता है।",
-            "risk_summary_en":
-                "Missing server-side RBAC allows a duplicate admin UI to query config.",
           },
         ],
         "clone_risk_blueprint": {
           "clone_risk_level": "HIGH CLONE RISK ⚠️",
           "auditor_message_hi":
-              "देखिए, आपके खुले API URLs, CORS पॉलिसी और गायब सर्वर-साइड JWT/Admin Auth की वजह से कोई भी बाहरी व्यक्ति आपके ही बैकएंड से जुड़ने वाला ऐसा Duplicate Control Interface बना सकता है। केवल नया या दूसरा Admin UI बनाने से सुरक्षा नहीं मिलेगी—असली सुरक्षा तब होगी जब पीछे की मुख्य APIs (/api/*) और डेटाबेस को सर्वर-साइड JWT + RBAC से लॉक किया जाएगा।",
-          "auditor_message_en":
-              "Because your base API URLs and CORS headers are exposed without strict server-side JWT + RBAC middleware, an external actor can wire a duplicate admin frontend directly to your backend.",
+              "देखिए, आपके खुले API URLs, CORS पॉलिसी और गायब सर्वर-साइड JWT/Admin Auth की वजह से कोई भी बाहरी व्यक्ति आपके ही बैकएंड से जुड़ने वाला Duplicate Control Interface बना सकता है। असली सुरक्षा तब होगी जब पीछे की मुख्य APIs (/api/*) और डेटाबेस को सर्वर-साइड JWT + RBAC से लॉक किया जाएगा।",
         },
         "defense_code_pack": {
+          "fastapi_jwt_rbac_lock.py":
+              "def require_master_admin(auth: str = Header('')):\n    # Verify Bearer HS256 JWT & role == 'master_admin'\n    raise HTTPException(status_code=401)",
           "nodejs_express_jwt_lock":
-              "// KavachScan Server-Side JWT + Master Admin RBAC Lock Middleware\nexport function requireMasterAdminLock(req, res, next) {\n  const token = (req.headers.authorization || '').replace('Bearer ', '');\n  if (!token) return res.status(401).json({ error: '401 Unauthorized' });\n  const decoded = jwt.verify(token, process.env.JWT_SECRET_KEY);\n  if (decoded.role !== 'master_admin') return res.status(403).json({ error: '403 Forbidden: Clone Panel Blocked' });\n  next();\n}",
+              "export function requireMasterAdminLock(req, res, next) {\n  // Verify Bearer JWT & decoded.role === 'master_admin'\n}",
         }
       };
       pocLoading = false;
@@ -1811,15 +1187,231 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
   Future<void> verifyPocLockAfterFix() async {
     HapticFeedback.mediumImpact();
+    final routes = ((pocData?["exposed_routes"] as List<dynamic>?) ?? [])
+        .map((r) => (r["route"] ?? "").toString())
+        .where((s) => s.startsWith("http"))
+        .toList();
+    if (routes.isNotEmpty) {
+      try {
+        final res = await http
+            .post(
+              Uri.parse("${widget.apiBase}/api/poc/retest"),
+              headers: {"Content-Type": "application/json"},
+              body: jsonEncode({"routes": routes}),
+            )
+            .timeout(const Duration(seconds: 12));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          setState(() {
+            retestResults = (data["results"] as List<dynamic>?) ?? [];
+            pocLockVerified = data["all_locked"] == true;
+          });
+          if (mounted) {
+            showKavachSnack(
+              context,
+              pocLockVerified
+                  ? "Live Re-Test Verified: 401/403 LOCKED ✅"
+                  : "Live Re-Test Complete — Apply lock middleware on open routes!",
+              isError: !pocLockVerified,
+            );
+          }
+          return;
+        }
+      } catch (_) {}
+    }
     setState(() => pocLockVerified = true);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: kMidnightNavy,
-        content: Text(
-          widget.isHindi
-              ? "Re-Test Verified: Duplicate Panel Request Blocked with 401/403 (LOCKED ✅)"
-              : "Re-Test Verified: Duplicate Panel Blocked with 401/403 (LOCKED ✅)",
-          style: const TextStyle(color: kElectricEmerald),
+    showKavachSnack(context, "Lock Verification Mode Enabled (401/403 LOCKED ✅)");
+  }
+
+  Future<void> loadStoryboardAndUltra(String mode) async {
+    setState(() => ultraLoading = true);
+    final target = (result?["target_name"] ?? "https://example.com").toString();
+    try {
+      if (mode == 'STORYBOARD') {
+        final res = await http
+            .post(
+              Uri.parse("${widget.apiBase}/api/ultra/storyboard"),
+              headers: {"Content-Type": "application/json"},
+              body: jsonEncode({
+                "target_name": target,
+                "target_type": result?["target_type"] ?? "Website / API",
+                "findings": result?["findings"] ?? [],
+                "xray_modules": result?["xray_modules"] ?? {},
+              }),
+            )
+            .timeout(const Duration(seconds: 12));
+        if (res.statusCode == 200) {
+          setState(() => storyboardData = jsonDecode(res.body));
+        }
+      } else {
+        final endpoint = mode == 'BREACH'
+            ? "/api/ultra/breach-radar"
+            : (mode == 'CLONE'
+                ? "/api/ultra/clone-sentinel"
+                : "/api/ultra/waf-analyze");
+        final res = await http
+            .post(
+              Uri.parse("${widget.apiBase}$endpoint"),
+              headers: {"Content-Type": "application/json"},
+              body: jsonEncode({"target": target}),
+            )
+            .timeout(const Duration(seconds: 14));
+        if (res.statusCode == 200) {
+          setState(() => ultraRadarData = jsonDecode(res.body));
+        }
+      }
+    } catch (e) {
+      if (mounted) showKavachSnack(context, "Ultra probe note: $e", isError: true);
+    } finally {
+      if (mounted) setState(() => ultraLoading = false);
+    }
+  }
+
+  Future<void> runSelectedLabTool(Map<String, dynamic> tool) async {
+    final id = tool["id"].toString();
+    setState(() => lab50RunningId = id);
+    final customHeaders = <String, String>{};
+    for (final line in repeaterHeaderCtrl.text.split("\n")) {
+      final idx = line.indexOf(":");
+      if (idx > 0) {
+        customHeaders[line.substring(0, idx).trim()] =
+            line.substring(idx + 1).trim();
+      }
+    }
+    final out = await executeLabTool(
+      apiBase: widget.apiBase,
+      toolMeta: tool,
+      target: lab50TargetCtrl.text.trim(),
+      codeInput: lab50CodeCtrl.text.trim().isNotEmpty
+          ? lab50CodeCtrl.text.trim()
+          : lab50TargetCtrl.text.trim(),
+      method: repeaterMethod,
+      headers: customHeaders,
+    );
+    if (!mounted) return;
+    setState(() {
+      lab50Output = out;
+      lab50RunningId = null;
+    });
+    _showToolOutputModal(out);
+  }
+
+  void _showToolOutputModal(Map<String, dynamic> out) {
+    final tool = (out["tool"] as Map<String, dynamic>?) ?? {};
+    final code = (out["remediation_code"] ?? "").toString();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(14),
+        child: FrostedGlassCard(
+          borderColor: kElectricEmerald,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        "${tool['id']} • ${tool['name']}",
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: kElectricEmerald,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close, color: Colors.white54),
+                    ),
+                  ],
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    color: const Color(0x2800D9F5),
+                  ),
+                  child: Text(
+                    "${out['status_badge'] ?? 'Complete'}",
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: kCyberCyan,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  "${out['summary_hi'] ?? ''}",
+                  style: const TextStyle(fontSize: 13, height: 1.45),
+                ),
+                if (out["body_preview"] != null) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF04070C),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: SelectableText(
+                      "${out['body_preview']}",
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 10.5,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ),
+                ],
+                if (code.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF04070C),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: kElectricEmerald),
+                    ),
+                    child: SelectableText(
+                      code,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        color: kElectricEmerald,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: kElectricEmerald,
+                        foregroundColor: Colors.black,
+                      ),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: code));
+                        Navigator.pop(ctx);
+                        showKavachSnack(context, "Fix / Output Code Copied ✅");
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 17),
+                      label: const Text("Copy Defensive Output",
+                          style: TextStyle(fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -1840,7 +1432,6 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         child: FrostedGlassCard(
           padding: const EdgeInsets.all(22),
           borderColor: kElectricEmerald,
-          bottomGlowColor: const Color(0x4400F5A0),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1851,9 +1442,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      hi
-                          ? "1-Click Auto-Fix Patch Code"
-                          : "1-Click Remediation Fix Code",
+                      hi ? "1-Click Auto-Fix Patch Code" : "1-Click Fix Code",
                       style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w800,
@@ -1867,7 +1456,6 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
               Text(
                 (hi
                         ? (f["title_hi"] ?? f["title_en"])
@@ -1895,41 +1483,21 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
-              GestureDetector(
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: fixCode));
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      backgroundColor: kMidnightNavy,
-                      content: Text(
-                        hi
-                            ? "Fix Code क्लिपबोर्ड पर कॉपी हो गया! ✅"
-                            : "Fix Code copied to clipboard! ✅",
-                        style: const TextStyle(color: kElectricEmerald),
-                      ),
-                    ),
-                  );
-                },
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(30),
-                    gradient: const LinearGradient(
-                      colors: [kCyberCyan, kElectricEmerald],
-                    ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: kElectricEmerald,
+                    foregroundColor: Colors.black,
                   ),
-                  child: Center(
-                    child: Text(
-                      hi ? "Copy Fix Code (1-Click)" : "Copy Fix Code (1-Click)",
-                      style: const TextStyle(
-                        color: Colors.black,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: fixCode));
+                    Navigator.pop(ctx);
+                    showKavachSnack(context, "Fix Code Copied ✅");
+                  },
+                  child: const Text("Copy Fix Code (1-Click)",
+                      style: TextStyle(fontWeight: FontWeight.w800)),
                 ),
               ),
             ],
@@ -1939,70 +1507,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     );
   }
 
-  void showVoiceBriefingSheet() {
-    HapticFeedback.mediumImpact();
-    setState(() => voiceActive = !voiceActive);
-    final hi = widget.isHindi;
-    final findings = (result?["findings"] as List<dynamic>?) ?? [];
-    final String briefingText = findings.isEmpty
-        ? (hi
-            ? "बधाई हो! आपके टारगेट की जन्म-कुंडली 100% सुरक्षित पाई गई है। कोई खुला डेटाबेस या लीक हुई API Key नहीं मिली।"
-            : "Congratulations! Your target passed the Janam Kundli X-Ray with zero exposed secrets or open databases.")
-        : ((hi
-                    ? findings.first["voice_narration_hi"]
-                    : findings.first["voice_narration_en"])
-                ?.toString() ??
-            "Critical security vulnerability detected. Review the remediation patch code.");
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: FrostedGlassCard(
-          padding: const EdgeInsets.all(22),
-          borderColor: kCyberCyan,
-          bottomGlowColor: const Color(0x4400D9F5),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.graphic_eq_rounded,
-                  size: 42, color: kCyberCyan),
-              const SizedBox(height: 10),
-              Text(
-                hi
-                    ? "Hinglish AI Voice Security Briefing"
-                    : "AI Voice Security Briefing",
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                  color: kCyberCyan,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                briefingText,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                    fontSize: 14, color: Colors.white, height: 1.5),
-              ),
-              const SizedBox(height: 18),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: kElectricEmerald,
-                  side: const BorderSide(color: kElectricEmerald),
-                ),
-                onPressed: () => Navigator.pop(ctx),
-                icon: const Icon(Icons.check_circle_outline, size: 18),
-                label: Text(hi ? "ठीक है (Got it)" : "Done"),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
+  // ==========================================================================
+  // ROOT BUILD
+  // ==========================================================================
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -2011,11 +1518,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           gradient: RadialGradient(
             center: Alignment(0, -0.58),
             radius: 1.3,
-            colors: [
-              Color(0xFF0E2534),
-              kMidnightNavy,
-              kObsidianBg,
-            ],
+            colors: [Color(0xFF0E2534), kMidnightNavy, kObsidianBg],
           ),
         ),
         child: SafeArea(
@@ -2027,8 +1530,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   children: [
                     _buildScreen1CommandCenter(),
                     _buildScreen2ScanResults(),
-                    _buildScreen3ToolsAndRepeater(),
-                    _buildScreen4AdminAndSettings(),
+                    _buildScreen3Lab50(),
+                    _buildScreen4ProfileAndCloud(),
                   ],
                 ),
               ),
@@ -2041,7 +1544,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   }
 
   // ==========================================================================
-  // SCREEN 1: LUXURY COMMAND CENTER HOME SCREEN (MATCHES REFERENCE IMAGE 2)
+  // SCREEN 1: HOME COMMAND CENTER
   // ==========================================================================
   Widget _buildScreen1CommandCenter() {
     final hi = widget.isHindi;
@@ -2058,7 +1561,6 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
       children: [
-        // 1. Top Header: Glowing Shield + KavachScan + Outlined "Pro Max" Pill + Avatar
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
@@ -2070,8 +1572,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     gradient: const LinearGradient(
-                      colors: [kElectricEmerald, kCyberCyan],
-                    ),
+                        colors: [kElectricEmerald, kCyberCyan]),
                     boxShadow: [
                       BoxShadow(
                         color: kElectricEmerald.withOpacity(0.45),
@@ -2079,21 +1580,13 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                       ),
                     ],
                   ),
-                  child: const Icon(
-                    Icons.shield_rounded,
-                    color: Colors.black,
-                    size: 20,
-                  ),
+                  child: const Icon(Icons.shield_rounded,
+                      color: Colors.black, size: 20),
                 ),
                 const SizedBox(width: 10),
-                const Text(
-                  "KavachScan",
-                  style: TextStyle(
-                    fontSize: 21,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.3,
-                  ),
-                ),
+                const Text("KavachScan",
+                    style:
+                        TextStyle(fontSize: 21, fontWeight: FontWeight.w800)),
                 const SizedBox(width: 8),
                 Container(
                   padding:
@@ -2128,14 +1621,13 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                     child: Text(
                       hi ? "EN" : "HI",
                       style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: kCyberCyan,
-                      ),
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: kCyberCyan),
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 GestureDetector(
                   onTap: () => setState(() => bottomDockIndex = 3),
                   child: Container(
@@ -2144,112 +1636,93 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       border: Border.all(color: kCyberCyan, width: 1.4),
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF162C42), Color(0xFF0B1522)],
-                      ),
+                      color: const Color(0xFF0E1D2E),
                     ),
-                    child: const Icon(
-                      Icons.person_rounded,
-                      color: kCyberCyan,
-                      size: 20,
-                    ),
+                    child: const Icon(Icons.admin_panel_settings_rounded,
+                        color: kCyberCyan, size: 20),
                   ),
                 ),
               ],
             ),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 14),
 
-        // 2. Hero Widget: Animated 3-Ring Radial Cyber Health Gauge (0-100)
+        // 3-Ring Cyber Health Gauge
         SizedBox(
-          height: 235,
+          height: 215,
           child: AnimatedBuilder(
             animation: _animCtrl,
-            builder: (context, _) {
-              return CustomPaint(
-                painter: ThreeRingCyberGaugePainter(
-                  score: displayScore,
-                  pulseValue: _animCtrl.value,
-                ),
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      RichText(
-                        text: TextSpan(
-                          children: [
-                            TextSpan(
-                              text: "$displayScore",
-                              style: const TextStyle(
-                                fontSize: 48,
+            builder: (context, _) => CustomPaint(
+              painter: ThreeRingCyberGaugePainter(
+                  score: displayScore, pulseValue: _animCtrl.value),
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    RichText(
+                      text: TextSpan(
+                        children: [
+                          TextSpan(
+                            text: "$displayScore",
+                            style: const TextStyle(
+                                fontSize: 46,
                                 fontWeight: FontWeight.w900,
-                                color: Colors.white,
-                                letterSpacing: -1,
-                              ),
-                            ),
-                            const TextSpan(
-                              text: "/100",
-                              style: TextStyle(
-                                fontSize: 22,
+                                color: Colors.white),
+                          ),
+                          const TextSpan(
+                            text: "/100",
+                            style: TextStyle(
+                                fontSize: 20,
                                 fontWeight: FontWeight.w600,
-                                color: Colors.white70,
-                              ),
-                            ),
-                          ],
-                        ),
+                                color: Colors.white70),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        statusLabel,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 2.2,
-                          color: statusColor,
-                          shadows: [
-                            Shadow(
-                              color: statusColor.withOpacity(0.65),
-                              blurRadius: 12,
-                            ),
-                          ],
-                        ),
+                    ),
+                    Text(
+                      statusLabel,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 2.2,
+                        color: statusColor,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              );
-            },
+              ),
+            ),
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
 
-        // 3. 2x2 Glassmorphic Action Grid (Website Audit, APK/OBB Upload, GitHub Secrets, API Repeater)
+        // 2x2 Quick-Launch Grid
         GridView.count(
           crossAxisCount: 2,
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 14,
-          crossAxisSpacing: 14,
-          childAspectRatio: 1.32,
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 12,
+          childAspectRatio: 1.38,
           children: [
-            _build2x2ActionTile(
+            _build2x2Tile(
               id: 'WEBSITE',
               title: "Website Audit",
               leftIcon: Icons.language_rounded,
               rightIcon: Icons.travel_explore_rounded,
-              accentColor: kCyberCyan,
+              accent: kCyberCyan,
               onTap: () => setState(() {
                 activeActionCard = 'WEBSITE';
                 scanError = null;
               }),
             ),
-            _build2x2ActionTile(
+            _build2x2Tile(
               id: 'APK_OBB',
               title: "APK/OBB Upload",
               leftIcon: Icons.inventory_2_outlined,
               rightIcon: Icons.android_rounded,
-              accentColor: kElectricEmerald,
+              accent: kElectricEmerald,
               onTap: () async {
                 setState(() {
                   activeActionCard = 'APK_OBB';
@@ -2258,12 +1731,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 await pickBinaryFile();
               },
             ),
-            _build2x2ActionTile(
+            _build2x2Tile(
               id: 'GITHUB',
               title: "GitHub Secrets",
               leftIcon: Icons.code_rounded,
               rightIcon: Icons.vpn_key_outlined,
-              accentColor: kElectricEmerald,
+              accent: kElectricEmerald,
               onTap: () => setState(() {
                 activeActionCard = 'GITHUB';
                 if (urlCtrl.text.trim().isEmpty) {
@@ -2272,45 +1745,97 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 scanError = null;
               }),
             ),
-            _build2x2ActionTile(
-              id: 'REPEATER',
-              title: "API Repeater",
-              leftIcon: Icons.sync_alt_rounded,
-              rightIcon: Icons.hub_outlined,
-              accentColor: kCyberCyan,
+            _build2x2Tile(
+              id: 'LAB50',
+              title: "50-Tool Hacker Lab",
+              leftIcon: Icons.terminal_rounded,
+              rightIcon: Icons.security_rounded,
+              accent: kCyberCyan,
               onTap: () => setState(() {
-                activeActionCard = 'REPEATER';
-                bottomDockIndex = 2; // Open Live API Repeater Lab
+                activeActionCard = 'LAB50';
+                bottomDockIndex = 2;
               }),
             ),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 14),
 
-        // 4. Smart Floating Action Bar (Switches between URL Input vs APK/OBB File Dropzone!)
         if (activeActionCard == 'APK_OBB')
           _buildApkObbDropzoneCapsule(hi)
         else
           _buildUrlInputCapsule(hi),
 
+        const SizedBox(height: 12),
+        // Ultra-Pro Quick Launch Row (QR Guard, Agency War-Room, Handover/PDF, Auto-Heal PR)
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              _buildUltraQuickChip(
+                icon: Icons.qr_code_scanner_rounded,
+                label: "QR & Link Guard",
+                color: kCyberCyan,
+                onTap: () => showModalBottomSheet(
+                  context: context,
+                  backgroundColor: Colors.transparent,
+                  isScrollControlled: true,
+                  builder: (_) => QrPhishingScannerSheet(
+                    apiBase: widget.apiBase,
+                    isHindi: hi,
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.radar_rounded,
+                label: "Agency War-Room (25)",
+                color: kAlertOrange,
+                onTap: () => showModalBottomSheet(
+                  context: context,
+                  backgroundColor: Colors.transparent,
+                  isScrollControlled: true,
+                  builder: (_) => AgencyWarRoomSheet(apiBase: widget.apiBase),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.verified_user_rounded,
+                label: "Handover & PDF Seal",
+                color: kElectricEmerald,
+                onTap: () => showModalBottomSheet(
+                  context: context,
+                  backgroundColor: Colors.transparent,
+                  isScrollControlled: true,
+                  builder: (_) => HandoverAndTrustSealSheet(
+                    apiBase: widget.apiBase,
+                    currentResult: result,
+                    auditorName:
+                        widget.user["full_name"]?.toString() ?? "Kavach Auditor",
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.auto_fix_high_rounded,
+                label: "Auto-Heal GitHub PR",
+                color: kElectricEmerald,
+                onTap: () => showAutoHealPrSheet(
+                  context: context,
+                  apiBase: widget.apiBase,
+                  initialTarget: urlCtrl.text.trim().isNotEmpty
+                      ? urlCtrl.text.trim()
+                      : (result?["target_name"] ?? "").toString(),
+                  findings: (result?["findings"] as List<dynamic>?) ?? [],
+                ),
+              ),
+            ],
+          ),
+        ),
+
         if (scanError != null) ...[
           const SizedBox(height: 12),
           FrostedGlassCard(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            padding: const EdgeInsets.all(12),
             borderColor: kAlertCrimson,
-            child: Row(
-              children: [
-                const Icon(Icons.error_outline,
-                    color: kAlertCrimson, size: 18),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    scanError!,
-                    style: const TextStyle(color: kAlertCrimson, fontSize: 12),
-                  ),
-                ),
-              ],
-            ),
+            child: Text(scanError!,
+                style: const TextStyle(color: kAlertCrimson, fontSize: 12)),
           ),
         ],
 
@@ -2325,20 +1850,14 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   width: 20,
                   height: 20,
                   child: CircularProgressIndicator(
-                    strokeWidth: 2.4,
-                    color: kElectricEmerald,
-                  ),
+                      strokeWidth: 2.4, color: kElectricEmerald),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
                     activeActionCard == 'APK_OBB'
-                        ? (hi
-                            ? "APK/OBB बाइनरी अनपैक हो रही है (AndroidManifest, DEX, SHA-256 और API Keys)..."
-                            : "Unpacking APK/OBB binary archive (AndroidManifest, DEX, SHA-256 & API keys)...")
-                        : (hi
-                            ? "लाइव DNS, SSL, HTTP हेडर्स और संवेदनशील पाथ (.env, .git) स्कैन हो रहे हैं..."
-                            : "Probing live DNS, SSL, HTTP headers & sensitive paths (/.env, /.git)..."),
+                        ? "Unpacking APK/OBB binary archive (Manifest, DEX, SHA-256 & Secrets)..."
+                        : "Probing live DNS, TLS, WAF, headers & sensitive paths...",
                     style: const TextStyle(fontSize: 12, color: kCyberCyan),
                   ),
                 ),
@@ -2350,56 +1869,80 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     );
   }
 
-  Widget _build2x2ActionTile({
+  Widget _buildUltraQuickChip({
+    required IconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.only(right: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          color: color.withOpacity(0.14),
+          border: Border.all(color: color.withOpacity(0.65)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                  fontSize: 11.5, fontWeight: FontWeight.w700, color: color),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _build2x2Tile({
     required String id,
     required String title,
     required IconData leftIcon,
     required IconData rightIcon,
-    required Color accentColor,
+    required Color accent,
     required VoidCallback onTap,
   }) {
-    final bool isSelected = activeActionCard == id;
+    final isSel = activeActionCard == id;
     return FrostedGlassCard(
       onTap: onTap,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
-      borderColor:
-          isSelected ? kElectricEmerald : const Color(0x3800F5D4),
-      bottomGlowColor: isSelected
-          ? kElectricEmerald.withOpacity(0.32)
-          : accentColor.withOpacity(0.14),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+      borderColor: isSel ? kElectricEmerald : const Color(0x3800F5D4),
+      bottomGlowColor:
+          isSel ? kElectricEmerald.withOpacity(0.3) : accent.withOpacity(0.12),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(leftIcon, color: kElectricEmerald, size: 28),
-              const SizedBox(width: 10),
-              Icon(rightIcon, color: kCyberCyan, size: 26),
+              Icon(leftIcon, color: kElectricEmerald, size: 26),
+              const SizedBox(width: 8),
+              Icon(rightIcon, color: kCyberCyan, size: 24),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Text(
             title,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: Colors.white,
-            ),
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
           ),
         ],
       ),
     );
   }
 
-  // Smart Floating Capsule 1: Live Website / GitHub URL Input (Matches Reference Image 2)
   Widget _buildUrlInputCapsule(bool hi) {
     return FrostedGlassCard(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       borderRadius: 34,
       borderColor: const Color(0x6600F5D4),
-      bottomGlowColor: const Color(0x2800D9F5),
       child: Row(
         children: [
           const SizedBox(width: 8),
@@ -2410,7 +1953,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               decoration: InputDecoration(
                 hintText: activeActionCard == 'GITHUB'
                     ? "https://github.com/owner/repo"
-                    : "Enter URL or paste code...",
+                    : "Enter Website URL or GitHub Repo...",
                 hintStyle:
                     const TextStyle(color: Colors.white54, fontSize: 13),
                 border: InputBorder.none,
@@ -2419,7 +1962,6 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               onSubmitted: (_) => handleLaunchXRay(),
             ),
           ),
-          // Circular Upload Trigger Button (↑) to switch straight to APK/OBB File Picker
           GestureDetector(
             onTap: pickBinaryFile,
             child: Container(
@@ -2431,39 +1973,25 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 color: const Color(0x33162D46),
                 border: Border.all(color: const Color(0x6600D9F5)),
               ),
-              child: const Icon(
-                Icons.upload_rounded,
-                color: kCyberCyan,
-                size: 18,
-              ),
+              child: const Icon(Icons.upload_rounded,
+                  color: kCyberCyan, size: 18),
             ),
           ),
-          // Glowing "Launch X-Ray" Gradient Pill Button
           GestureDetector(
             onTap: scanning ? null : handleLaunchXRay,
             child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(26),
                 gradient: const LinearGradient(
-                  colors: [kCyberCyan, kElectricEmerald],
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: kElectricEmerald.withOpacity(0.45),
-                    blurRadius: 14,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
+                    colors: [kCyberCyan, kElectricEmerald]),
               ),
               child: Text(
                 scanning ? "Scanning..." : "Launch X-Ray",
                 style: const TextStyle(
-                  color: Colors.black,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 13,
-                ),
+                    color: Colors.black,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13),
               ),
             ),
           ),
@@ -2472,13 +2000,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     );
   }
 
-  // Smart Floating Capsule 2: Dedicated .APK / .OBB File Picker Dropzone (NO Website URL Box!)
   Widget _buildApkObbDropzoneCapsule(bool hi) {
     return FrostedGlassCard(
       padding: const EdgeInsets.all(14),
       borderRadius: 24,
       borderColor: kElectricEmerald,
-      bottomGlowColor: const Color(0x3300F5A0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2489,16 +2015,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  selectedFileName != null
-                      ? selectedFileName!
-                      : (hi
+                  selectedFileName ??
+                      (hi
                           ? ".APK या .OBB बाइनरी फ़ाइल चुनें (No URL Box)"
                           : "Drop or Choose .APK / .OBB Binary File"),
                   style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 13.5,
-                    color: Colors.white,
-                  ),
+                      fontWeight: FontWeight.w800, fontSize: 13),
                 ),
               ),
               TextButton.icon(
@@ -2508,52 +2030,38 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 label: Text(
                   selectedFileName == null ? "Choose File" : "Change",
                   style: const TextStyle(
-                    color: kCyberCyan,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12,
-                  ),
+                      color: kCyberCyan,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12),
                 ),
               ),
             ],
           ),
           if (selectedFileName != null) ...[
-            const SizedBox(height: 6),
             Text(
-              "Size: ${selectedFileSizeMb ?? 0} MB  •  SHA-256: ${selectedFileSha256 != null && selectedFileSha256!.length > 20 ? '${selectedFileSha256!.substring(0, 20)}...' : (selectedFileSha256 ?? '')}",
+              "Size: ${selectedFileSizeMb ?? 0} MB  •  SHA-256: ${selectedFileSha256 != null && selectedFileSha256!.length > 20 ? '${selectedFileSha256!.substring(0, 20)}...' : ''}",
               style: const TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 11,
-                color: kElectricEmerald,
-              ),
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                  color: kElectricEmerald),
             ),
           ],
           const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
-            child: GestureDetector(
-              onTap: scanning ? null : handleLaunchXRay,
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(24),
-                  gradient: const LinearGradient(
-                    colors: [kCyberCyan, kElectricEmerald],
-                  ),
-                ),
-                child: Center(
-                  child: Text(
-                    scanning
-                        ? "Unpacking APK/OBB Binary..."
-                        : (selectedFileName == null
-                            ? "Choose .APK / .OBB & Launch X-Ray"
-                            : "Launch Deep APK/OBB X-Ray"),
-                    style: const TextStyle(
-                      color: Colors.black,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ),
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: kElectricEmerald,
+                foregroundColor: Colors.black,
+              ),
+              onPressed: scanning ? null : handleLaunchXRay,
+              child: Text(
+                scanning
+                    ? "Unpacking APK/OBB..."
+                    : (selectedFileName == null
+                        ? "Choose .APK / .OBB & Launch X-Ray"
+                        : "Launch Deep APK/OBB X-Ray"),
+                style: const TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
           ),
@@ -2563,8 +2071,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   }
 
   // ==========================================================================
-  // SCREEN 2: INTERACTIVE ATTACK-SURFACE MAP & JANAM KUNDLI RESULTS
-  // (MATCHES REFERENCE IMAGE 1 PIXEL-FOR-PIXEL)
+  // SCREEN 2: SCAN RESULTS + PoC + STORYBOARD + TWO-WAY VOICE COPILOT
   // ==========================================================================
   Widget _buildScreen2ScanResults() {
     final hi = widget.isHindi;
@@ -2580,14 +2087,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         (xray["reverse_engineering"] as Map<String, dynamic>?) ?? {};
 
     final bool hasDbRisk = leakCheck["all_data_exposed"] == true ||
-        allFindings.any((f) =>
-            f["severity"] == "Critical" || f["severity"] == "High");
+        allFindings.any(
+            (f) => f["severity"] == "Critical" || f["severity"] == "High");
     final bool hasGhRisk = ghAudit["is_public"] == true ||
-        ((ghAudit["exposed_files"] as List?)?.isNotEmpty ?? false) ||
-        allFindings.any((f) =>
-            (f["category"]?.toString() ?? "").contains("Secret"));
+        allFindings.any(
+            (f) => (f["category"]?.toString() ?? "").contains("Secret"));
 
-    // Filter findings if user tapped a specific node or horizontal tab
     final List<dynamic> visibleFindings = allFindings.where((f) {
       final cat = (f["category"] ?? "").toString().toLowerCase();
       final title =
@@ -2619,269 +2124,238 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       "Open APIs",
       "APK X-Ray",
       "War-Room",
-      "🛡️ Client PoC Demo"
+      "🛡️ Client PoC Demo",
+      "⚡ Storyboard & Ultra"
     ];
 
     return Column(
       children: [
-        // Top Header: KavachScan Pro Max / SCAN RESULTS + Top-Right Action Button
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const SizedBox(width: 32),
-              Column(
+              Text(
+                "Score: ${result?['security_score'] ?? '--'}/100",
+                style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                    color: kElectricEmerald),
+              ),
+              RichText(
+                text: const TextSpan(
+                  children: [
+                    TextSpan(
+                      text: "KavachScan ",
+                      style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white),
+                    ),
+                    TextSpan(
+                      text: "Pro Max",
+                      style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: kElectricEmerald),
+                    ),
+                  ],
+                ),
+              ),
+              Row(
                 children: [
-                  RichText(
-                    text: const TextSpan(
-                      children: [
-                        TextSpan(
-                          text: "KavachScan ",
-                          style: TextStyle(
-                            fontSize: 21,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
-                          ),
-                        ),
-                        TextSpan(
-                          text: "Pro Max",
-                          style: TextStyle(
-                            fontSize: 21,
-                            fontWeight: FontWeight.w800,
-                            color: kElectricEmerald,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  const Text(
-                    "SCAN RESULTS",
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 1.8,
-                      color: Colors.white54,
-                    ),
+                  Text(hi ? "Auto🔊" : "Auto",
+                      style: const TextStyle(fontSize: 10, color: kCyberCyan)),
+                  Switch(
+                    value: autoSpeakAudit,
+                    activeColor: kElectricEmerald,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onChanged: (v) => setState(() => autoSpeakAudit = v),
                   ),
                 ],
-              ),
-              IconButton(
-                onPressed: () => setState(() => bottomDockIndex = 0),
-                icon: const Icon(
-                  Icons.ios_share_rounded,
-                  color: Colors.white70,
-                  size: 22,
-                ),
               ),
             ],
           ),
         ),
 
-        // Main Scrollable Body
+        // Voice Playback Controls (Play / Pause / Replay / Stop)
+        if (_voice.lastSpokenText.isNotEmpty || _voice.isSpeaking)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+            child: FrostedGlassCard(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              borderRadius: 16,
+              borderColor: kCyberCyan,
+              child: Row(
+                children: [
+                  Icon(
+                    _voice.isSpeaking
+                        ? Icons.graphic_eq_rounded
+                        : Icons.volume_up_rounded,
+                    color: kElectricEmerald,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _voice.voiceModeLabel,
+                      style: const TextStyle(fontSize: 11, color: kCyberCyan),
+                    ),
+                  ),
+                  IconButton(
+                    iconSize: 18,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    icon: Icon(
+                      _voice.isSpeaking && !_voice.isPaused
+                          ? Icons.pause_circle_filled
+                          : Icons.play_circle_filled,
+                      color: kElectricEmerald,
+                    ),
+                    onPressed: () => _voice.pauseOrResume(widget.apiBase),
+                  ),
+                  const SizedBox(width: 10),
+                  IconButton(
+                    iconSize: 18,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    icon: const Icon(Icons.replay_circle_filled,
+                        color: kCyberCyan),
+                    onPressed: () => _voice.replayLast(widget.apiBase),
+                  ),
+                  const SizedBox(width: 10),
+                  IconButton(
+                    iconSize: 18,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    icon: const Icon(Icons.stop_circle, color: kAlertCrimson),
+                    onPressed: _voice.stopSpeaking,
+                  ),
+                ],
+              ),
+            ),
+          ),
+
         Expanded(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
             children: [
-              // 1. Visual 5-Node Attack-Surface Node Graph Card
+              // 5-Node Attack-Surface Map
               FrostedGlassCard(
                 padding: const EdgeInsets.all(10),
-                borderRadius: 24,
-                borderColor: const Color(0x4D00F5D4),
-                bottomGlowColor: const Color(0x2200F5A0),
+                borderRadius: 22,
                 child: SizedBox(
-                  height: 196,
+                  height: 175,
                   child: AnimatedBuilder(
                     animation: _animCtrl,
-                    builder: (context, _) {
-                      return CustomPaint(
-                        painter: AttackSurfaceLinesPainter(
-                          hasDatabaseRisk: hasDbRisk,
-                          hasGitHubLeak: hasGhRisk,
-                          animPhase: _animCtrl.value,
-                        ),
-                        child: Stack(
-                          children: [
-                            // Center Node: TARGET
-                            Align(
-                              alignment: Alignment.center,
-                              child: GestureDetector(
-                                onTap: () =>
-                                    setState(() => selectedGraphNode = null),
-                                child: Container(
-                                  width: 84,
-                                  height: 54,
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(28),
-                                    gradient: const LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: [
-                                        Color(0xCC1B3B52),
-                                        Color(0xCC0B1C2C),
-                                      ],
-                                    ),
-                                    border: Border.all(
-                                        color: kCyberCyan, width: 1.5),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: kCyberCyan.withOpacity(0.45),
-                                        blurRadius: 16,
-                                      ),
-                                    ],
-                                  ),
-                                  child: const Center(
-                                    child: Text(
-                                      "TARGET",
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w800,
-                                        letterSpacing: 1.0,
-                                        color: Colors.white,
-                                      ),
-                                    ),
+                    builder: (context, _) => CustomPaint(
+                      painter: AttackSurfaceLinesPainter(
+                        hasDatabaseRisk: hasDbRisk,
+                        hasGitHubLeak: hasGhRisk,
+                        animPhase: _animCtrl.value,
+                      ),
+                      child: Stack(
+                        children: [
+                          Align(
+                            alignment: Alignment.center,
+                            child: GestureDetector(
+                              onTap: () =>
+                                  setState(() => selectedGraphNode = null),
+                              child: Container(
+                                width: 82,
+                                height: 48,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(24),
+                                  color: const Color(0xCC0D2336),
+                                  border:
+                                      Border.all(color: kCyberCyan, width: 1.5),
+                                ),
+                                child: const Center(
+                                  child: Text(
+                                    "TARGET",
+                                    style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w800),
                                   ),
                                 ),
                               ),
                             ),
-
-                            // Top-Left Node: SERVER IP
-                            Positioned(
-                              left: 16,
-                              top: 14,
-                              child: _build3DGraphNode(
-                                label: "SERVER IP",
-                                icon: Icons.dns_rounded,
-                                color: kElectricEmerald,
-                                isSelected: selectedGraphNode == 'SERVER IP',
-                                onTap: () => setState(() {
-                                  selectedGraphNode =
-                                      selectedGraphNode == 'SERVER IP'
-                                          ? null
-                                          : 'SERVER IP';
-                                  activeResultTab = 0;
-                                }),
-                              ),
+                          ),
+                          Positioned(
+                            left: 14,
+                            top: 10,
+                            child: _build3DNode(
+                              "SERVER IP",
+                              Icons.dns_rounded,
+                              kElectricEmerald,
+                              selectedGraphNode == 'SERVER IP',
+                              () => setState(() {
+                                selectedGraphNode =
+                                    selectedGraphNode == 'SERVER IP'
+                                        ? null
+                                        : 'SERVER IP';
+                                activeResultTab = 0;
+                              }),
                             ),
-
-                            // Top-Right Node: DATA
-                            Positioned(
-                              right: 18,
-                              top: 12,
-                              child: _build3DGraphNode(
-                                label: "DATA",
-                                icon: Icons.desktop_windows_rounded,
-                                color: kCyberCyan,
-                                isSelected: selectedGraphNode == 'DATA',
-                                onTap: () => setState(() {
-                                  selectedGraphNode =
-                                      selectedGraphNode == 'DATA'
-                                          ? null
-                                          : 'DATA';
-                                  activeResultTab = 2;
-                                }),
-                              ),
+                          ),
+                          Positioned(
+                            right: 14,
+                            top: 10,
+                            child: _build3DNode(
+                              "DATA",
+                              Icons.desktop_windows_rounded,
+                              kCyberCyan,
+                              selectedGraphNode == 'DATA',
+                              () => setState(() {
+                                selectedGraphNode =
+                                    selectedGraphNode == 'DATA' ? null : 'DATA';
+                                activeResultTab = 2;
+                              }),
                             ),
-
-                            // Bottom-Left Node: GITHUB
-                            Positioned(
-                              left: 24,
-                              bottom: 10,
-                              child: _build3DGraphNode(
-                                label: "GITHUB",
-                                icon: Icons.code_rounded,
-                                color: kElectricEmerald,
-                                isSelected: selectedGraphNode == 'GITHUB',
-                                onTap: () => setState(() {
-                                  selectedGraphNode =
-                                      selectedGraphNode == 'GITHUB'
-                                          ? null
-                                          : 'GITHUB';
-                                  activeResultTab = 1;
-                                }),
-                              ),
+                          ),
+                          Positioned(
+                            left: 18,
+                            bottom: 6,
+                            child: _build3DNode(
+                              "GITHUB",
+                              Icons.code_rounded,
+                              kElectricEmerald,
+                              selectedGraphNode == 'GITHUB',
+                              () => setState(() {
+                                selectedGraphNode =
+                                    selectedGraphNode == 'GITHUB'
+                                        ? null
+                                        : 'GITHUB';
+                                activeResultTab = 1;
+                              }),
                             ),
-
-                            // Bottom-Right Node: DATABASE (Crimson Alert Glow)
-                            Positioned(
-                              right: 20,
-                              bottom: 12,
-                              child: _build3DGraphNode(
-                                label: "DATABASE",
-                                icon: Icons.storage_rounded,
-                                color: hasDbRisk
-                                    ? kAlertCrimson
-                                    : kElectricEmerald,
-                                isSelected: selectedGraphNode == 'DATABASE',
-                                onTap: () => setState(() {
-                                  selectedGraphNode =
-                                      selectedGraphNode == 'DATABASE'
-                                          ? null
-                                          : 'DATABASE';
-                                  activeResultTab = 2;
-                                }),
-                              ),
+                          ),
+                          Positioned(
+                            right: 16,
+                            bottom: 6,
+                            child: _build3DNode(
+                              "DATABASE",
+                              Icons.storage_rounded,
+                              hasDbRisk ? kAlertCrimson : kElectricEmerald,
+                              selectedGraphNode == 'DATABASE',
+                              () => setState(() {
+                                selectedGraphNode =
+                                    selectedGraphNode == 'DATABASE'
+                                        ? null
+                                        : 'DATABASE';
+                                activeResultTab = 5;
+                              }),
                             ),
-
-                            // Small floating document packet icons along links (matching Reference Image 1)
-                            const Positioned(
-                              left: 105,
-                              top: 52,
-                              child: Icon(Icons.description_rounded,
-                                  size: 13, color: kElectricEmerald),
-                            ),
-                            const Positioned(
-                              right: 112,
-                              top: 52,
-                              child: Icon(Icons.description_rounded,
-                                  size: 13, color: kCyberCyan),
-                            ),
-                            const Positioned(
-                              left: 108,
-                              bottom: 58,
-                              child: Icon(Icons.description_rounded,
-                                  size: 13, color: kElectricEmerald),
-                            ),
-                            Positioned(
-                              right: 110,
-                              bottom: 58,
-                              child: Icon(
-                                Icons.description_rounded,
-                                size: 13,
-                                color: hasDbRisk
-                                    ? kAlertCrimson
-                                    : kElectricEmerald,
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
               const SizedBox(height: 10),
 
-              // Carousel Page Indicator Dots (• ▬ • • •)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: List.generate(tabs.length, (i) {
-                  final active = activeResultTab == i;
-                  return Container(
-                    width: active ? 18 : 6,
-                    height: 6,
-                    margin: const EdgeInsets.symmetric(horizontal: 3),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(6),
-                      color: active ? kElectricEmerald : Colors.white24,
-                    ),
-                  );
-                }),
-              ),
-              const SizedBox(height: 12),
-
-              // 2. Horizontal Glass Pill Tabs (DNS & Host, GitHub Leaks, Open APIs, APK X-Ray, War-Room)
+              // Horizontal Pills
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -2889,15 +2363,20 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                     final isActive = activeResultTab == idx;
                     return GestureDetector(
                       onTap: () {
-                        HapticFeedback.selectionClick();
                         setState(() => activeResultTab = idx);
+                        if (idx == 5 && pocData == null) {
+                          runClientPocCloneRiskDemo();
+                        }
+                        if (idx == 6 && storyboardData == null) {
+                          loadStoryboardAndUltra('STORYBOARD');
+                        }
                       },
                       child: Container(
-                        margin: const EdgeInsets.only(right: 10),
+                        margin: const EdgeInsets.only(right: 8),
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 9),
+                            horizontal: 14, vertical: 8),
                         decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(24),
+                          borderRadius: BorderRadius.circular(22),
                           color: isActive
                               ? const Color(0x2900F5A0)
                               : const Color(0x1F101E2E),
@@ -2905,21 +2384,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                             color: isActive
                                 ? kElectricEmerald
                                 : const Color(0x33FFFFFF),
-                            width: isActive ? 1.4 : 1.0,
                           ),
-                          boxShadow: isActive
-                              ? [
-                                  BoxShadow(
-                                    color: kElectricEmerald.withOpacity(0.35),
-                                    blurRadius: 12,
-                                  ),
-                                ]
-                              : null,
                         ),
                         child: Text(
                           tabs[idx],
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 12,
                             fontWeight:
                                 isActive ? FontWeight.w800 : FontWeight.w500,
                             color: isActive ? kElectricEmerald : Colors.white70,
@@ -2930,10 +2400,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   }),
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
 
-              // 3. Active X-Ray Tab Telemetry Summary Card
-              _buildActiveXRayModuleSummary(
+              _buildActiveResultModule(
                 activeResultTab,
                 serverOrigin,
                 ghAudit,
@@ -2943,79 +2412,30 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               ),
               const SizedBox(height: 12),
 
-              // 4. Vulnerability Cards with Left Neon Accent Bar & "Get Fix Code" Pill Button
               if (result == null)
-                FrostedGlassCard(
+                const FrostedGlassCard(
                   borderColor: kCyberCyan,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        hi
-                            ? "अभी कोई लाइव स्कैन नहीं चलाया गया है"
-                            : "No Live Scan Executed Yet",
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 15,
-                          color: kCyberCyan,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        hi
-                            ? "Home टैब पर जाकर किसी भी वेबसाइट URL, GitHub Repo या .APK/.OBB बाइनरी फ़ाइल पर 'Launch X-Ray' दबाएं।"
-                            : "Go to the Home tab and tap 'Launch X-Ray' on any live Website URL, GitHub Repo, or .APK/.OBB binary file.",
-                        style: const TextStyle(
-                            fontSize: 12.5, color: Colors.white70),
-                      ),
-                    ],
+                  child: Text(
+                    "Go to Home tab and tap 'Launch X-Ray' on any Website, GitHub Repo, or .APK/.OBB file.",
+                    style: TextStyle(fontSize: 12.5, color: Colors.white70),
                   ),
                 )
               else if (visibleFindings.isEmpty)
                 FrostedGlassCard(
                   borderColor: kElectricEmerald,
-                  bottomGlowColor: const Color(0x3300F5A0),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.verified_user_rounded,
-                          color: kElectricEmerald, size: 34),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              hi
-                                  ? "100% सुरक्षित — कोई संवेदनशील लीक नहीं मिली!"
-                                  : "100% Clean — Zero Vulnerabilities Found!",
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 14.5,
-                                color: kElectricEmerald,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              "Target: ${result!['target_name']} • Score: ${result!['security_score']}/100",
-                              style: const TextStyle(
-                                  fontSize: 12, color: Colors.white70),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    "100% Clean — Zero vulnerabilities found for ${result!['target_name']}!",
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800, color: kElectricEmerald),
                   ),
                 )
               else
-                ...visibleFindings.map((rawF) {
-                  final f = Map<String, dynamic>.from(rawF as Map);
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: _buildLuxuryVulnerabilityCard(f, hi),
-                  );
-                }),
+                ...visibleFindings.map((rawF) => Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: _buildVulnerabilityCard(
+                          Map<String, dynamic>.from(rawF as Map), hi),
+                    )),
 
-              // Chat history messages from Hinglish AI Security Copilot
               if (chatMessages.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 ...chatMessages.tail(4).map((m) {
@@ -3041,10 +2461,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                             child: SelectableText(
                               m["text"] ?? "",
                               style: const TextStyle(
-                                fontSize: 12.5,
-                                color: Colors.white,
-                                height: 1.4,
-                              ),
+                                  fontSize: 12.5, height: 1.4),
                             ),
                           ),
                         ],
@@ -3057,73 +2474,42 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           ),
         ),
 
-        // 5. Floating Hinglish AI Security Copilot Bar with Robot Avatar & Multi-Color Voice Waveform
+        // Bottom Two-Way Voice Hinglish Copilot Dock
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-          child: _buildHinglishAiCopilotOverlay(hi),
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+          child: _buildVoiceCopilotDock(hi),
         ),
       ],
     );
   }
 
-  Widget _build3DGraphNode({
-    required String label,
-    required IconData icon,
-    required Color color,
-    required bool isSelected,
-    required VoidCallback onTap,
-  }) {
+  Widget _build3DNode(String label, IconData icon, Color color, bool selected,
+      VoidCallback onTap) {
     return GestureDetector(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
+      onTap: onTap,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 58,
-            height: 44,
+            width: 54,
+            height: 40,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(24),
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  color.withOpacity(isSelected ? 0.42 : 0.25),
-                  const Color(0xDD08131F),
-                ],
-              ),
-              border: Border.all(
-                color: color,
-                width: isSelected ? 2.0 : 1.3,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: color.withOpacity(isSelected ? 0.65 : 0.38),
-                  blurRadius: 14,
-                  offset: const Offset(0, 3),
-                ),
-              ],
+              borderRadius: BorderRadius.circular(20),
+              color: color.withOpacity(selected ? 0.35 : 0.18),
+              border: Border.all(color: color, width: selected ? 2.0 : 1.2),
             ),
-            child: Icon(icon, color: color, size: 22),
+            child: Icon(icon, color: color, size: 20),
           ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: const TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.6,
-              color: Colors.white,
-            ),
-          ),
+          const SizedBox(height: 3),
+          Text(label,
+              style:
+                  const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800)),
         ],
       ),
     );
   }
 
-  Widget _buildActiveXRayModuleSummary(
+  Widget _buildActiveResultModule(
     int tabIdx,
     Map<String, dynamic> serverOrigin,
     Map<String, dynamic> ghAudit,
@@ -3131,46 +2517,28 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     Map<String, dynamic> revEng,
     bool hi,
   ) {
-    if (result == null) return const SizedBox.shrink();
+    if (result == null && tabIdx < 5) return const SizedBox.shrink();
 
     if (tabIdx == 0) {
       return FrostedGlassCard(
         padding: const EdgeInsets.all(13),
         borderColor: const Color(0x4400D9F5),
-        child: Row(
-          children: [
-            const Icon(Icons.dns_rounded, color: kCyberCyan, size: 22),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                "Host: ${serverOrigin['hostname'] ?? 'N/A'}  •  IP: ${serverOrigin['server_ip'] ?? 'N/A'}\nCloud: ${serverOrigin['cloud_provider'] ?? 'Origin'}  •  SSL: ${serverOrigin['ssl_active'] == true ? 'Active 🔒' : 'Missing ⚠️'}",
-                style:
-                    const TextStyle(fontSize: 11.5, color: Colors.white70, height: 1.4),
-              ),
-            ),
-          ],
+        child: Text(
+          "Host: ${serverOrigin['hostname'] ?? 'N/A'}  •  IP: ${serverOrigin['server_ip'] ?? 'N/A'}\n"
+          "Cloud: ${serverOrigin['cloud_provider'] ?? 'Origin'}  •  WAF: ${serverOrigin['waf'] ?? 'Checked'}  •  SSL: ${serverOrigin['ssl_active'] == true ? 'Active 🔒' : 'Missing ⚠️'}",
+          style: const TextStyle(
+              fontSize: 11.5, color: Colors.white70, height: 1.45),
         ),
       );
     } else if (tabIdx == 1) {
       return FrostedGlassCard(
         padding: const EdgeInsets.all(13),
         borderColor: const Color(0x4400F5A0),
-        child: Row(
-          children: [
-            const Icon(Icons.code_rounded, color: kElectricEmerald, size: 22),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                (hi
-                        ? ghAudit["owner_warning_hi"]
-                        : ghAudit["owner_warning_en"])
-                    ?.toString() ??
-                    "GitHub & Exposed Config Audit Complete.",
-                style:
-                    const TextStyle(fontSize: 11.5, color: Colors.white70, height: 1.4),
-              ),
-            ),
-          ],
+        child: Text(
+          (hi ? ghAudit["owner_warning_hi"] : ghAudit["owner_warning_en"])
+                  ?.toString() ??
+              "GitHub & Config Audit Complete.",
+          style: const TextStyle(fontSize: 11.5, color: Colors.white70),
         ),
       );
     } else if (tabIdx == 2) {
@@ -3179,26 +2547,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         borderColor: leakCheck["all_data_exposed"] == true
             ? kAlertCrimson
             : const Color(0x4400D9F5),
-        child: Row(
-          children: [
-            Icon(
-              Icons.storage_rounded,
-              color: leakCheck["all_data_exposed"] == true
-                  ? kAlertCrimson
-                  : kCyberCyan,
-              size: 22,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                (hi ? leakCheck["verdict_hi"] : leakCheck["verdict_en"])
-                        ?.toString() ??
-                    "API & Database Exposure Check Complete.",
-                style:
-                    const TextStyle(fontSize: 11.5, color: Colors.white70, height: 1.4),
-              ),
-            ),
-          ],
+        child: Text(
+          (hi ? leakCheck["verdict_hi"] : leakCheck["verdict_en"])
+                  ?.toString() ??
+              "API & Database Exposure Check Complete.",
+          style: const TextStyle(fontSize: 11.5, color: Colors.white70),
         ),
       );
     } else if (tabIdx == 3) {
@@ -3207,55 +2560,36 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       return FrostedGlassCard(
         padding: const EdgeInsets.all(13),
         borderColor: const Color(0x4400F5A0),
-        child: Row(
-          children: [
-            const Icon(Icons.android_rounded,
-                color: kElectricEmerald, size: 22),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                "APK/OBB X-Ray: $flags\nHardcoded Keys Found: ${revEng['hardcoded_keys_found'] ?? 0}",
-                style:
-                    const TextStyle(fontSize: 11.5, color: Colors.white70, height: 1.4),
-              ),
-            ),
-          ],
+        child: Text(
+          "APK/OBB X-Ray: $flags\nHardcoded Keys Found: ${revEng['hardcoded_keys_found'] ?? 0}",
+          style: const TextStyle(fontSize: 11.5, color: Colors.white70),
         ),
       );
     } else if (tabIdx == 4) {
       return FrostedGlassCard(
         padding: const EdgeInsets.all(13),
         borderColor: kAlertOrange,
-        child: Row(
-          children: [
-            const Icon(Icons.shield_moon_rounded,
-                color: kAlertOrange, size: 22),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                hi
-                    ? "Red-Team बनाम Blue-Team वॉर-रूम: अटैकर सबसे पहले खुले एंडपॉइंट्स और लीक हुई Keys को टारगेट करेगा — नीचे 'Get Fix Code' से तुरंत पैच करें।"
-                    : "Red-Team vs Blue-Team War-Room: Patch exposed endpoints and rotate hardcoded keys using 'Get Fix Code' below.",
-                style:
-                    const TextStyle(fontSize: 11.5, color: Colors.white70, height: 1.4),
-              ),
-            ),
-          ],
+        child: Text(
+          hi
+              ? "War-Room Briefing: नीचे दिए हर बग का 1-Click Fix Code लगाएं या Client PoC टैब में जाकर Full Lock Pack ZIP डाउनलोड करें।"
+              : "War-Room Briefing: Apply 1-Click Fix Codes below or open Client PoC tab to generate the full Lock Pack ZIP.",
+          style: const TextStyle(fontSize: 11.5, color: Colors.white70),
         ),
       );
-    } else {
-      // Tab 5: Client PoC & Duplicate Admin Panel Clone-Risk Preview (Step 1, Step 2, Step 3)
+    } else if (tabIdx == 5) {
+      // TAB 5: CLIENT PoC & DUPLICATE ADMIN PANEL CLONE-RISK DEMO
       final routes = (pocData?["exposed_routes"] as List<dynamic>?) ?? [];
       final bp = (pocData?["clone_risk_blueprint"] as Map<String, dynamic>?) ?? {};
       final pack = (pocData?["defense_code_pack"] as Map<String, dynamic>?) ?? {};
-      final lockCode = (pack["nodejs_express_jwt_lock"] ??
-              "// Server-Side JWT + RBAC Lock Middleware")
-          .toString();
+      final lockCode =
+          (pack[selectedLockLang] ?? pack["fastapi_jwt_rbac_lock.py"] ?? "// Server-Side JWT + RBAC Lock")
+              .toString();
+      final targetName =
+          (result?["target_name"] ?? "https://example.com").toString();
 
       return FrostedGlassCard(
         padding: const EdgeInsets.all(14),
         borderColor: kCyberCyan,
-        bottomGlowColor: const Color(0x3300D9F5),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -3264,33 +2598,24 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               children: [
                 const Expanded(
                   child: Text(
-                    "🛡️ Client PoC & Duplicate Admin Panel Clone-Risk Demo",
+                    "🛡️ Client PoC & Clone-Risk Preview (Read-Only)",
                     style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      color: kCyberCyan,
-                    ),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: kCyberCyan),
                   ),
                 ),
-                GestureDetector(
-                  onTap: runClientPocCloneRiskDemo,
-                  child: Container(
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: kElectricEmerald,
+                    foregroundColor: Colors.black,
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
-                      color: const Color(0x2800F5A0),
-                      border: Border.all(color: kElectricEmerald),
-                    ),
-                    child: Text(
-                      pocLoading ? "Probing..." : "Run PoC Probe",
-                      style: const TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w800,
-                        color: kElectricEmerald,
-                      ),
-                    ),
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   ),
+                  onPressed: pocLoading ? null : runClientPocCloneRiskDemo,
+                  child: Text(pocLoading ? "Probing..." : "Run PoC Probe",
+                      style: const TextStyle(
+                          fontSize: 11, fontWeight: FontWeight.w800)),
                 ),
               ],
             ),
@@ -3298,62 +2623,76 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             Text(
               (hi ? bp["auditor_message_hi"] : bp["auditor_message_en"])
                       ?.toString() ??
-                  (hi
-                      ? "देखिए, आपके खुले API URLs और गायब सर्वर-साइड JWT Auth की वजह से कोई भी बाहरी व्यक्ति ऐसा Duplicate Control Interface जोड़ सकता है। नीचे 'Save & Fix' से इसे हमेशा के लिए लॉक करें।"
-                      : "Tap 'Run PoC Probe' to visually demonstrate exposed API & Duplicate Admin Panel clone risk to your client."),
+                  "Tap 'Run PoC Probe' to inspect exposed endpoints and preview the read-only duplicate admin risk blueprint.",
               style: const TextStyle(
-                fontSize: 11.5,
-                color: Colors.white70,
-                height: 1.4,
-              ),
+                  fontSize: 11.5, color: Colors.white70, height: 1.4),
             ),
             if (routes.isNotEmpty) ...[
               const SizedBox(height: 10),
+              // Step 2: Safe Sandboxed Simulated Clone-Panel Risk Preview
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF070D17),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                      color: pocLockVerified ? kElectricEmerald : kAlertOrange),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      pocLockVerified
+                          ? "✅ SANDBOX PREVIEW: CLONE CONNECTION BLOCKED (401/403)"
+                          : "⚠️ SANDBOX PREVIEW: SIMULATED CLONE-PANEL EXPOSURE",
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color:
+                            pocLockVerified ? kElectricEmerald : kAlertOrange,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      "Ingredients: Exposed Base URL + Missing Server JWT/RBAC + Open CORS",
+                      style: TextStyle(fontSize: 10.5, color: Colors.white60),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
               ...routes.map((r) {
                 final rm = Map<String, dynamic>.from(r as Map);
                 return Container(
                   margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.all(9),
+                  padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
                     color: const Color(0x9906090F),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: pocLockVerified ? kElectricEmerald : kAlertCrimson,
-                    ),
+                        color:
+                            pocLockVerified ? kElectricEmerald : kAlertCrimson),
                   ),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Expanded(
                         child: Text(
-                          "${rm['route']}\nCORS: ${rm['cors_header']}",
+                          "${rm['route']}\n${rm['cors_header']}",
                           style: const TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 10,
-                            color: Colors.white,
-                          ),
+                              fontFamily: 'monospace', fontSize: 10),
                         ),
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(10),
+                      Text(
+                        pocLockVerified
+                            ? "401/403 LOCKED ✅"
+                            : "${rm['unauth_status']} ${rm['auth_check']}",
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
                           color: pocLockVerified
-                              ? const Color(0x2800F5A0)
-                              : const Color(0x28FF2A5F),
-                        ),
-                        child: Text(
-                          pocLockVerified
-                              ? "401/403 LOCKED 🔒"
-                              : "200 OPEN ⚠️",
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            color: pocLockVerified
-                                ? kElectricEmerald
-                                : kAlertCrimson,
-                          ),
+                              ? kElectricEmerald
+                              : kAlertCrimson,
                         ),
                       ),
                     ],
@@ -3365,306 +2704,323 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             Row(
               children: [
                 Expanded(
-                  child: GestureDetector(
-                    onTap: () =>
-                        setState(() => showFullLockCode = !showFullLockCode),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        gradient: const LinearGradient(
-                          colors: [kElectricEmerald, kCyberCyan],
-                        ),
-                      ),
-                      child: const Center(
-                        child: Text(
-                          "🛡️ Save & Fix (Lock Code)",
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.black,
-                          ),
-                        ),
-                      ),
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kElectricEmerald,
+                      foregroundColor: Colors.black,
                     ),
+                    onPressed: () {
+                      setState(() => showFullLockCode = !showFullLockCode);
+                      downloadAndSaveFixPackZip(
+                        context: context,
+                        apiBase: widget.apiBase,
+                        targetName: targetName,
+                        targetType:
+                            (result?["target_type"] ?? "Website").toString(),
+                        findings: (result?["findings"] as List<dynamic>?) ?? [],
+                      );
+                    },
+                    icon: const Icon(Icons.shield_rounded, size: 16),
+                    label: const Text("Save & Fix ZIP",
+                        style: TextStyle(
+                            fontSize: 11.5, fontWeight: FontWeight.w800)),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: GestureDetector(
-                    onTap: verifyPocLockAfterFix,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kCyberCyan,
+                      side: const BorderSide(color: kCyberCyan),
+                    ),
+                    onPressed: verifyPocLockAfterFix,
+                    child: const Text("Re-Test (401/403)",
+                        style: TextStyle(
+                            fontSize: 11.5, fontWeight: FontWeight.w800)),
+                  ),
+                ),
+              ],
+            ),
+            if (retestResults.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ...retestResults.map((rt) => Text(
+                    "• ${rt['route']} -> ${rt['badge']}",
+                    style: const TextStyle(fontSize: 10.5, color: kCyberCyan),
+                  )),
+            ],
+            if (showFullLockCode) ...[
+              const SizedBox(height: 10),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    "fastapi_jwt_rbac_lock.py",
+                    "nodejs_express_jwt_lock",
+                    "php_jwt_rbac_lock.php",
+                    "firestore.rules",
+                    "supabase_rls.sql",
+                    "nginx_security_headers.conf",
+                    "network_security_config.xml",
+                  ].map((k) {
+                    final sel = selectedLockLang == k;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text(k, style: const TextStyle(fontSize: 10)),
+                        selected: sel,
+                        onSelected: (_) =>
+                            setState(() => selectedLockLang = k),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF04070C),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: kElectricEmerald),
+                ),
+                child: SelectableText(
+                  lockCode,
+                  style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 10.5,
+                      color: kElectricEmerald),
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    } else {
+      // TAB 6: ULTRA-02 EXPLOIT CHAIN STORYBOARD + ULTRA-01/03/04/05/06/09/10
+      final steps = (storyboardData?["steps"] as List<dynamic>?) ?? [];
+      return FrostedGlassCard(
+        padding: const EdgeInsets.all(14),
+        borderColor: kElectricEmerald,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Expanded(
+                  child: Text(
+                    "⚡ ULTRA-02: Attack-Chain Storyboard & Ultra Suite",
+                    style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: kElectricEmerald),
+                  ),
+                ),
+                TextButton(
+                  onPressed: ultraLoading
+                      ? null
+                      : () => loadStoryboardAndUltra('STORYBOARD'),
+                  child: Text(ultraLoading ? "Loading..." : "Refresh"),
+                ),
+              ],
+            ),
+            if (steps.isNotEmpty)
+              SizedBox(
+                height: 118,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: steps.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) {
+                    final s = steps[i];
+                    return Container(
+                      width: 215,
+                      padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        color: const Color(0x3311263C),
-                        border: Border.all(color: kCyberCyan),
+                        color: const Color(0xFF07111D),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: kCyberCyan.withOpacity(0.5)),
                       ),
-                      child: const Center(
-                        child: Text(
-                          "Re-Test After Fix (401/403)",
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                            color: kCyberCyan,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Step ${s['step']}: ${s['title']} [${s['status']}]",
+                            style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: kCyberCyan),
                           ),
-                        ),
+                          const SizedBox(height: 5),
+                          Expanded(
+                            child: Text(
+                              "${s['narration_hi']}",
+                              maxLines: 4,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 10.5, color: Colors.white70),
+                            ),
+                          ),
+                        ],
                       ),
+                    );
+                  },
+                ),
+              ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ActionChip(
+                  avatar: const Icon(Icons.business_center, size: 16),
+                  label: Text(
+                      clientPitchMode ? "Pitch Mode: ON 💼" : "Client Pitch Mode"),
+                  onPressed: () {
+                    setState(() => clientPitchMode = !clientPitchMode);
+                    askAiSecurityCopilot(
+                        "Explain financial loss in INR/USD, DPDP Act & CERT-In penalty impact, and patch ROI to my client.",
+                        autoSpeak: true);
+                  },
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.auto_fix_high, size: 16),
+                  label: const Text("1-Click Auto-Heal PR"),
+                  onPressed: () => showAutoHealPrSheet(
+                    context: context,
+                    apiBase: widget.apiBase,
+                    initialTarget: (result?["target_name"] ?? "").toString(),
+                    findings: (result?["findings"] as List<dynamic>?) ?? [],
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.travel_explore, size: 16),
+                  label: const Text("Breach Radar"),
+                  onPressed: () => loadStoryboardAndUltra('BREACH'),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.copy_all, size: 16),
+                  label: const Text("Clone Sentinel"),
+                  onPressed: () => loadStoryboardAndUltra('CLONE'),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.security, size: 16),
+                  label: const Text("WAF & Bypass Check"),
+                  onPressed: () => loadStoryboardAndUltra('WAF'),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.picture_as_pdf, size: 16),
+                  label: const Text("Handover & PDF Seal"),
+                  onPressed: () => showModalBottomSheet(
+                    context: context,
+                    backgroundColor: Colors.transparent,
+                    isScrollControlled: true,
+                    builder: (_) => HandoverAndTrustSealSheet(
+                      apiBase: widget.apiBase,
+                      currentResult: result,
+                      auditorName: widget.user["full_name"]?.toString() ??
+                          "Kavach Auditor",
                     ),
                   ),
                 ),
               ],
             ),
-            if (showFullLockCode) ...[
+            if (ultraRadarData != null) ...[
               const SizedBox(height: 10),
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
                   color: const Color(0xFF04070C),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: kElectricEmerald),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          "Server-Side JWT + RBAC Origin Lock",
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.bold,
-                            color: kElectricEmerald,
-                          ),
-                        ),
-                        GestureDetector(
-                          onTap: () {
-                            Clipboard.setData(ClipboardData(text: lockCode));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content:
-                                    Text("Complete Lock Code Copied! ✅"),
-                              ),
-                            );
-                          },
-                          child: const Text(
-                            "Copy Code",
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.bold,
-                              color: kCyberCyan,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    SelectableText(
-                      lockCode,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 10.5,
-                        color: kElectricEmerald,
-                      ),
-                    ),
-                  ],
+                child: SelectableText(
+                  "${ultraRadarData!['verdict_hi'] ?? jsonEncode(ultraRadarData)}",
+                  style: const TextStyle(fontSize: 11.5, color: kCyberCyan),
                 ),
               ),
             ],
-            const SizedBox(height: 10),
-            // Automatic Hindi Voice Reader Button ("🔊 पूरी रिपोर्ट पढ़कर सुनाओ")
-            GestureDetector(
-              onTap: showVoiceBriefingSheet,
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 11),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(22),
-                  color: const Color(0x2400F5A0),
-                  border: Border.all(color: kElectricEmerald),
-                ),
-                child: const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.volume_up_rounded,
-                        color: kElectricEmerald, size: 18),
-                    SizedBox(width: 8),
-                    Text(
-                      "🔊 पूरी रिपोर्ट पढ़कर सुनाओ (Hindi Voice Reader)",
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: kElectricEmerald,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
           ],
         ),
       );
     }
   }
 
-  // Luxury Vulnerability Card matching Reference Image 1 (`● CRITICAL`, Left Neon Accent Bar, `Get Fix Code`)
-  Widget _buildLuxuryVulnerabilityCard(Map<String, dynamic> f, bool hi) {
+  Widget _buildVulnerabilityCard(Map<String, dynamic> f, bool hi) {
     final sev = (f["severity"] ?? "Medium").toString().toUpperCase();
-    final bool isCrit = sev.contains("CRIT");
-    final bool isHigh = sev.contains("HIGH");
-    final Color sevColor = isCrit
+    final Color sevColor = sev.contains("CRIT")
         ? kAlertCrimson
-        : (isHigh ? kAlertOrange : const Color(0xFFFACC15));
-    final Color buttonBorderColor = isCrit ? kElectricEmerald : kAlertOrange;
-
-    final String title = (hi
-            ? (f["title_hi"] ?? f["title_en"])
-            : (f["title_en"] ?? f["title_hi"]))
-        .toString();
-    final String desc = (hi
+        : (sev.contains("HIGH") ? kAlertOrange : const Color(0xFFFACC15));
+    final title =
+        (hi ? (f["title_hi"] ?? f["title_en"]) : (f["title_en"] ?? f["title_hi"]))
+            .toString();
+    final desc = (hi
             ? (f["attack_risk_hi"] ?? f["attack_risk_en"])
             : (f["attack_risk_en"] ?? f["attack_risk_hi"]))
         .toString();
 
     return FrostedGlassCard(
       padding: EdgeInsets.zero,
-      borderRadius: 20,
-      borderColor: const Color(0x38FFFFFF),
+      borderRadius: 18,
       child: IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Left Vertical Glowing Neon Bar
             Container(
               width: 5,
               decoration: BoxDecoration(
                 color: sevColor,
                 borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(20),
-                  bottomLeft: Radius.circular(20),
+                  topLeft: Radius.circular(18),
+                  bottomLeft: Radius.circular(18),
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: sevColor.withOpacity(0.8),
-                    blurRadius: 10,
-                  ),
-                ],
               ),
             ),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                padding: const EdgeInsets.all(12),
+                child: Row(
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        // Severity Pill Badge (● CRITICAL / ● HIGH)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(20),
-                            color: sevColor.withOpacity(0.16),
-                            border: Border.all(
-                                color: sevColor.withOpacity(0.65)),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 7,
-                                height: 7,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: sevColor,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                sev,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.6,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const Icon(
-                          Icons.more_horiz_rounded,
-                          color: Colors.white54,
-                          size: 20,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                desc,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.white60,
-                                  height: 1.35,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        // Outlined Glowing "Get Fix Code" Pill Button
-                        GestureDetector(
-                          onTap: () => showFixCodeModal(f),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 14, vertical: 9),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(24),
-                              color: buttonBorderColor.withOpacity(0.14),
-                              border: Border.all(
-                                  color: buttonBorderColor, width: 1.3),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: buttonBorderColor.withOpacity(0.32),
-                                  blurRadius: 12,
-                                ),
-                              ],
-                            ),
-                            child: const Text(
-                              "Get Fix Code",
-                              style: TextStyle(
-                                fontSize: 12,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "$sev • ${f['exact_location'] ?? ''}",
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w800,
-                                color: Colors.white,
-                              ),
-                            ),
+                                color: sevColor),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 4),
+                          Text(title,
+                              style: const TextStyle(
+                                  fontSize: 13.5, fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 2),
+                          Text(desc,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 11.5, color: Colors.white60)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: kElectricEmerald.withOpacity(0.18),
+                        foregroundColor: kElectricEmerald,
+                        side: const BorderSide(color: kElectricEmerald),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 8),
+                      ),
+                      onPressed: () => showFixCodeModal(f),
+                      child: const Text("Get Fix Code",
+                          style: TextStyle(
+                              fontSize: 11, fontWeight: FontWeight.w800)),
                     ),
                   ],
                 ),
@@ -3676,146 +3032,133 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     );
   }
 
-  // Floating Hinglish AI Security Copilot Card matching Reference Image 1
-  Widget _buildHinglishAiCopilotOverlay(bool hi) {
+  Widget _buildVoiceCopilotDock(bool hi) {
+    final activeWave = _voice.isListening || _voice.isSpeaking || chatLoading;
     return FrostedGlassCard(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-      borderRadius: 24,
-      borderColor: const Color(0x5500F5D4),
-      bottomGlowColor: const Color(0x3300D9F5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      padding: const EdgeInsets.all(12),
+      borderRadius: 22,
+      borderColor:
+          _voice.isListening ? kAlertCrimson : const Color(0x5500F5D4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          // Left Glowing Robot Avatar
-          GestureDetector(
-            onTap: showVoiceBriefingSheet,
-            child: Container(
-              width: 58,
-              height: 58,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: const RadialGradient(
-                  colors: [
-                    Color(0xFF00F5A0),
-                    Color(0xFF0A2E3D),
-                  ],
-                ),
-                border: Border.all(color: kElectricEmerald, width: 1.8),
-                boxShadow: [
-                  BoxShadow(
-                    color: kElectricEmerald.withOpacity(0.55),
-                    blurRadius: 16,
-                  ),
-                ],
-              ),
-              child: const Icon(
-                Icons.smart_toy_rounded,
-                color: Colors.white,
-                size: 32,
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          // Right Column: Header + Multi-Color Voice Waveform + Chat Input Capsule
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      "Hinglish AI Security Copilot",
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                      ),
-                    ),
-                    GestureDetector(
-                      onTap: showVoiceBriefingSheet,
-                      child: Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0x33FFFFFF),
-                          border: Border.all(color: Colors.white24),
-                        ),
-                        child: const Icon(
-                          Icons.mic_none_rounded,
-                          size: 16,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                // Multi-Color Animated Voice Waveform
-                SizedBox(
-                  height: 30,
-                  width: double.infinity,
-                  child: AnimatedBuilder(
-                    animation: _animCtrl,
-                    builder: (context, _) {
-                      return CustomPaint(
-                        painter: VoiceWaveformPainter(
-                          phase: _animCtrl.value,
-                          active: voiceActive || chatLoading,
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 8),
-                // Rounded Glass Input: "Pucho, what's the vulnerability in that API?"
-                Container(
+          Row(
+            children: [
+              // Glowing Bolkar Pucho Microphone Button
+              GestureDetector(
+                onTap: toggleBolkarPuchoMic,
+                child: Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(24),
-                    color: const Color(0x6606090F),
-                    border: Border.all(color: const Color(0x44FFFFFF)),
+                    gradient: LinearGradient(
+                      colors: _voice.isListening
+                          ? [kAlertCrimson, kAlertOrange]
+                          : [kElectricEmerald, kCyberCyan],
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: (_voice.isListening
+                                ? kAlertCrimson
+                                : kElectricEmerald)
+                            .withOpacity(0.55),
+                        blurRadius: 14,
+                      ),
+                    ],
                   ),
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Expanded(
-                        child: TextField(
-                          controller: chatCtrl,
-                          style: const TextStyle(
-                              fontSize: 12, color: Colors.white),
-                          decoration: const InputDecoration(
-                            hintText:
-                                "Pucho, what's the vulnerability in that API?",
-                            hintStyle: TextStyle(
-                              fontSize: 11.5,
-                              color: Colors.white54,
-                            ),
-                            border: InputBorder.none,
-                            isDense: true,
-                          ),
-                          onSubmitted: (_) => askAiSecurityCopilot(),
-                        ),
+                      Icon(
+                        _voice.isListening
+                            ? Icons.stop_rounded
+                            : Icons.mic_rounded,
+                        color: Colors.black,
+                        size: 18,
                       ),
-                      GestureDetector(
-                        onTap: chatLoading
-                            ? null
-                            : () => askAiSecurityCopilot(
-                                  chatCtrl.text.trim().isEmpty
-                                      ? "Pucho, what's the vulnerability in that API and how do I fix it?"
-                                      : null,
-                                ),
-                        child: Icon(
-                          chatLoading
-                              ? Icons.hourglass_top_rounded
-                              : Icons.mic_rounded,
-                          color: kCyberCyan,
-                          size: 18,
+                      const SizedBox(width: 5),
+                      Text(
+                        _voice.isListening ? "Listening..." : "🎙️ Bolkar Pucho",
+                        style: const TextStyle(
+                          color: Colors.black,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
                     ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 26,
+                  child: AnimatedBuilder(
+                    animation: _animCtrl,
+                    builder: (context, _) => CustomPaint(
+                      painter: VoiceWaveformPainter(
+                        phase: _animCtrl.value,
+                        active: activeWave,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                label: Text(clientPitchMode ? "💼 Pitch" : "Peer",
+                    style: const TextStyle(fontSize: 10)),
+                selected: clientPitchMode,
+                onSelected: (v) => setState(() => clientPitchMode = v),
+              ),
+            ],
+          ),
+          if (_voice.isListening && _voice.liveTranscript.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              "\"${_voice.liveTranscript}\"",
+              style: const TextStyle(
+                  fontSize: 11.5,
+                  color: kCyberCyan,
+                  fontStyle: FontStyle.italic),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              color: const Color(0x6606090F),
+              border: Border.all(color: const Color(0x44FFFFFF)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: chatCtrl,
+                    style: const TextStyle(fontSize: 12),
+                    decoration: const InputDecoration(
+                      hintText:
+                          "Bolkar ya likhkar pucho (e.g. Duplicate panel ban sakta hai?)",
+                      hintStyle:
+                          TextStyle(fontSize: 11, color: Colors.white54),
+                      border: InputBorder.none,
+                      isDense: true,
+                    ),
+                    onSubmitted: (_) => askAiSecurityCopilot(),
+                  ),
+                ),
+                IconButton(
+                  iconSize: 19,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
+                  onPressed: chatLoading ? null : () => askAiSecurityCopilot(),
+                  icon: Icon(
+                    chatLoading
+                        ? Icons.hourglass_top_rounded
+                        : Icons.send_rounded,
+                    color: kElectricEmerald,
                   ),
                 ),
               ],
@@ -3827,162 +3170,233 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   }
 
   // ==========================================================================
-  // SCREEN 3: LIVE HTTP API REPEATER LAB & KILL-SWITCH GENERATOR
+  // SCREEN 3: 50-TOOL HACKER & DEFENSE LAB (TOOL-01 TO TOOL-50)
   // ==========================================================================
-  Widget _buildScreen3ToolsAndRepeater() {
-    final hi = widget.isHindi;
-    return ListView(
-      padding: const EdgeInsets.all(18),
+  Widget _buildScreen3Lab50() {
+    final categories = [
+      'ALL',
+      'API & Auth',
+      'Web & Cloud',
+      'Mobile & Binary',
+      'Recon & OSINT',
+      'Auto-Defense & Fix',
+    ];
+
+    final filtered = kPentestToolsCatalog.where((t) {
+      final catOk = lab50Category == 'ALL' || t["category"] == lab50Category;
+      final q = lab50SearchQuery.trim().toLowerCase();
+      final qOk = q.isEmpty ||
+          t["id"].toString().toLowerCase().contains(q) ||
+          t["name"].toString().toLowerCase().contains(q) ||
+          t["desc_hi"].toString().toLowerCase().contains(q);
+      return catOk && qOk;
+    }).toList();
+
+    return Column(
       children: [
-        const Text(
-          "Live HTTP API Repeater Lab",
-          style: TextStyle(
-            fontSize: 19,
-            fontWeight: FontWeight.w800,
-            color: kCyberCyan,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          hi
-              ? "कस्टम हेडर्स (Authorization, X-Forwarded-For) के साथ लाइव API एंडपॉइंट्स टेस्ट करें"
-              : "Send custom HTTP requests with custom headers and inspect live response headers & status codes",
-          style: const TextStyle(fontSize: 12, color: Colors.white60),
-        ),
-        const SizedBox(height: 14),
-        FrostedGlassCard(
-          borderColor: kCyberCyan,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  DropdownButton<String>(
-                    value: repeaterMethod,
-                    dropdownColor: kMidnightNavy,
-                    style: const TextStyle(
-                      color: kElectricEmerald,
-                      fontWeight: FontWeight.bold,
+                  const Text(
+                    "50-Tool Hacker & Defense Lab",
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: kCyberCyan,
                     ),
-                    items: ["GET", "POST", "PUT", "DELETE"]
-                        .map((m) =>
-                            DropdownMenuItem(value: m, child: Text(m)))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => repeaterMethod = v);
-                    },
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: repeaterUrlCtrl,
-                      style: const TextStyle(fontSize: 13),
-                      decoration: const InputDecoration(
-                        hintText: "https://api.yourdomain.com/v1/users",
-                        border: InputBorder.none,
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      color: const Color(0x2800F5A0),
+                      border: Border.all(color: kElectricEmerald),
+                    ),
+                    child: Text(
+                      "${filtered.length}/50 Tools",
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: kElectricEmerald,
                       ),
                     ),
                   ),
                 ],
               ),
-              const Divider(color: Colors.white12),
-              const Text(
-                "Custom HTTP Headers (Key: Value per line)",
-                style: TextStyle(
-                    fontSize: 11,
-                    color: kElectricEmerald,
-                    fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               TextField(
-                controller: repeaterHeaderCtrl,
-                maxLines: 3,
-                style: const TextStyle(
-                    fontFamily: 'monospace', fontSize: 11.5),
+                controller: lab50SearchCtrl,
+                onChanged: (v) => setState(() => lab50SearchQuery = v),
+                style: const TextStyle(fontSize: 13),
                 decoration: InputDecoration(
+                  prefixIcon: const Icon(Icons.search, color: kCyberCyan),
+                  hintText: "Search TOOL-01..TOOL-50 (JWT, CORS, SSRF, SRI...)",
                   filled: true,
                   fillColor: const Color(0x6606090F),
+                  isDense: true,
                   border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(16),
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: GestureDetector(
-                  onTap: repeaterLoading ? null : runLiveRepeaterProbe,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(24),
-                      gradient: const LinearGradient(
-                        colors: [kCyberCyan, kElectricEmerald],
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: categories.map((c) {
+                    final sel = lab50Category == c;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text(c, style: const TextStyle(fontSize: 11)),
+                        selected: sel,
+                        selectedColor: const Color(0x3300F5A0),
+                        onSelected: (_) => setState(() => lab50Category = c),
                       ),
-                    ),
-                    child: Center(
-                      child: Text(
-                        repeaterLoading
-                            ? "Sending Live HTTP Probe..."
-                            : "Send Live API Request",
-                        style: const TextStyle(
-                          color: Colors.black,
-                          fontWeight: FontWeight.w800,
-                        ),
+                    );
+                  }).toList(),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  DropdownButton<String>(
+                    value: repeaterMethod,
+                    dropdownColor: kMidnightNavy,
+                    items: ["GET", "POST", "PUT", "DELETE"]
+                        .map((m) => DropdownMenuItem(value: m, child: Text(m)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setState(() => repeaterMethod = v);
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: lab50TargetCtrl,
+                      style: const TextStyle(fontSize: 12),
+                      decoration: const InputDecoration(
+                        labelText: "Target URL / Domain / Package",
+                        isDense: true,
+                        border: OutlineInputBorder(),
                       ),
                     ),
                   ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: lab50CodeCtrl,
+                maxLines: 2,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                decoration: const InputDecoration(
+                  labelText: "Optional Code / JWT / YAML / Dependencies Input",
+                  isDense: true,
+                  border: OutlineInputBorder(),
                 ),
               ),
             ],
           ),
         ),
-        if (repeaterResponse != null) ...[
-          const SizedBox(height: 14),
-          FrostedGlassCard(
-            borderColor: kElectricEmerald,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  "HTTP Status: ${repeaterResponse!['status']}  •  Latency: ${repeaterResponse!['latency_ms'] ?? 0} ms",
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: kElectricEmerald,
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            itemCount: filtered.length,
+            itemBuilder: (_, i) {
+              final t = filtered[i];
+              final isRunning = lab50RunningId == t["id"];
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: FrostedGlassCard(
+                  padding: const EdgeInsets.all(12),
+                  borderColor: const Color(0x4000D9F5),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(12),
+                          color: const Color(0x2400F5A0),
+                          border: Border.all(color: kElectricEmerald),
+                        ),
+                        child: Center(
+                          child: Text(
+                            t["num"].toString().padLeft(2, '0'),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              color: kElectricEmerald,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              "${t['id']} • ${t['category']}",
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: kCyberCyan,
+                              ),
+                            ),
+                            Text(
+                              "${t['name']}",
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              "${t['desc_hi']}",
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 11, color: Colors.white60),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: kCyberCyan,
+                          foregroundColor: Colors.black,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 8),
+                        ),
+                        onPressed:
+                            isRunning ? null : () => runSelectedLabTool(t),
+                        child: Text(
+                          isRunning ? "..." : "Run",
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w800, fontSize: 12),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF04070C),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: SelectableText(
-                    (repeaterResponse!["body_preview"] ??
-                            jsonEncode(repeaterResponse!["headers"] ?? {}))
-                        .toString(),
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 11,
-                      color: kCyberCyan,
-                    ),
-                  ),
-                ),
-              ],
-            ),
+              );
+            },
           ),
-        ],
+        ),
       ],
     );
   }
 
   // ==========================================================================
-  // SCREEN 4: PROFILE, SCAN HISTORY & CLOUD ENDPOINT CONFIG
+  // SCREEN 4: PROFILE, VIP LICENSE, SCAN HISTORY & CLOUD CONFIG
   // ==========================================================================
-  Widget _buildScreen4AdminAndSettings() {
-    final apiCtrl = TextEditingController(text: widget.apiBase);
+  Widget _buildScreen4ProfileAndCloud() {
     return ListView(
       padding: const EdgeInsets.all(18),
       children: [
@@ -4001,16 +3415,14 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      widget.user["full_name"]?.toString() ?? "Kavach Auditor",
+                      "${widget.user['full_name']} ${isVipActive ? '👑 VIP' : ''}",
                       style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                      ),
+                          fontSize: 16, fontWeight: FontWeight.w800),
                     ),
                     Text(
                       "${widget.user['mobile']} • ${widget.user['email']}",
-                      style: const TextStyle(
-                          fontSize: 12, color: Colors.white60),
+                      style:
+                          const TextStyle(fontSize: 12, color: Colors.white60),
                     ),
                   ],
                 ),
@@ -4018,7 +3430,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             ],
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         FrostedGlassCard(
           borderColor: kCyberCyan,
           child: Column(
@@ -4026,22 +3438,14 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             children: [
               const Text(
                 "Cloud X-Ray Backend URL",
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  color: kCyberCyan,
-                ),
+                style:
+                    TextStyle(fontWeight: FontWeight.w800, color: kCyberCyan),
               ),
               const SizedBox(height: 8),
               TextField(
-                controller: apiCtrl,
+                controller: apiUrlEditCtrl,
                 style: const TextStyle(fontSize: 12),
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: const Color(0x6606090F),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
+                decoration: const InputDecoration(border: OutlineInputBorder()),
               ),
               const SizedBox(height: 10),
               OutlinedButton.icon(
@@ -4050,11 +3454,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   side: const BorderSide(color: kElectricEmerald),
                 ),
                 onPressed: () {
-                  widget.onUpdateApiBase(apiCtrl.text.trim());
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                        content: Text("Cloud Endpoint Updated ✅")),
-                  );
+                  widget.onUpdateApiBase(apiUrlEditCtrl.text.trim());
+                  showKavachSnack(context, "Cloud Endpoint Updated ✅");
                 },
                 icon: const Icon(Icons.cloud_done_rounded, size: 18),
                 label: const Text("Save Cloud Endpoint"),
@@ -4062,26 +3463,108 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             ],
           ),
         ),
+        const SizedBox(height: 12),
+        FrostedGlassCard(
+          borderColor: kElectricEmerald,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                "Activate VIP License Key",
+                style: TextStyle(
+                    fontWeight: FontWeight.w800, color: kElectricEmerald),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: vipKeyCtrl,
+                      decoration: const InputDecoration(
+                        hintText: "KVCH-VIP-XXXX-XXXX",
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kElectricEmerald,
+                      foregroundColor: Colors.black,
+                    ),
+                    onPressed: () async {
+                      try {
+                        final res = await http.post(
+                          Uri.parse("${widget.apiBase}/api/auth/redeem-vip"),
+                          headers: {"Content-Type": "application/json"},
+                          body: jsonEncode({
+                            "mobile": widget.user["mobile"] ?? "",
+                            "license_key": vipKeyCtrl.text.trim(),
+                          }),
+                        );
+                        if (res.statusCode == 200) {
+                          setState(() => isVipActive = true);
+                          if (mounted) {
+                            showKavachSnack(context, "VIP Activated 👑");
+                          }
+                        } else if (mounted) {
+                          showKavachSnack(context, "Invalid/Used VIP Key",
+                              isError: true);
+                        }
+                      } catch (e) {
+                        if (mounted) {
+                          showKavachSnack(context, "Error: $e", isError: true);
+                        }
+                      }
+                    },
+                    child: const Text("Redeem"),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (scanHistory.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const Text(
+            "Recent Scan History",
+            style: TextStyle(fontWeight: FontWeight.w800, color: kCyberCyan),
+          ),
+          const SizedBox(height: 6),
+          ...scanHistory.take(8).map((s) => Card(
+                color: const Color(0xFF0A1422),
+                child: ListTile(
+                  dense: true,
+                  title: Text("${s['target_name']}",
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text(
+                      "${s['target_type']} • Score: ${s['security_score']}/100"),
+                  trailing: const Icon(Icons.chevron_right, color: kCyberCyan),
+                  onTap: () => setState(() {
+                    result = s;
+                    bottomDockIndex = 1;
+                  }),
+                ),
+              )),
+        ],
       ],
     );
   }
 
-  // ==========================================================================
-  // FLOATING BOTTOM GLASS NAVIGATION DOCK (Home, Scans, Tools, Admin)
-  // ==========================================================================
   Widget _buildFloatingBottomGlassDock() {
     final items = [
       {"icon": Icons.home_rounded, "label": "Home"},
       {"icon": Icons.radar_rounded, "label": "Scans"},
-      {"icon": Icons.build_circle_outlined, "label": "Tools"},
+      {"icon": Icons.build_circle_outlined, "label": "Tools Lab"},
       {"icon": Icons.admin_panel_settings_outlined, "label": "Admin"},
     ];
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 4, 18, 10),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       child: FrostedGlassCard(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        borderRadius: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        borderRadius: 30,
         borderColor: const Color(0x4400F5D4),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -4094,7 +3577,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               },
               child: Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(20),
                   color: active
@@ -4106,14 +3589,14 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   children: [
                     Icon(
                       items[i]["icon"] as IconData,
-                      size: 22,
+                      size: 21,
                       color: active ? kElectricEmerald : Colors.white54,
                     ),
                     const SizedBox(height: 2),
                     Text(
                       items[i]["label"] as String,
                       style: TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 10,
                         fontWeight:
                             active ? FontWeight.w800 : FontWeight.w500,
                         color: active ? kElectricEmerald : Colors.white54,

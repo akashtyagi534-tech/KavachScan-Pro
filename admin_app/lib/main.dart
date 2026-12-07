@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 
 const String kDefaultApiBase =
@@ -81,6 +82,8 @@ class AdminHomeScreen extends StatefulWidget {
 }
 
 class _AdminHomeScreenState extends State<AdminHomeScreen> {
+  final FlutterTts _tts = FlutterTts();
+  final apiBaseCtrl = TextEditingController(text: kDefaultApiBase);
   final pinCtrl = TextEditingController();
   bool unlocked = false;
   bool loading = false;
@@ -118,6 +121,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   bool failoverEnabled = true;
   int dailyFreeScans = 5;
   bool vipPaywallEnabled = false;
+  bool emergencyLockdown = false;
   bool savingConfig = false;
   String? configStatusMsg;
   bool testingAi = false;
@@ -132,6 +136,38 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   String? watchdogSummary;
   List<dynamic> vipKeys = [];
 
+  String get _apiBase => apiBaseCtrl.text.trim().isEmpty
+      ? kDefaultApiBase
+      : apiBaseCtrl.text.trim();
+
+  @override
+  void initState() {
+    super.initState();
+    _initTts();
+  }
+
+  Future<void> _initTts() async {
+    try {
+      await _tts.setLanguage("hi-IN");
+      await _tts.setPitch(0.92);
+      await _tts.setSpeechRate(0.48);
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _tts.stop();
+    apiBaseCtrl.dispose();
+    pinCtrl.dispose();
+    key1Ctrl.dispose();
+    key2Ctrl.dispose();
+    key3Ctrl.dispose();
+    customEndpointCtrl.dispose();
+    telegramChatIdCtrl.dispose();
+    watchdogTargetsCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> fetchAdminData() async {
     HapticFeedback.lightImpact();
     final pin = pinCtrl.text.trim();
@@ -145,7 +181,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     });
     try {
       final res = await http
-          .get(Uri.parse("$kDefaultApiBase/api/admin/red-alerts?pin=$pin"))
+          .get(Uri.parse("$_apiBase/api/admin/red-alerts?pin=$pin"))
           .timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
@@ -174,6 +210,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               ? cfg["daily_free_scans"] as int
               : 5;
           vipPaywallEnabled = cfg["vip_paywall_enabled"] == true;
+          emergencyLockdown = cfg["emergency_lockdown"] == true;
           telegramChatIdCtrl.text =
               (cfg["telegram_chat_id"] ?? "").toString();
           watchdogEnabled = cfg["watchdog_enabled"] != false;
@@ -195,6 +232,48 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     }
   }
 
+  Future<void> toggleEmergencyLockdown(bool nextState) async {
+    HapticFeedback.heavyImpact();
+    try {
+      final res = await http
+          .post(
+            Uri.parse(
+                "$_apiBase/api/admin/lockdown?pin=${pinCtrl.text.trim()}"),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode({
+              "pin": pinCtrl.text.trim(),
+              "enabled": nextState,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        setState(() => emergencyLockdown = nextState);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: kMidnightNavy,
+              content: Text(
+                nextState
+                    ? "🚨 EMERGENCY LOCKDOWN ACTIVATED!"
+                    : "✅ Emergency Lockdown Lifted",
+                style: TextStyle(
+                  color: nextState ? kAlertCrimson : kElectricEmerald,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Lockdown toggle error: $e")),
+        );
+      }
+    }
+  }
+
   Future<void> saveAiAndSystemConfig() async {
     HapticFeedback.lightImpact();
     setState(() {
@@ -205,7 +284,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       final res = await http
           .post(
             Uri.parse(
-                "$kDefaultApiBase/api/admin/system-config?pin=${pinCtrl.text.trim()}"),
+                "$_apiBase/api/admin/system-config?pin=${pinCtrl.text.trim()}"),
             headers: {"Content-Type": "application/json"},
             body: jsonEncode({
               "pin": pinCtrl.text.trim(),
@@ -214,6 +293,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               "failover_enabled": failoverEnabled,
               "daily_free_scans": dailyFreeScans,
               "vip_paywall_enabled": vipPaywallEnabled,
+              "emergency_lockdown": emergencyLockdown,
               "telegram_chat_id": telegramChatIdCtrl.text.trim(),
               "watchdog_enabled": watchdogEnabled,
               "watchdog_targets": watchdogTargetsCtrl.text
@@ -255,7 +335,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       final res = await http
           .post(
             Uri.parse(
-                "$kDefaultApiBase/api/admin/test-ai?pin=${pinCtrl.text.trim()}"),
+                "$_apiBase/api/admin/test-ai?pin=${pinCtrl.text.trim()}"),
             headers: {"Content-Type": "application/json"},
             body: jsonEncode({
               "pin": pinCtrl.text.trim(),
@@ -282,7 +362,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       final res = await http
           .post(
             Uri.parse(
-                "$kDefaultApiBase/api/admin/generate-vip-key?pin=${pinCtrl.text.trim()}"),
+                "$_apiBase/api/admin/generate-vip-key?pin=${pinCtrl.text.trim()}"),
             headers: {"Content-Type": "application/json"},
             body: jsonEncode({"pin": pinCtrl.text.trim()}),
           )
@@ -306,7 +386,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       final res = await http
           .post(
             Uri.parse(
-                "$kDefaultApiBase/api/admin/test-watchdog?pin=${pinCtrl.text.trim()}"),
+                "$_apiBase/api/admin/test-watchdog?pin=${pinCtrl.text.trim()}"),
             headers: {"Content-Type": "application/json"},
             body: jsonEncode({"pin": pinCtrl.text.trim()}),
           )
@@ -325,6 +405,13 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
 
   void showVoiceAlertModal(Map<String, dynamic> f) {
     HapticFeedback.mediumImpact();
+    final msg = (f["voice_narration_hi"] ??
+            f["attack_risk_hi"] ??
+            f["attack_risk_en"] ??
+            "Security Red Alert detected.")
+        .toString();
+    _tts.speak(msg);
+
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -349,19 +436,36 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                (f["voice_narration_hi"] ?? f["attack_risk_hi"] ?? "")
-                    .toString(),
+                msg,
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 15, height: 1.5),
               ),
               const SizedBox(height: 20),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: kAlertCrimson,
-                  foregroundColor: Colors.white,
-                ),
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text("Close"),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kCyberCyan,
+                      side: const BorderSide(color: kCyberCyan),
+                    ),
+                    onPressed: () => _tts.speak(msg),
+                    icon: const Icon(Icons.replay_rounded),
+                    label: const Text("Replay"),
+                  ),
+                  const SizedBox(width: 12),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kAlertCrimson,
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: () {
+                      _tts.stop();
+                      Navigator.pop(ctx);
+                    },
+                    child: const Text("Stop & Close"),
+                  ),
+                ],
               ),
             ],
           ),
@@ -379,11 +483,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             gradient: RadialGradient(
               center: Alignment(0, -0.5),
               radius: 1.3,
-              colors: [
-                Color(0xFF1F0E1C),
-                kMidnightNavy,
-                kObsidianBg,
-              ],
+              colors: [Color(0xFF1F0E1C), kMidnightNavy, kObsidianBg],
             ),
           ),
           child: SafeArea(
@@ -413,9 +513,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                       const Text(
                         "KavachScan Pro Max",
                         style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                        ),
+                            fontSize: 20, fontWeight: FontWeight.w800),
                       ),
                       const SizedBox(height: 4),
                       const Text(
@@ -427,7 +525,22 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           color: kAlertCrimson,
                         ),
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: apiBaseCtrl,
+                        style: const TextStyle(fontSize: 11.5),
+                        decoration: InputDecoration(
+                          prefixIcon: const Icon(Icons.cloud_outlined,
+                              color: kCyberCyan),
+                          labelText: "Backend Server URL",
+                          filled: true,
+                          fillColor: const Color(0x6606090F),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
                       TextField(
                         controller: pinCtrl,
                         obscureText: true,
@@ -438,7 +551,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           filled: true,
                           fillColor: const Color(0x6606090F),
                           border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(14),
                           ),
                         ),
                         onSubmitted: (_) => fetchAdminData(),
@@ -448,9 +561,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                         Text(
                           authError!,
                           style: const TextStyle(
-                            color: kAlertCrimson,
-                            fontSize: 12,
-                          ),
+                              color: kAlertCrimson, fontSize: 12),
                         ),
                       ],
                       const SizedBox(height: 18),
@@ -468,7 +579,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                             loading
                                 ? "Verifying PIN..."
                                 : "Unlock Master Admin Panel",
-                            style: const TextStyle(fontWeight: FontWeight.w800),
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w800),
                           ),
                         ),
                       ),
@@ -487,16 +599,29 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       child: Scaffold(
         backgroundColor: kObsidianBg,
         appBar: AppBar(
-          backgroundColor: kMidnightNavy,
-          title: const Text(
-            "KavachScan Master Admin",
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+          backgroundColor:
+              emergencyLockdown ? const Color(0xFF3A0A18) : kMidnightNavy,
+          title: Text(
+            emergencyLockdown
+                ? "🚨 LOCKDOWN ACTIVE — Admin"
+                : "KavachScan Master Admin",
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
           ),
           actions: [
             IconButton(
+              tooltip: "Toggle Emergency Lockdown",
+              icon: Icon(
+                emergencyLockdown
+                    ? Icons.lock_rounded
+                    : Icons.shield_outlined,
+                color: emergencyLockdown ? kAlertCrimson : kElectricEmerald,
+              ),
+              onPressed: () => toggleEmergencyLockdown(!emergencyLockdown),
+            ),
+            IconButton(
               icon: const Icon(Icons.refresh_rounded, color: kCyberCyan),
               onPressed: fetchAdminData,
-            )
+            ),
           ],
           bottom: TabBar(
             isScrollable: true,
@@ -504,9 +629,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             labelColor: kElectricEmerald,
             tabs: [
               Tab(text: "1. RED ALERTS (${redAlerts.length})"),
-              Tab(text: "2. Users (${users.length})"),
+              Tab(text: "2. Users & Logs (${users.length})"),
               const Tab(text: "3. AI API Keys & Model"),
-              const Tab(text: "4. 24×7 Watchdog & VIP"),
+              const Tab(text: "4. Watchdog, Lockdown & VIP"),
             ],
           ),
         ),
@@ -515,82 +640,133 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             gradient: RadialGradient(
               center: Alignment(0, -0.5),
               radius: 1.3,
-              colors: [
-                Color(0xFF0E2231),
-                kMidnightNavy,
-                kObsidianBg,
-              ],
+              colors: [Color(0xFF0E2231), kMidnightNavy, kObsidianBg],
             ),
           ),
           child: TabBarView(
             children: [
-              // TAB 1: RED ALERTS FEED (ZERO-NOISE RULE)
-              redAlerts.isEmpty
-                  ? const Center(
-                      child: Text(
-                        "Zero Red Alerts — All recent scans are 100% clean.",
-                        style: TextStyle(color: kElectricEmerald),
+              // TAB 1: RED ALERTS FEED
+              Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+                    child: AdminGlassCard(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 6),
+                      borderColor:
+                          emergencyLockdown ? kAlertCrimson : kElectricEmerald,
+                      child: SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: emergencyLockdown,
+                        activeColor: kAlertCrimson,
+                        onChanged: toggleEmergencyLockdown,
+                        title: const Text(
+                          "Emergency Under-Attack Lockdown",
+                          style: TextStyle(
+                              fontWeight: FontWeight.w800, fontSize: 13.5),
+                        ),
+                        subtitle: Text(
+                          emergencyLockdown
+                              ? "LOCKED: All public client scans paused (503)"
+                              : "Normal Operations: All scanner APIs online",
+                          style: const TextStyle(fontSize: 11),
+                        ),
                       ),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.all(14),
-                      itemCount: redAlerts.length,
-                      itemBuilder: (_, i) {
-                        final a = redAlerts[i];
-                        final bugs = (a["findings"] as List<dynamic>?) ?? [];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: AdminGlassCard(
-                            borderColor: kAlertCrimson,
-                            padding: EdgeInsets.zero,
-                            child: ExpansionTile(
-                              leading: const Icon(
-                                Icons.warning_amber_rounded,
-                                color: kAlertCrimson,
-                                size: 30,
-                              ),
-                              title: Text(
-                                "${a["target_name"]} (${a["target_type"]})",
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w800),
-                              ),
-                              subtitle: Text(
-                                "By: ${a["user_name"]} | ${a["user_mobile"]}\nEmail: ${a["user_email"]} | Score: ${a["security_score"]}/100",
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              children: bugs
-                                  .map(
-                                    (b) => ListTile(
-                                      title: Text(
-                                        "[${b["severity"]}] ${b["title_hi"] ?? b["title_en"]}",
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                      subtitle: Text(
-                                        "Location: ${b["exact_location"]}\n${b["attack_risk_hi"] ?? b["attack_risk_en"]}",
-                                        style: const TextStyle(fontSize: 12),
-                                      ),
-                                      trailing: IconButton(
-                                        icon: const Icon(
-                                          Icons.volume_up_rounded,
-                                          color: kCyberCyan,
-                                        ),
-                                        onPressed: () => showVoiceAlertModal(
-                                            Map<String, dynamic>.from(
-                                                b as Map)),
-                                      ),
-                                    ),
-                                  )
-                                  .toList(),
-                            ),
-                          ),
-                        );
-                      },
                     ),
+                  ),
+                  Expanded(
+                    child: redAlerts.isEmpty
+                        ? const Center(
+                            child: Text(
+                              "Zero Red Alerts — All recent scans are 100% clean.",
+                              style: TextStyle(color: kElectricEmerald),
+                            ),
+                          )
+                        : ListView.builder(
+                            padding: const EdgeInsets.all(14),
+                            itemCount: redAlerts.length,
+                            itemBuilder: (_, i) {
+                              final a = redAlerts[i];
+                              final bugs =
+                                  (a["findings"] as List<dynamic>?) ?? [];
+                              final pdfUrl =
+                                  "$_apiBase/api/admin/export-pdf/${a['id']}?pin=${pinCtrl.text.trim()}";
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: AdminGlassCard(
+                                  borderColor: kAlertCrimson,
+                                  padding: EdgeInsets.zero,
+                                  child: ExpansionTile(
+                                    leading: const Icon(
+                                      Icons.warning_amber_rounded,
+                                      color: kAlertCrimson,
+                                      size: 30,
+                                    ),
+                                    title: Text(
+                                      "${a["target_name"]} (${a["target_type"]})",
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w800),
+                                    ),
+                                    subtitle: Text(
+                                      "By: ${a["user_name"]} | ${a["user_mobile"]}\nEmail: ${a["user_email"]} | Score: ${a["security_score"]}/100",
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    trailing: IconButton(
+                                      tooltip: "Copy PDF Export URL",
+                                      icon: const Icon(
+                                          Icons.picture_as_pdf_rounded,
+                                          color: kCyberCyan),
+                                      onPressed: () {
+                                        Clipboard.setData(
+                                            ClipboardData(text: pdfUrl));
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                                "PDF Report Download URL Copied ✅"),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                    children: bugs
+                                        .map(
+                                          (b) => ListTile(
+                                            title: Text(
+                                              "[${b["severity"]}] ${b["title_hi"] ?? b["title_en"]}",
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 13,
+                                              ),
+                                            ),
+                                            subtitle: Text(
+                                              "Location: ${b["exact_location"]}\n${b["attack_risk_hi"] ?? b["attack_risk_en"]}",
+                                              style:
+                                                  const TextStyle(fontSize: 12),
+                                            ),
+                                            trailing: IconButton(
+                                              icon: const Icon(
+                                                Icons.volume_up_rounded,
+                                                color: kCyberCyan,
+                                              ),
+                                              onPressed: () =>
+                                                  showVoiceAlertModal(
+                                                Map<String, dynamic>.from(
+                                                    b as Map),
+                                              ),
+                                            ),
+                                          ),
+                                        )
+                                        .toList(),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
 
-              // TAB 2: REGISTERED USERS
+              // TAB 2: REGISTERED USERS & SCAN LOGS
               ListView.builder(
                 padding: const EdgeInsets.all(14),
                 itemCount: users.length,
@@ -603,15 +779,15 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                       child: ListTile(
                         leading: const CircleAvatar(
                           backgroundColor: Color(0x2400F5A0),
-                          child:
-                              Icon(Icons.person_rounded, color: kElectricEmerald),
+                          child: Icon(Icons.person_rounded,
+                              color: kElectricEmerald),
                         ),
                         title: Text(
                           "${u["full_name"]} • ${u["mobile"]}",
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                         subtitle: Text(
-                          "Email: ${u["email"]}\nRed-Alert Scans: ${u["vulnerable_scans_count"]} | VIP: ${u["is_vip"] == true ? 'YES 👑' : 'Free'}",
+                          "Email: ${u["email"]}\nRed-Alert Scans: ${u["vulnerable_scans_count"]} | Daily Used: ${u["daily_scans_used"] ?? 0} | VIP: ${u["is_vip"] == true ? 'YES 👑' : 'Free'}",
                         ),
                       ),
                     ),
@@ -619,7 +795,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                 },
               ),
 
-              // TAB 3: 3-KEY AI API MANAGER, AUTOMATIC FAILOVER & MODEL SWITCHER
+              // TAB 3: 3-KEY AI API MANAGER & MODEL SWITCHER
               ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
@@ -638,7 +814,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                         ),
                         const SizedBox(height: 6),
                         const Text(
-                          "Keys are stored securely on the backend and masked as ••••••••. If Slot 1 hits rate limits, the server automatically fails over to Slot 2 & Slot 3.",
+                          "Keys are stored securely on the backend and masked as ••••••••. Slot 1 automatically fails over to Slot 2 & Slot 3.",
                           style: TextStyle(fontSize: 12, color: Colors.white70),
                         ),
                         const SizedBox(height: 12),
@@ -656,7 +832,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                               title: Text("${slot['name']}"),
                               subtitle: Text(
                                 "Server Status: ${slot['masked']}",
-                                style: const TextStyle(fontFamily: 'monospace'),
+                                style:
+                                    const TextStyle(fontFamily: 'monospace'),
                               ),
                             ),
                           ),
@@ -667,8 +844,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           obscureText: true,
                           decoration: const InputDecoration(
                             labelText: "Update Primary AI API Key (Slot 1)",
-                            hintText:
-                                "•••••••• (Leave blank to keep current key)",
+                            hintText: "•••••••• (Leave blank to keep current)",
                             border: OutlineInputBorder(),
                           ),
                         ),
@@ -679,8 +855,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           decoration: const InputDecoration(
                             labelText:
                                 "Update Backup AI Key 2 (Auto-Failover Slot 2)",
-                            hintText:
-                                "•••••••• (Leave blank to keep current key)",
+                            hintText: "•••••••• (Leave blank to keep current)",
                             border: OutlineInputBorder(),
                           ),
                         ),
@@ -691,8 +866,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           decoration: const InputDecoration(
                             labelText:
                                 "Update Backup AI Key 3 (Auto-Failover Slot 3)",
-                            hintText:
-                                "•••••••• (Leave blank to keep current key)",
+                            hintText: "•••••••• (Leave blank to keep current)",
                             border: OutlineInputBorder(),
                           ),
                         ),
@@ -712,7 +886,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                             DropdownMenuItem(
                               value: "gemini-2.5-pro",
                               child: Text(
-                                  "gemini-2.5-pro (Deep Reverse-Eng Reasoning)"),
+                                  "gemini-2.5-pro (Deep Security Reasoning)"),
                             ),
                             DropdownMenuItem(
                               value: "gemini-3.1-flash-lite",
@@ -737,8 +911,6 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                               setState(() => failoverEnabled = v),
                           title: const Text(
                               "Automatic 3-Key Failover (Zero Downtime)"),
-                          subtitle: const Text(
-                              "Auto-switch Key 1 → Key 2 → Key 3 on quota limit"),
                         ),
                         if (configStatusMsg != null) ...[
                           const SizedBox(height: 8),
@@ -774,7 +946,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                                     : saveAiAndSystemConfig,
                                 icon: const Icon(Icons.save_rounded),
                                 label: Text(
-                                  savingConfig ? "Saving..." : "Save AI Config",
+                                  savingConfig
+                                      ? "Saving..."
+                                      : "Save AI Config",
                                   style: const TextStyle(
                                       fontWeight: FontWeight.w800),
                                 ),
@@ -803,7 +977,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                 ],
               ),
 
-              // TAB 4: 24x7 WATCHDOG & VIP LICENSE KEY GENERATOR
+              // TAB 4: 24x7 WATCHDOG, QUOTA & VIP LICENSE GENERATOR
               ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
@@ -840,6 +1014,17 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           ),
                         ),
                         const SizedBox(height: 10),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: vipPaywallEnabled,
+                          activeColor: kElectricEmerald,
+                          onChanged: (v) =>
+                              setState(() => vipPaywallEnabled = v),
+                          title: const Text(
+                              "Enforce Daily Free Scan Quota & VIP Paywall"),
+                          subtitle: Text(
+                              "Free daily scans per user: $dailyFreeScans"),
+                        ),
                         Row(
                           children: [
                             Expanded(
@@ -852,10 +1037,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                                     ? null
                                     : saveAiAndSystemConfig,
                                 icon: const Icon(Icons.save_rounded),
-                                label: const Text(
-                                  "Save Watchdog",
-                                  style: TextStyle(fontWeight: FontWeight.bold),
-                                ),
+                                label: const Text("Save Watchdog",
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold)),
                               ),
                             ),
                             const SizedBox(width: 10),
@@ -911,10 +1095,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                               ),
                               onPressed: generateNewVipLicenseKey,
                               icon: const Icon(Icons.add, size: 18),
-                              label: const Text(
-                                "Generate Key",
-                                style: TextStyle(fontWeight: FontWeight.bold),
-                              ),
+                              label: const Text("Generate Key",
+                                  style:
+                                      TextStyle(fontWeight: FontWeight.bold)),
                             ),
                           ],
                         ),

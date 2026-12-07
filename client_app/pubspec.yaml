@@ -1,8 +1,8 @@
 name: kavachscan_client
-description: KavachScan Pro Max 1-Click Security, APK/OBB & EOF Auditor Client App
-version: 2.0.0+2
+description: KavachScan Pro Max - Cyber-Audit, APK/OBB & Autonomous Defense Client App
+version: 3.0.0+3
 environment:
-  sdk: ">=3.2.0 <4.0.0"
+  sdk: ">=3.4.0 <4.0.0"
 dependencies:
   flutter:
     sdk: flutter
@@ -10,5 +10,10 @@ dependencies:
   file_picker: ^8.0.0+1
   crypto: ^3.0.3
   archive: ^3.6.1
+  flutter_tts: 4.2.0
+  speech_to_text: 7.0.0
+  audioplayers: 6.1.0
+  path_provider: 2.1.4
+  mobile_scanner: 5.2.3
 flutter:
   uses-material-design: true

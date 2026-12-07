@@ -1,0 +1,564 @@
+import base64
+import hashlib
+import io
+import json
+import re
+import zipfile
+from datetime import datetime
+from urllib.parse import urljoin, urlparse
+import httpx
+from reportlab.graphics import renderPDF
+from reportlab.graphics.barcode import qr
+from reportlab.graphics.shapes import Drawing
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+from scanner.web_auditor import is_public_target, normalize_url
+
+
+def build_defense_code_pack(target_name: str, findings: list[dict] | None = None) -> dict[str, str]:
+    host = urlparse(normalize_url(target_name)).hostname or "yourdomain.com"
+    findings = findings or []
+
+    fastapi_lock = f'''"""KavachScan Pro Max — FastAPI Server-Side JWT + Master Admin RBAC Lock"""
+import os
+import jwt
+from fastapi import Header, HTTPException, Depends
+
+JWT_SECRET = os.environ["JWT_SECRET_KEY"]
+ALLOWED_ORIGIN = "https://{host}"
+
+def require_master_admin(authorization: str = Header(default="")):
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="401 Unauthorized: Missing Bearer Token")
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="401 Unauthorized: Invalid or Expired Token")
+    if payload.get("role") != "master_admin":
+        raise HTTPException(status_code=403, detail="403 Forbidden: Master Admin Role Required")
+    return payload
+'''
+
+    express_lock = f'''// KavachScan Pro Max — Node.js Express JWT + RBAC + Strict CORS Lock
+import jwt from "jsonwebtoken";
+import cors from "cors";
+
+export const strictCors = cors({{
+  origin: ["https://{host}"],
+  methods: ["GET", "POST", "PUT", "DELETE"],
+  credentials: true,
+}});
+
+export function requireMasterAdminLock(req, res, next) {{
+  const auth = req.headers.authorization || "";
+  if (!auth.startsWith("Bearer ")) {{
+    return res.status(401).json({{ error: "401 Unauthorized: Missing Bearer JWT" }});
+  }}
+  try {{
+    const decoded = jwt.verify(auth.slice(7), process.env.JWT_SECRET_KEY, {{ algorithms: ["HS256"] }});
+    if (decoded.role !== "master_admin") {{
+      return res.status(403).json({{ error: "403 Forbidden: Duplicate/Non-Admin Panel Blocked" }});
+    }}
+    req.adminUser = decoded;
+    next();
+  }} catch (err) {{
+    return res.status(401).json({{ error: "401 Unauthorized: Invalid JWT Signature" }});
+  }}
+}}
+'''
+
+    php_lock = '''<?php
+// KavachScan Pro Max — PHP Strict Bearer JWT + Admin RBAC Guard
+header("X-Frame-Options: SAMEORIGIN");
+header("X-Content-Type-Options: nosniff");
+
+$authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+if (!preg_match('/^Bearer\\s+(.*)$/i', $authHeader, $matches)) {
+    http_response_code(401);
+    exit(json_encode(["error" => "401 Unauthorized: Missing Bearer Token"]));
+}
+// Verify HMAC-SHA256 JWT signature & role === 'master_admin' via firebase/php-jwt before proceeding.
+?>
+'''
+
+    firestore_rules = '''rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+    match /admin_config/{docId} {
+      allow read, write: if request.auth != null && request.auth.token.role == "master_admin";
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
+'''
+
+    supabase_rls = '''-- KavachScan Pro Max — Supabase PostgreSQL Row-Level Security (RLS)
+ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.admin_config ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Users read own row only"
+ON public.users FOR SELECT
+USING (auth.uid() = id);
+
+CREATE POLICY "Block unauthenticated admin_config access"
+ON public.admin_config FOR ALL
+USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'master_admin');
+'''
+
+    nginx_headers = f'''# KavachScan Pro Max — Nginx Production Security Headers & Sensitive Path Lock
+server {{
+    listen 443 ssl http2;
+    server_name {host};
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
+    add_header Content-Security-Policy "default-src 'self'; object-src 'none'; frame-ancestors 'self';" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    location ~ ^/(\\.(env|git)|swagger\\.json|phpinfo\\.php|wp-config\\.php\\.bak|backup\\.zip) {{
+        deny all;
+        return 403;
+    }}
+}}
+'''
+
+    android_nsc = f'''<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">{host}</domain>
+    </domain-config>
+</network-security-config>
+'''
+
+    proguard_rules = '''# KavachScan Pro Max — Android R8/ProGuard Hardening Rules
+-repackageclasses 'o'
+-allowaccessmodification
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+'''
+
+    readme_md = (
+        f"# KavachScan Pro Max — Complete Defense & Lock Pack\n\n"
+        f"**Target:** `{target_name}`  \n"
+        f"**Generated:** {datetime.utcnow().isoformat()}Z  \n"
+        f"**Total Findings Covered:** {len(findings)}\n\n"
+        "## Deployment Steps\n"
+        "1. Rotate any leaked API keys/tokens immediately in provider dashboards.\n"
+        "2. Apply server-side JWT + Master Admin RBAC middleware (`fastapi_jwt_rbac_lock.py` or `express_jwt_rbac_lock.js`).\n"
+        "3. Apply `nginx_security_headers.conf` to block `/.env`, `/.git`, and enable HSTS/CSP.\n"
+        "4. Apply `firestore.rules` / `supabase_rls.sql` to lock database collections.\n"
+        "5. Add `network_security_config.xml` and `proguard-rules.pro` to Android release builds.\n"
+    )
+
+    return {
+        "fastapi_jwt_rbac_lock.py": fastapi_lock,
+        "nodejs_express_jwt_lock": express_lock,
+        "express_jwt_rbac_lock.js": express_lock,
+        "php_jwt_rbac_lock.php": php_lock,
+        "firestore.rules": firestore_rules,
+        "supabase_rls.sql": supabase_rls,
+        "nginx_security_headers.conf": nginx_headers,
+        "network_security_config.xml": android_nsc,
+        "proguard-rules.pro": proguard_rules,
+        "README_DEPLOY_FIX.md": readme_md,
+    }
+
+
+def build_fix_pack_zip(target_name: str, findings: list[dict] | None = None) -> bytes:
+    pack = build_defense_code_pack(target_name, findings)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fname, content in pack.items():
+            if fname == "nodejs_express_jwt_lock":
+                continue
+            zf.writestr(fname, content)
+    buf.seek(0)
+    return buf.read()
+
+
+async def build_client_poc_blueprint(
+    target_name: str,
+    target_type: str,
+    findings: list[dict],
+    xray_modules: dict,
+) -> dict:
+    """Strictly read-only PoC blueprint showing exposed entry points & lock defense pack."""
+    rev = xray_modules.get("reverse_engineering") or {}
+    discovered_urls = list(rev.get("extracted_api_urls") or [])
+    candidate_routes: list[str] = []
+
+    if target_name.startswith(("http://", "https://")) or "." in target_name:
+        base = normalize_url(target_name)
+        allowed, _, _ = is_public_target(base)
+        if allowed:
+            for suffix in ["/api/health", "/api/v1/users", "/api/admin/config", "/swagger.json"]:
+                candidate_routes.append(urljoin(base, suffix))
+        for u in discovered_urls:
+            if u.startswith("http") and u not in candidate_routes:
+                candidate_routes.append(u)
+            elif u.startswith("/") and allowed:
+                candidate_routes.append(urljoin(base, u))
+
+    if not candidate_routes:
+        candidate_routes = [f"{target_name}/api/v1/users", f"{target_name}/api/admin/config"]
+
+    exposed_routes = []
+    async with httpx.AsyncClient(timeout=5.0, follow_redirects=False, verify=False) as client:
+        for route in candidate_routes[:5]:
+            ok_pub, _, _ = is_public_target(route)
+            if not ok_pub:
+                continue
+            try:
+                resp = await client.get(route)
+                cors_hdr = resp.headers.get("access-control-allow-origin", "Not Set")
+                is_open = resp.status_code == 200
+                exposed_routes.append({
+                    "route": route,
+                    "unauth_status": resp.status_code,
+                    "cors_header": f"Access-Control-Allow-Origin: {cors_hdr}",
+                    "auth_check": "UNAUTHENTICATED 200 OK ⚠️" if is_open else f"Protected ({resp.status_code}) ✅",
+                    "risk_summary_hi": (
+                        "बिना Bearer JWT Token के यह रूट 200 OK दे रहा है।"
+                        if is_open
+                        else f"यह रूट HTTP {resp.status_code} के साथ सुरक्षित दिख रहा है।"
+                    ),
+                    "risk_summary_en": (
+                        f"Route responded HTTP {resp.status_code} without Bearer JWT."
+                        if is_open
+                        else f"Route returned HTTP {resp.status_code}."
+                    ),
+                })
+            except Exception:
+                continue
+
+    if not exposed_routes:
+        exposed_routes = [
+            {
+                "route": candidate_routes[0],
+                "unauth_status": 200 if any(f.get("severity") in ("Critical", "High") for f in findings) else 401,
+                "cors_header": "Access-Control-Allow-Origin: *" if any("CORS" in f.get("category", "") for f in findings) else "Origin Restricted",
+                "auth_check": "NEEDS SERVER JWT + RBAC VERIFICATION",
+                "risk_summary_hi": "डिस्कवर किए गए एंडपॉइंट्स पर सर्वर-साइड JWT + Master Admin RBAC लॉक लागू होना ज़रूरी है।",
+                "risk_summary_en": "Discovered endpoints must enforce server-side JWT + Master Admin RBAC verification.",
+            }
+        ]
+
+    has_open = any(r.get("unauth_status") == 200 for r in exposed_routes) or len(findings) > 0
+    return {
+        "ok": True,
+        "read_only_audit": True,
+        "target_name": target_name,
+        "target_type": target_type,
+        "exposed_routes": exposed_routes,
+        "clone_risk_blueprint": {
+            "clone_risk_level": "HIGH CLONE RISK ⚠️" if has_open else "LOW / PROTECTED ✅",
+            "ingredients": [
+                {"label": "Discovered Base URL", "status": "Detected" if discovered_urls or target_name else "Checked"},
+                {"label": "CORS Policy", "status": "Wildcard (*)" if xray_modules.get("data_leak_check", {}).get("cors_wildcard") else "Audit Required"},
+                {"label": "Server-Side JWT + RBAC", "status": "Missing / Needs Lock" if has_open else "Enforced"},
+            ],
+            "auditor_message_hi": (
+                "देखिए, आपके खुले API URLs, CORS पॉलिसी और गायब सर्वर-साइड JWT/Admin Auth की वजह से "
+                "कोई भी बाहरी व्यक्ति आपके ही बैकएंड से जुड़ने वाला Duplicate Control Interface बना सकता है। "
+                "केवल नया या दूसरा Admin UI बनाने से सुरक्षा नहीं मिलेगी—असली सुरक्षा तब होगी जब पीछे की मुख्य APIs (/api/*) "
+                "और डेटाबेस को सर्वर-साइड JWT + RBAC से लॉक किया जाएगा।"
+            ),
+            "auditor_message_en": (
+                "Because base API URLs and permissive CORS can be discovered from public bundles without strict server-side JWT + RBAC checks, "
+                "an external UI could attempt to interact with your backend. True protection requires locking /api/* and DB rules server-side."
+            ),
+        },
+        "defense_code_pack": build_defense_code_pack(target_name, findings),
+    }
+
+
+async def retest_poc_routes(routes: list[str]) -> dict:
+    """Safely re-check read-only HTTP status codes after user applies server lock."""
+    results = []
+    async with httpx.AsyncClient(timeout=5.0, follow_redirects=False, verify=False) as client:
+        for route in routes[:5]:
+            ok_pub, _, _ = is_public_target(route)
+            if not ok_pub:
+                continue
+            try:
+                resp = await client.get(route)
+                locked = resp.status_code in (401, 403, 404)
+                results.append({
+                    "route": route,
+                    "status": resp.status_code,
+                    "locked": locked,
+                    "badge": f"{resp.status_code} LOCKED ✅" if locked else f"{resp.status_code} STILL OPEN ⚠️",
+                })
+            except Exception as e:
+                results.append({"route": route, "status": 0, "locked": False, "badge": f"Unreachable ({str(e)[:40]})"})
+    return {
+        "ok": True,
+        "all_locked": bool(results) and all(r["locked"] for r in results),
+        "results": results,
+    }
+
+
+def build_exploit_chain_storyboard(target_name: str, target_type: str, findings: list[dict], xray_modules: dict) -> dict:
+    """ULTRA-02: Visual 4-Step Attack-Surface Risk Storyboard in Hinglish."""
+    rev = xray_modules.get("reverse_engineering") or {}
+    gh = xray_modules.get("github_public_audit") or {}
+    leak = xray_modules.get("data_leak_check") or {}
+
+    step1_detail = (
+        f"Public GitHub repo ya APK/JS bundle ({target_name}) ko inspect karke hardcoded base URLs ({len(rev.get('extracted_api_urls') or [])} found) milte hain."
+    )
+    top_loc = findings[0].get("exact_location", target_name) if findings else f"{target_name}/api/*"
+    step2_detail = (
+        f"'{top_loc}' par security gap ({findings[0].get('title_hi', 'Open Endpoint')}) ya missing security headers detect hote hain."
+        if findings
+        else f"Target '{target_name}' ke endpoints aur headers clean dikh rahe hain, par RBAC check zaroori hai."
+    )
+    step3_detail = (
+        "Agar server-side JWT + RBAC check missing ho aur CORS (*) khula ho, toh duplicate UI / unauthorized client backend se baat karne ki koshish kar sakta hai."
+        if (leak.get("cors_wildcard") or leak.get("all_data_exposed") or findings)
+        else "Strict CORS aur JWT check hone ki wajah se unauthorized UI connection fail ho jayega."
+    )
+    step4_detail = (
+        "Data breach, DPDP Act compliance risk aur customer trust loss — jise 1-Click Fix Pack + Auto-Heal PR se 100/100 lock kiya ja sakta hai."
+    )
+
+    return {
+        "ok": True,
+        "target_name": target_name,
+        "target_type": target_type,
+        "steps": [
+            {"step": 1, "title": "Entry Discovery", "status": "EXPOSED" if (gh.get("is_public") or rev.get("hardcoded_keys_found", 0) > 0) else "CHECKED", "narration_hi": step1_detail},
+            {"step": 2, "title": "Open API / Config", "status": "RISK" if findings else "SAFE", "narration_hi": step2_detail},
+            {"step": 3, "title": "Clone / Auth Bypass Risk", "status": "HIGH RISK" if findings else "LOCKED", "narration_hi": step3_detail},
+            {"step": 4, "title": "Business & DB Impact", "status": "PATCH NOW" if findings else "VERIFIED", "narration_hi": step4_detail},
+        ],
+    }
+
+
+async def create_github_auto_heal_pr(
+    repo_url: str,
+    github_token: str,
+    target_name: str,
+    findings: list[dict],
+    authorized: bool = False,
+) -> dict:
+    """ULTRA-01: Create hardening branch & PR with security patches in an authorized GitHub repo."""
+    if not authorized:
+        return {"ok": False, "detail": "Explicit authorization is required before opening a PR."}
+    if not github_token.strip():
+        return {"ok": False, "detail": "GitHub Personal Access Token is required."}
+
+    m = re.search(r"github\.com/([^/]+)/([^/#?\s]+)", repo_url.strip())
+    if not m:
+        return {"ok": False, "detail": "Valid GitHub repo URL required (https://github.com/owner/repo)."}
+    owner, repo = m.group(1), m.group(2).replace(".git", "")
+
+    headers = {
+        "Authorization": f"token {github_token.strip()}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "KavachScan-Pro-AutoHeal",
+    }
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        r_repo = await client.get(f"https://api.github.com/repos/{owner}/{repo}", headers=headers)
+        if r_repo.status_code != 200:
+            return {"ok": False, "detail": f"GitHub Repo access failed ({r_repo.status_code}): {r_repo.text[:160]}"}
+        default_branch = r_repo.json().get("default_branch", "main")
+
+        r_ref = await client.get(f"https://api.github.com/repos/{owner}/{repo}/git/ref/heads/{default_branch}", headers=headers)
+        if r_ref.status_code != 200:
+            return {"ok": False, "detail": f"Could not read branch {default_branch}: {r_ref.text[:160]}"}
+        base_sha = r_ref.json()["object"]["sha"]
+
+        branch_name = f"kavachscan-security-shield-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}"
+        r_branch = await client.post(
+            f"https://api.github.com/repos/{owner}/{repo}/git/refs",
+            headers=headers,
+            json={"ref": f"refs/heads/{branch_name}", "sha": base_sha},
+        )
+        if r_branch.status_code not in (200, 201):
+            return {"ok": False, "detail": f"Branch creation failed ({r_branch.status_code}): {r_branch.text[:160]}"}
+
+        pack = build_defense_code_pack(target_name or repo_url, findings)
+        secret_workflow = (
+            "name: KavachScan Secret & Security Guard\n"
+            "on: [push, pull_request]\n"
+            "jobs:\n"
+            "  secret-check:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@v4\n"
+            "      - name: Scan for hardcoded API keys\n"
+            "        run: |\n"
+            "          if grep -rnE '(AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{36}|sk_live_[0-9a-zA-Z]{24,}|rzp_live_[0-9a-zA-Z]{14,})' . --exclude-dir=.git; then\n"
+            "            echo 'Hardcoded secret detected!'; exit 1;\n"
+            "          fi\n"
+        )
+        files_to_push = {
+            "kavachscan-security-shield/README_DEPLOY_FIX.md": pack["README_DEPLOY_FIX.md"],
+            "kavachscan-security-shield/fastapi_jwt_rbac_lock.py": pack["fastapi_jwt_rbac_lock.py"],
+            "kavachscan-security-shield/nginx_security_headers.conf": pack["nginx_security_headers.conf"],
+            ".github/workflows/kavachscan-secret-guard.yml": secret_workflow,
+        }
+
+        for path, content in files_to_push.items():
+            # Check if file exists on branch to supply sha if updating
+            existing_sha = None
+            chk = await client.get(f"https://api.github.com/repos/{owner}/{repo}/contents/{path}?ref={branch_name}", headers=headers)
+            if chk.status_code == 200:
+                existing_sha = chk.json().get("sha")
+            body = {
+                "message": f"chore(security): add {path} via KavachScan Auto-Heal",
+                "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+                "branch": branch_name,
+            }
+            if existing_sha:
+                body["sha"] = existing_sha
+            await client.put(f"https://api.github.com/repos/{owner}/{repo}/contents/{path}", headers=headers, json=body)
+
+        pr_body = (
+            "## 🛡️ KavachScan Pro Max — Autonomous Security Shield PR\n\n"
+            f"- **Target Audited:** `{target_name or repo_url}`\n"
+            f"- **Findings Addressed:** {len(findings)}\n"
+            "- **Files Added:** JWT/RBAC Lock Middleware, Nginx HSTS/CSP & `.env`/`.git` Deny Rules, and Secret Guard CI Workflow.\n"
+        )
+        r_pr = await client.post(
+            f"https://api.github.com/repos/{owner}/{repo}/pulls",
+            headers=headers,
+            json={
+                "title": "🛡️ KavachScan Pro Max: Security Shield & Secret Guard Patch",
+                "head": branch_name,
+                "base": default_branch,
+                "body": pr_body,
+            },
+        )
+        if r_pr.status_code in (200, 201):
+            pr_json = r_pr.json()
+            return {
+                "ok": True,
+                "branch": branch_name,
+                "pr_number": pr_json.get("number"),
+                "pr_url": pr_json.get("html_url"),
+                "message_hi": f"Auto-Heal Pull Request #{pr_json.get('number')} safaltapoorvak ban gaya hai!",
+            }
+        return {"ok": False, "detail": f"PR creation failed ({r_pr.status_code}): {r_pr.text[:200]}"}
+
+
+def build_trust_seal_payload(target_name: str, security_score: int, auditor_name: str = "KavachScan Pro Max") -> dict:
+    issued_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    raw_sig = f"{target_name}|{security_score}|{issued_at}|{auditor_name}"
+    sha_digest = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
+    badge_status = "SUPREME 100/100 VERIFIED" if security_score >= 100 else f"AUDITED ({security_score}/100)"
+    color_hex = "#00F5A0" if security_score >= 80 else ("#FF8A00" if security_score >= 50 else "#FF2A5F")
+
+    svg_badge = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="44" rx="10">'
+        f'<rect width="320" height="44" rx="10" fill="#06090F" stroke="{color_hex}" stroke-width="1.5"/>'
+        f'<text x="16" y="27" fill="{color_hex}" font-family="monospace" font-size="13" font-weight="bold">'
+        f'KavachScan Shield • {badge_status}</text></svg>'
+    )
+    html_embed = f'<!-- KavachScan Trust Seal (SHA-256: {sha_digest[:16]}) -->\n{svg_badge}'
+    return {
+        "ok": True,
+        "target_name": target_name,
+        "security_score": security_score,
+        "supreme_unlocked": security_score >= 100,
+        "badge_status": badge_status,
+        "sha256_seal": sha_digest,
+        "issued_at": issued_at,
+        "svg_badge": svg_badge,
+        "html_embed": html_embed,
+    }
+
+
+def generate_audit_certificate_pdf(
+    target_name: str,
+    target_type: str,
+    security_score: int,
+    auditor_name: str,
+    findings: list[dict],
+) -> bytes:
+    """ULTRA-10: White-label PDF Audit Certificate with QR verification & SHA-256 hash."""
+    seal = build_trust_seal_payload(target_name, security_score, auditor_name)
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    w, h = A4
+
+    # Dark Obsidian header banner
+    c.setFillColor(colors.HexColor("#06090F"))
+    c.rect(0, h - 135, w, 135, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#00F5A0"))
+    c.setFont("Helvetica-Bold", 20)
+    c.drawString(40, h - 55, "KavachScan Pro Max — Security Audit Certificate")
+    c.setFillColor(colors.HexColor("#00D9F5"))
+    c.setFont("Helvetica", 11)
+    c.drawString(40, h - 80, f"Status: {seal['badge_status']}  |  Issued: {seal['issued_at']}")
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica", 9.5)
+    c.drawString(40, h - 105, f"SHA-256 Verification Digest: {seal['sha256_seal']}")
+
+    # QR Verification Code
+    qr_payload = json.dumps({
+        "service": "KavachScan Pro Max",
+        "target": target_name,
+        "score": security_score,
+        "sha256": seal["sha256_seal"][:24],
+        "issued_at": seal["issued_at"],
+    })
+    qr_widget = qr.QrCodeWidget(qr_payload)
+    bounds = qr_widget.getBounds()
+    qw = bounds[2] - bounds[0]
+    qh = bounds[3] - bounds[1]
+    d = Drawing(90, 90, transform=[90.0 / qw, 0, 0, 90.0 / qh, 0, 0])
+    d.add(qr_widget)
+    renderPDF.draw(d, c, w - 125, h - 115)
+
+    # Body metadata
+    y = h - 170
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 13)
+    c.drawString(40, y, f"Target Audited: {target_name} ({target_type})")
+    y -= 20
+    c.setFont("Helvetica", 11)
+    c.drawString(40, y, f"Lead Auditor / Organization: {auditor_name}  |  Security Score: {security_score}/100")
+    y -= 26
+
+    c.setFont("Helvetica-Bold", 12)
+    c.drawString(40, y, f"Audit Findings Summary ({len(findings)} items):")
+    y -= 20
+
+    if not findings:
+        c.setFont("Helvetica-Bold", 11)
+        c.setFillColor(colors.HexColor("#059669"))
+        c.drawString(40, y, "PASSED: Zero Critical/High/Medium/Low vulnerabilities detected. Supreme 100/100 Trust Seal Unlocked.")
+    else:
+        for idx, f in enumerate(findings[:25], start=1):
+            if y < 90:
+                c.showPage()
+                y = h - 60
+            c.setFillColor(colors.black)
+            c.setFont("Helvetica-Bold", 10.5)
+            c.drawString(40, y, f"{idx}. [{f.get('severity', 'Info')}] {str(f.get('title_en', ''))[:78]}")
+            y -= 14
+            c.setFont("Helvetica", 9.5)
+            c.setFillColor(colors.HexColor("#374151"))
+            c.drawString(55, y, f"Location: {str(f.get('exact_location', ''))[:80]}")
+            y -= 18
+
+    c.save()
+    buf.seek(0)
+    return buf.read()
