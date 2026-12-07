@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import 'enterprise_screens.dart';
 import 'theme.dart';
 import 'tools_catalog.dart';
 import 'ultra_widgets.dart';
@@ -1826,6 +1827,91 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   findings: (result?["findings"] as List<dynamic>?) ?? [],
                 ),
               ),
+              _buildUltraQuickChip(
+                icon: Icons.verified_rounded,
+                label: "APK Trust Score",
+                color: kElectricEmerald,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => APKTrustScreen(
+                        apiBase: widget.apiBase, currentResult: result),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.sensors_rounded,
+                label: "Risk Signals",
+                color: kCyberCyan,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AttackSurfaceScreen(
+                      apiBase: widget.apiBase,
+                      initialUrl: urlCtrl.text.trim().isNotEmpty
+                          ? urlCtrl.text.trim()
+                          : (result?["target_name"] ?? "https://example.com")
+                              .toString(),
+                    ),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.checklist_rtl_rounded,
+                label: "Fix Priority",
+                color: kAlertOrange,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => FixPriorityScreen(
+                        apiBase: widget.apiBase, currentResult: result),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.compare_arrows_rounded,
+                label: "Before vs After",
+                color: kCyberCyan,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => CompareScreen(
+                      apiBase: widget.apiBase,
+                      initialTarget: (result?["target_name"] ??
+                              urlCtrl.text.trim())
+                          .toString(),
+                      localHistory: scanHistory,
+                    ),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.photo_library_rounded,
+                label: "Evidence Vault",
+                color: kElectricEmerald,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => EvidenceVaultScreen(currentResult: result),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.picture_as_pdf_rounded,
+                label: "Tech & Exec PDF",
+                color: kAlertOrange,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ReportScreen(
+                      apiBase: widget.apiBase,
+                      currentResult: result,
+                      auditorName: widget.user["full_name"]?.toString() ??
+                          "Kavach Auditor",
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -2923,6 +3009,83 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                       currentResult: result,
                       auditorName: widget.user["full_name"]?.toString() ??
                           "Kavach Auditor",
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.verified, size: 16),
+                  label: const Text("APK Trust Score"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => APKTrustScreen(
+                          apiBase: widget.apiBase, currentResult: result),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.sensors, size: 16),
+                  label: const Text("Risk Signals"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => AttackSurfaceScreen(
+                        apiBase: widget.apiBase,
+                        initialUrl:
+                            (result?["target_name"] ?? "https://example.com")
+                                .toString(),
+                      ),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.checklist_rtl, size: 16),
+                  label: const Text("Fix Priority"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => FixPriorityScreen(
+                          apiBase: widget.apiBase, currentResult: result),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.compare_arrows, size: 16),
+                  label: const Text("Before vs After"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => CompareScreen(
+                        apiBase: widget.apiBase,
+                        initialTarget:
+                            (result?["target_name"] ?? "").toString(),
+                        localHistory: scanHistory,
+                      ),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.photo_library, size: 16),
+                  label: const Text("Evidence Vault"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => EvidenceVaultScreen(currentResult: result),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.description, size: 16),
+                  label: const Text("Dual Tech/Exec PDF"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ReportScreen(
+                        apiBase: widget.apiBase,
+                        currentResult: result,
+                        auditorName: widget.user["full_name"]?.toString() ??
+                            "Kavach Auditor",
+                      ),
                     ),
                   ),
                 ),

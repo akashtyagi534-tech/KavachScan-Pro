@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Optional
 
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
@@ -22,7 +22,15 @@ from scanner.defense_generator import (
     build_trust_seal_payload,
     create_github_auto_heal_pr,
     generate_audit_certificate_pdf,
+    generate_dual_mode_pdf,
     retest_poc_routes,
+)
+from scanner.enterprise_modules import (
+    analyze_apk_trust,
+    analyze_attack_surface_risk_signals,
+    build_evidence_snapshots,
+    build_fix_priority_list,
+    build_scan_comparison,
 )
 from scanner.eof_analyzer import analyze_eof, extract_file_metadata
 from scanner.pentest_lab import (
@@ -126,6 +134,17 @@ def init_db():
         findings_json TEXT NOT NULL,
         fixed_indices_json TEXT NOT NULL DEFAULT '[]',
         security_score INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS scan_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        target_name TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        security_score INTEGER NOT NULL,
+        findings_json TEXT NOT NULL,
+        fixed_indices_json TEXT NOT NULL DEFAULT '[]',
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        xray_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL
     );
     INSERT OR IGNORE INTO admin_config (id, active_ai_model, failover_enabled, daily_free_scans, vip_paywall_enabled)
@@ -417,11 +436,28 @@ def evaluate_and_record(
 ) -> dict:
     score, summary = calculate_score(findings)
     total_bugs = summary["total"]
+    evidence_snapshots = build_evidence_snapshots(target_name, findings, xray_modules)
+
+    conn = get_db()
+    cur = conn.execute(
+        """INSERT INTO scan_history
+           (target_name, target_type, security_score, findings_json, fixed_indices_json, evidence_json, xray_json, created_at)
+           VALUES (?, ?, ?, ?, '[]', ?, ?, ?)""",
+        (
+            target_name,
+            target_type,
+            score,
+            json.dumps(findings, ensure_ascii=False),
+            json.dumps(evidence_snapshots, ensure_ascii=False),
+            json.dumps(xray_modules or {}, ensure_ascii=False),
+            datetime.utcnow().isoformat(),
+        ),
+    )
+    scan_id = cur.lastrowid
 
     pushed_to_admin = False
     if total_bugs > 0:
         pushed_to_admin = True
-        conn = get_db()
         conn.execute(
             """INSERT INTO red_alert_scans
                (user_name, user_mobile, user_email, target_type, target_name, security_score,
@@ -446,10 +482,11 @@ def evaluate_and_record(
             "UPDATE users SET vulnerable_scans_count = vulnerable_scans_count + 1 WHERE mobile = ?",
             (normalize_mobile(user_mobile),),
         )
-        conn.commit()
-        conn.close()
+    conn.commit()
+    conn.close()
 
     resp = {
+        "scan_id": scan_id,
         "target_type": target_type,
         "target_name": target_name,
         "security_score": score,
@@ -457,6 +494,7 @@ def evaluate_and_record(
         "red_alert_triggered": pushed_to_admin,
         "summary": summary,
         "findings": findings,
+        "evidence_snapshots": evidence_snapshots,
     }
     if xray_modules is not None:
         resp["xray_modules"] = xray_modules
@@ -605,6 +643,170 @@ async def scan_file_endpoint(
         "overall_entropy": meta["overall_entropy"],
     }
     return report
+
+
+# =============================================================================
+# 6 ENTERPRISE AUDIT, TRUST, PRIORITY, COMPARE, EVIDENCE & DUAL-PDF ROUTES
+# =============================================================================
+@app.post("/api/scan/apk-trust")
+async def scan_apk_trust_endpoint(request: Request):
+    check_not_locked_down()
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        up = form.get("file")
+        if not up or not hasattr(up, "read"):
+            raise HTTPException(status_code=400, detail="APK file is required in multipart upload")
+        raw = await up.read()
+        fname = getattr(up, "filename", "uploaded.apk") or "uploaded.apk"
+        return analyze_apk_trust(file_bytes=raw, filename=fname)
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    return analyze_apk_trust(
+        file_bytes=None,
+        filename=str(body.get("filename") or body.get("target_name") or "uploaded.apk"),
+        xray_modules=body.get("xray_modules"),
+        findings=body.get("findings"),
+    )
+
+
+@app.post("/api/scan/risk-signals")
+async def scan_risk_signals_endpoint(payload: TargetPayload):
+    check_not_locked_down()
+    return await analyze_attack_surface_risk_signals(payload.target)
+
+
+@app.get("/api/scan/compare")
+def compare_scans_endpoint(
+    target: str = Query(""),
+    before_id: Optional[int] = Query(None),
+    after_id: Optional[int] = Query(None),
+):
+    conn = get_db()
+    if target.strip():
+        rows = conn.execute(
+            "SELECT * FROM scan_history WHERE target_name = ? ORDER BY id DESC LIMIT 20",
+            (target.strip(),),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM scan_history ORDER BY id DESC LIMIT 20").fetchall()
+    targets = [r["target_name"] for r in conn.execute("SELECT DISTINCT target_name FROM scan_history ORDER BY id DESC LIMIT 30").fetchall()]
+    conn.close()
+
+    if before_id and after_id:
+        conn = get_db()
+        b_row = conn.execute("SELECT * FROM scan_history WHERE id = ?", (before_id,)).fetchone()
+        a_row = conn.execute("SELECT * FROM scan_history WHERE id = ?", (after_id,)).fetchone()
+        conn.close()
+        if b_row and a_row:
+            trend = [{"scan_id": r["id"], "score": r["security_score"], "created_at": r["created_at"]} for r in reversed(rows)]
+            res = build_scan_comparison(dict(b_row), dict(a_row), trend)
+            res["history_targets"] = targets
+            return res
+
+    if len(rows) >= 2:
+        after_row = dict(rows[0])
+        before_row = dict(rows[1])
+        trend = [{"scan_id": r["id"], "score": r["security_score"], "created_at": r["created_at"]} for r in reversed(rows)]
+        res = build_scan_comparison(before_row, after_row, trend)
+        res["history_targets"] = targets
+        return res
+    if len(rows) == 1:
+        only = dict(rows[0])
+        trend = [{"scan_id": only["id"], "score": only["security_score"], "created_at": only["created_at"]}]
+        res = build_scan_comparison(only, only, trend)
+        res["history_targets"] = targets
+        return res
+
+    return {
+        "ok": True,
+        "target_name": target or "No Scans Recorded Yet",
+        "before_score": 0,
+        "after_score": 0,
+        "score_delta": 0,
+        "fixed_issues": [],
+        "remaining_issues": [],
+        "new_issues": [],
+        "trend": [],
+        "history_targets": targets,
+    }
+
+
+@app.get("/api/scan/{scan_id}/fix-priority")
+def get_scan_fix_priority(scan_id: int):
+    conn = get_db()
+    row = conn.execute("SELECT * FROM scan_history WHERE id = ?", (scan_id,)).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Scan record not found")
+    findings = json.loads(row["findings_json"])
+    fixed = json.loads(row["fixed_indices_json"] or "[]")
+    data = build_fix_priority_list(findings, fixed)
+    return {"ok": True, "scan_id": scan_id, "target_name": row["target_name"], **data}
+
+
+@app.post("/api/scan/{scan_id}/fix-priority/toggle")
+def toggle_scan_fix_priority(scan_id: int, payload: dict):
+    idx = int(payload.get("index", -1))
+    conn = get_db()
+    row = conn.execute("SELECT * FROM scan_history WHERE id = ?", (scan_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Scan record not found")
+    findings = json.loads(row["findings_json"])
+    fixed_set = set(json.loads(row["fixed_indices_json"] or "[]"))
+    if 0 <= idx < len(findings):
+        if idx in fixed_set:
+            fixed_set.remove(idx)
+        else:
+            fixed_set.add(idx)
+    fixed_list = sorted(fixed_set)
+    conn.execute("UPDATE scan_history SET fixed_indices_json = ? WHERE id = ?", (json.dumps(fixed_list), scan_id))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "scan_id": scan_id, **build_fix_priority_list(findings, fixed_list)}
+
+
+@app.get("/api/scan/{scan_id}/evidence")
+def get_scan_evidence(scan_id: int):
+    conn = get_db()
+    row = conn.execute("SELECT * FROM scan_history WHERE id = ?", (scan_id,)).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Scan record not found")
+    return {
+        "ok": True,
+        "scan_id": scan_id,
+        "target_name": row["target_name"],
+        "evidence_snapshots": json.loads(row["evidence_json"] or "[]"),
+    }
+
+
+@app.post("/api/report/pdf")
+def generate_dual_pdf_endpoint(payload: dict):
+    mode = str(payload.get("mode", "technical")).lower()
+    target_name = str(payload.get("target_name", "Target System"))
+    target_type = str(payload.get("target_type", "Website / APK"))
+    security_score = int(payload.get("security_score", 100))
+    auditor_name = str(payload.get("auditor_name", "KavachScan Pro Max"))
+    findings = list(payload.get("findings") or [])
+    pdf_bytes = generate_dual_mode_pdf(
+        mode=mode,
+        target_name=target_name,
+        target_type=target_type,
+        security_score=security_score,
+        auditor_name=auditor_name,
+        findings=findings,
+    )
+    fname = f"KavachScan_{mode.capitalize()}_Report.pdf"
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={fname}"},
+    )
 
 
 # =============================================================================

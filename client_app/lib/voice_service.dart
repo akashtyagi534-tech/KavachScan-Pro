@@ -47,8 +47,14 @@ class KavachVoiceService extends ChangeNotifier {
             if (v is Map) {
               final locale = (v["locale"] ?? "").toString().toLowerCase();
               final name = (v["name"] ?? "").toString().toLowerCase();
-              if ((locale.contains("hi-in") || locale.contains("hi_in")) &&
-                  (name.contains("male") ||
+              if ((locale.contains("hi-in") ||
+                      locale.contains("hi_in") ||
+                      locale.contains("en-in") ||
+                      locale.contains("en_in")) &&
+                  (name.contains("madhur") ||
+                      name.contains("prabhat") ||
+                      name.contains("hemant") ||
+                      name.contains("male") ||
                       name.contains("hid") ||
                       name.contains("hie") ||
                       name.contains("in-x"))) {

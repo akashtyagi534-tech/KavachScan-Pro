@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
+import 'package:speech_to_text/speech_recognition_result.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
 const String kDefaultApiBase =
     "https://ais-pre-orps6lj7o4wiul54z5ok53-159986511094.asia-southeast1.run.app";
@@ -136,6 +138,14 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   String? watchdogSummary;
   List<dynamic> vipKeys = [];
 
+  // Two-Way Voice Copilot for Master Admin
+  final SpeechToText _stt = SpeechToText();
+  final adminChatCtrl = TextEditingController();
+  bool sttReady = false;
+  bool isListening = false;
+  bool aiReplying = false;
+  String? adminAiReply;
+
   String get _apiBase => apiBaseCtrl.text.trim().isEmpty
       ? kDefaultApiBase
       : apiBaseCtrl.text.trim();
@@ -157,6 +167,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   @override
   void dispose() {
     _tts.stop();
+    _stt.cancel();
+    adminChatCtrl.dispose();
     apiBaseCtrl.dispose();
     pinCtrl.dispose();
     key1Ctrl.dispose();
@@ -166,6 +178,83 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     telegramChatIdCtrl.dispose();
     watchdogTargetsCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _toggleAdminMic() async {
+    if (isListening) {
+      await _stt.stop();
+      setState(() => isListening = false);
+      if (adminChatCtrl.text.trim().isNotEmpty) {
+        await _askAdminVoiceCopilot(adminChatCtrl.text.trim());
+      }
+      return;
+    }
+    try {
+      if (!sttReady) {
+        sttReady = await _stt.initialize(
+          onStatus: (s) {
+            if (s == 'done' || s == 'notListening') {
+              if (mounted) setState(() => isListening = false);
+            }
+          },
+        );
+      }
+      if (!sttReady) return;
+      setState(() => isListening = true);
+      await _stt.listen(
+        localeId: 'hi_IN',
+        listenOptions: SpeechListenOptions(
+            partialResults: true, listenMode: ListenMode.dictation),
+        onResult: (SpeechRecognitionResult res) {
+          setState(() => adminChatCtrl.text = res.recognizedWords);
+          if (res.finalResult && res.recognizedWords.trim().isNotEmpty) {
+            setState(() => isListening = false);
+            _askAdminVoiceCopilot(res.recognizedWords.trim());
+          }
+        },
+      );
+    } catch (_) {
+      setState(() => isListening = false);
+    }
+  }
+
+  Future<void> _askAdminVoiceCopilot(String q) async {
+    if (q.trim().isEmpty) return;
+    setState(() => aiReplying = true);
+    try {
+      final res = await http
+          .post(
+            Uri.parse("$_apiBase/api/ai/voice-ask"),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode({
+              "transcript": q.trim(),
+              "target_name": redAlerts.isNotEmpty
+                  ? redAlerts.first["target_name"]
+                  : "Master Admin Fleet",
+              "target_type": "Admin Red-Alert Feed",
+              "security_score": redAlerts.isNotEmpty
+                  ? redAlerts.first["security_score"]
+                  : 100,
+              "findings": redAlerts.isNotEmpty
+                  ? (redAlerts.first["findings"] ?? [])
+                  : [],
+            }),
+          )
+          .timeout(const Duration(seconds: 18));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final ans =
+            (data["reply"]?["answer_hinglish"] ?? "Admin analysis complete.")
+                .toString();
+        setState(() {
+          adminAiReply = ans;
+          aiReplying = false;
+        });
+        await _tts.speak(ans);
+        return;
+      }
+    } catch (_) {}
+    setState(() => aiReplying = false);
   }
 
   Future<void> fetchAdminData() async {
@@ -1142,6 +1231,90 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                 ],
               ),
             ],
+          ),
+        ),
+        bottomNavigationBar: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+            child: AdminGlassCard(
+              padding: const EdgeInsets.all(10),
+              borderColor: isListening ? kAlertCrimson : kCyberCyan,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (adminAiReply != null) ...[
+                    Text(
+                      adminAiReply!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 11.5, color: kElectricEmerald),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  Row(
+                    children: [
+                      GestureDetector(
+                        onTap: _toggleAdminMic,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(20),
+                            color:
+                                isListening ? kAlertCrimson : kElectricEmerald,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                isListening ? Icons.stop : Icons.mic_rounded,
+                                color: Colors.black,
+                                size: 16,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                isListening ? "Listening" : "🎙️ Bolkar Pucho",
+                                style: const TextStyle(
+                                  color: Colors.black,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: adminChatCtrl,
+                          style: const TextStyle(fontSize: 12),
+                          decoration: const InputDecoration(
+                            hintText: "Ask AI about Red Alerts...",
+                            border: InputBorder.none,
+                            isDense: true,
+                          ),
+                          onSubmitted: _askAdminVoiceCopilot,
+                        ),
+                      ),
+                      IconButton(
+                        iconSize: 18,
+                        onPressed: aiReplying
+                            ? null
+                            : () => _askAdminVoiceCopilot(adminChatCtrl.text),
+                        icon: Icon(
+                          aiReplying
+                              ? Icons.hourglass_top
+                              : Icons.send_rounded,
+                          color: kCyberCyan,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

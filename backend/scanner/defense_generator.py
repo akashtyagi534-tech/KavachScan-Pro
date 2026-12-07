@@ -562,3 +562,117 @@ def generate_audit_certificate_pdf(
     c.save()
     buf.seek(0)
     return buf.read()
+
+
+def generate_dual_mode_pdf(
+    mode: str,
+    target_name: str,
+    target_type: str,
+    security_score: int,
+    auditor_name: str,
+    findings: list[dict],
+) -> bytes:
+    """Module 6: Dual Technical + Business Executive PDF Report Generator."""
+    clean_mode = (mode or "technical").strip().lower()
+    if clean_mode != "business":
+        # Technical Mode: detailed endpoints, evidence, and remediation snippets
+        seal = build_trust_seal_payload(target_name, security_score, auditor_name)
+        buf = io.BytesIO()
+        c = canvas.Canvas(buf, pagesize=A4)
+        w, h = A4
+
+        c.setFillColor(colors.HexColor("#06090F"))
+        c.rect(0, h - 125, w, 125, fill=1, stroke=0)
+        c.setFillColor(colors.HexColor("#00D9F5"))
+        c.setFont("Helvetica-Bold", 19)
+        c.drawString(40, h - 48, "KavachScan Pro Max — Technical Security Report")
+        c.setFillColor(colors.HexColor("#00F5A0"))
+        c.setFont("Helvetica", 10.5)
+        c.drawString(40, h - 72, f"Target: {target_name} ({target_type}) | Score: {security_score}/100")
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica", 9)
+        c.drawString(40, h - 94, f"SHA-256 Digest: {seal['sha256_seal'][:48]} | Issued: {seal['issued_at']}")
+
+        y = h - 155
+        if not findings:
+            c.setFillColor(colors.HexColor("#059669"))
+            c.setFont("Helvetica-Bold", 12)
+            c.drawString(40, y, "ALL CHECKS PASSED: Zero vulnerabilities discovered.")
+        else:
+            for idx, f in enumerate(findings[:20], start=1):
+                if y < 120:
+                    c.showPage()
+                    y = h - 60
+                c.setFillColor(colors.black)
+                c.setFont("Helvetica-Bold", 11)
+                c.drawString(40, y, f"{idx}. [{f.get('severity', 'Info')}] {str(f.get('title_en', ''))[:78]}")
+                y -= 14
+                c.setFont("Helvetica", 9.5)
+                c.setFillColor(colors.HexColor("#1F2937"))
+                c.drawString(52, y, f"Endpoint / Location: {str(f.get('exact_location', ''))[:80]}")
+                y -= 13
+                c.drawString(52, y, f"Evidence / Risk: {str(f.get('masked_preview') or f.get('attack_risk_en') or '')[:82]}")
+                y -= 13
+                fix_line = str(f.get("remediation_code", "")).replace("\n", " ")[:84]
+                c.setFillColor(colors.HexColor("#065F46"))
+                c.drawString(52, y, f"Patch: {fix_line}")
+                y -= 20
+
+        c.save()
+        buf.seek(0)
+        return buf.read()
+
+    # Business Executive Mode (Hindi/Hinglish analogies, INR breach impact, Top 5 risks)
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    w, h = A4
+    crit_high = sum(1 for f in findings if f.get("severity") in ("Critical", "High"))
+    est_inr = "INR 15 Lakh - 1.2 Crore+" if crit_high > 0 else "INR 2 Lakh - 6 Lakh"
+
+    c.setFillColor(colors.HexColor("#0B1220"))
+    c.rect(0, h - 135, w, 135, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#00F5A0"))
+    c.setFont("Helvetica-Bold", 19)
+    c.drawString(40, h - 50, "KavachScan Pro Max — Business Executive Brief")
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica", 11)
+    c.drawString(40, h - 75, f"Brand / App: {target_name}  |  Health Score: {security_score}/100")
+    c.setFillColor(colors.HexColor("#00D9F5"))
+    c.setFont("Helvetica-Bold", 10.5)
+    c.drawString(40, h - 98, f"Estimated Financial Breach Impact: {est_inr} (DPDP / Downtime Risk)")
+
+    y = h - 165
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 12.5)
+    c.drawString(40, y, "Executive Summary (Simple Business Analogy):")
+    y -= 18
+    c.setFont("Helvetica", 10.5)
+    c.drawString(40, y, "Open API / exposed config = Dukaan ka locker bina taale ke khula chhodna.")
+    y -= 15
+    c.drawString(40, y, "KavachScan ke 1-Click Fix Pack se ye saare darwaze 1 ghante mein lock ho sakte hain.")
+    y -= 28
+
+    c.setFont("Helvetica-Bold", 12)
+    c.drawString(40, y, "Top 5 Business Priority Risks & Action Plan:")
+    y -= 20
+
+    if not findings:
+        c.setFillColor(colors.HexColor("#059669"))
+        c.drawString(40, y, "Congratulations! Zero open security risks found — Ready for 100/100 Trust Seal.")
+    else:
+        for idx, f in enumerate(findings[:5], start=1):
+            if y < 100:
+                c.showPage()
+                y = h - 60
+            c.setFillColor(colors.black)
+            c.setFont("Helvetica-Bold", 11)
+            c.drawString(40, y, f"{idx}. [{f.get('severity', 'Risk')}] {str(f.get('title_en') or f.get('title_hi') or '')[:75]}")
+            y -= 15
+            c.setFont("Helvetica", 10)
+            c.setFillColor(colors.HexColor("#374151"))
+            c.drawString(54, y, f"Business Impact: {str(f.get('attack_risk_en') or '')[:82]}")
+            y -= 22
+
+    c.save()
+    buf.seek(0)
+    return buf.read()
