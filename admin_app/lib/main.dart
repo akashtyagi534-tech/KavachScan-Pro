@@ -1,11 +1,15 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+
+import 'ota_updater.dart';
 
 const String kDefaultApiBase =
     "https://ais-pre-orps6lj7o4wiul54z5ok53-159986511094.asia-southeast1.run.app";
@@ -77,14 +81,70 @@ class AdminGlassCard extends StatelessWidget {
   }
 }
 
+class AdminWaveformPainter extends CustomPainter {
+  final double phase;
+  final bool active;
+
+  AdminWaveformPainter({required this.phase, required this.active});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const int barCount = 42;
+    final double spacing = size.width / barCount;
+    final double midY = size.height / 2;
+
+    for (int i = 0; i < barCount; i++) {
+      final double norm = (i - barCount / 2).abs() / (barCount / 2);
+      final double envelope = math.max(0.08, 1.0 - norm * norm);
+      final double wave = active
+          ? (0.45 + 0.55 * math.sin(phase * 2 * math.pi + i * 0.45).abs())
+          : (0.28 + 0.52 * math.sin(i * 0.55 + phase * math.pi).abs());
+      final double barHeight =
+          math.max(3.0, size.height * 0.88 * envelope * wave);
+
+      final double ratio = i / barCount;
+      Color barColor;
+      if (ratio < 0.25) {
+        barColor = kCyberCyan;
+      } else if (ratio < 0.50) {
+        barColor = const Color(0xFFA855F7);
+      } else if (ratio < 0.75) {
+        barColor = kAlertCrimson;
+      } else {
+        barColor = kElectricEmerald;
+      }
+
+      final paint = Paint()
+        ..color = barColor.withOpacity(0.92)
+        ..strokeWidth = 2.3
+        ..strokeCap = StrokeCap.round;
+
+      final double x = i * spacing + spacing / 2;
+      canvas.drawLine(
+        Offset(x, midY - barHeight / 2),
+        Offset(x, midY + barHeight / 2),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant AdminWaveformPainter oldDelegate) =>
+      oldDelegate.phase != phase || oldDelegate.active != active;
+}
+
 class AdminHomeScreen extends StatefulWidget {
   const AdminHomeScreen({super.key});
   @override
   State<AdminHomeScreen> createState() => _AdminHomeScreenState();
 }
 
-class _AdminHomeScreenState extends State<AdminHomeScreen> {
+class _AdminHomeScreenState extends State<AdminHomeScreen>
+    with SingleTickerProviderStateMixin {
   final FlutterTts _tts = FlutterTts();
+  final AudioPlayer _audioPlayer = AudioPlayer();
+  late final AnimationController _waveCtrl;
+  AdminOtaState adminOta = const AdminOtaState();
   final apiBaseCtrl = TextEditingController(text: kDefaultApiBase);
   final pinCtrl = TextEditingController();
   bool unlocked = false;
@@ -146,6 +206,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   bool aiReplying = false;
   String? adminAiReply;
 
+  bool isSpeaking = false;
+
   String get _apiBase => apiBaseCtrl.text.trim().isEmpty
       ? kDefaultApiBase
       : apiBaseCtrl.text.trim();
@@ -153,19 +215,89 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _waveCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat(reverse: true);
+    _audioPlayer.onPlayerComplete.listen((_) {
+      if (mounted) setState(() => isSpeaking = false);
+    });
     _initTts();
+    _syncAdminOta();
+  }
+
+  Future<void> _syncAdminOta() async {
+    final next = await AdminOtaService.syncAndCheck(_apiBase);
+    if (mounted) setState(() => adminOta = next);
   }
 
   Future<void> _initTts() async {
     try {
       await _tts.setLanguage("hi-IN");
-      await _tts.setPitch(0.92);
+      await _tts.setPitch(0.95);
       await _tts.setSpeechRate(0.48);
+      _tts.setStartHandler(() {
+        if (mounted) setState(() => isSpeaking = true);
+      });
+      _tts.setCompletionHandler(() {
+        if (mounted) setState(() => isSpeaking = false);
+      });
+      final voices = await _tts.getVoices;
+      if (voices is List) {
+        for (final v in voices) {
+          if (v is Map) {
+            final loc = (v["locale"] ?? "").toString().toLowerCase();
+            final name = (v["name"] ?? "").toString().toLowerCase();
+            if ((loc.contains("hi-in") || loc.contains("en-in")) &&
+                (name.contains("madhur") ||
+                    name.contains("prabhat") ||
+                    name.contains("male") ||
+                    name.contains("hid"))) {
+              await _tts.setVoice({
+                "name": v["name"].toString(),
+                "locale": v["locale"].toString(),
+              });
+              break;
+            }
+          }
+        }
+      }
     } catch (_) {}
+  }
+
+  Future<void> _speakAdminNaturalVoice(String text, [Map<String, dynamic>? ttsObj]) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    setState(() => isSpeaking = true);
+    try {
+      final b64 = (ttsObj?["audio_base64"] ?? "").toString();
+      if (ttsObj?["mode"] == "gemini_native_audio" && b64.isNotEmpty) {
+        await _audioPlayer.play(BytesSource(base64Decode(b64)));
+        return;
+      }
+      final ttsRes = await http
+          .post(
+            Uri.parse("$_apiBase/api/ai/tts"),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode({"text": clean, "voice": "Charon"}),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (ttsRes.statusCode == 200) {
+        final d = jsonDecode(ttsRes.body) as Map<String, dynamic>;
+        final ab64 = (d["audio_base64"] ?? "").toString();
+        if (d["mode"] == "gemini_native_audio" && ab64.isNotEmpty) {
+          await _audioPlayer.play(BytesSource(base64Decode(ab64)));
+          return;
+        }
+      }
+    } catch (_) {}
+    await _tts.speak(clean);
   }
 
   @override
   void dispose() {
+    _waveCtrl.dispose();
+    _audioPlayer.dispose();
     _tts.stop();
     _stt.cancel();
     adminChatCtrl.dispose();
@@ -250,7 +382,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           adminAiReply = ans;
           aiReplying = false;
         });
-        await _tts.speak(ans);
+        await _speakAdminNaturalVoice(
+            ans, data["tts"] as Map<String, dynamic>?);
         return;
       }
     } catch (_) {}
@@ -737,6 +870,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               // TAB 1: RED ALERTS FEED
               Column(
                 children: [
+                  AdminOtaBanner(ota: adminOta),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
                     child: AdminGlassCard(
@@ -1237,80 +1371,172 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
             child: AdminGlassCard(
-              padding: const EdgeInsets.all(10),
-              borderColor: isListening ? kAlertCrimson : kCyberCyan,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+              padding: const EdgeInsets.all(11),
+              borderColor:
+                  isListening ? kAlertCrimson : const Color(0x6600D9F5),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  if (adminAiReply != null) ...[
-                    Text(
-                      adminAiReply!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 11.5, color: kElectricEmerald),
+                  // Left: Glowing Neon Cyan Circular AI Robot Avatar
+                  GestureDetector(
+                    onTap: () => _askAdminVoiceCopilot(
+                        "Bhai abhi ke sabse critical Red Alerts aur priority action batao."),
+                    child: Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: const RadialGradient(
+                          colors: [kCyberCyan, Color(0xFF0A2738)],
+                        ),
+                        border: Border.all(color: kCyberCyan, width: 1.6),
+                        boxShadow: [
+                          BoxShadow(
+                            color: kCyberCyan.withOpacity(0.6),
+                            blurRadius: 14,
+                          ),
+                        ],
+                      ),
+                      child: const Icon(
+                        Icons.smart_toy_rounded,
+                        color: Colors.white,
+                        size: 26,
+                      ),
                     ),
-                    const SizedBox(height: 6),
-                  ],
-                  Row(
-                    children: [
-                      GestureDetector(
-                        onTap: _toggleAdminMic,
-                        child: Container(
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              "Hinglish AI Security Copilot",
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: _toggleAdminMic,
+                              child: Container(
+                                width: 30,
+                                height: 30,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  gradient: LinearGradient(
+                                    colors: isListening
+                                        ? [kAlertCrimson, Colors.orange]
+                                        : [kElectricEmerald, kCyberCyan],
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: (isListening
+                                              ? kAlertCrimson
+                                              : kElectricEmerald)
+                                          .withOpacity(0.55),
+                                      blurRadius: 10,
+                                    ),
+                                  ],
+                                ),
+                                child: Icon(
+                                  isListening
+                                      ? Icons.stop_rounded
+                                      : Icons.mic_rounded,
+                                  color: Colors.black,
+                                  size: 17,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        SizedBox(
+                          height: 24,
+                          width: double.infinity,
+                          child: AnimatedBuilder(
+                            animation: _waveCtrl,
+                            builder: (_, __) => CustomPaint(
+                              painter: AdminWaveformPainter(
+                                phase: _waveCtrl.value,
+                                active:
+                                    isListening || isSpeaking || aiReplying,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (adminAiReply != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            adminAiReply!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 11, color: kElectricEmerald),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 8),
+                              horizontal: 10, vertical: 2),
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(20),
-                            color:
-                                isListening ? kAlertCrimson : kElectricEmerald,
+                            borderRadius: BorderRadius.circular(22),
+                            color: const Color(0x7706090F),
+                            border:
+                                Border.all(color: const Color(0x4400D9F5)),
                           ),
                           child: Row(
                             children: [
-                              Icon(
-                                isListening ? Icons.stop : Icons.mic_rounded,
-                                color: Colors.black,
-                                size: 16,
+                              Expanded(
+                                child: TextField(
+                                  controller: adminChatCtrl,
+                                  style: const TextStyle(fontSize: 11.5),
+                                  decoration: const InputDecoration(
+                                    hintText:
+                                        "Pucho, what's the vulnerability in that API?",
+                                    hintStyle: TextStyle(
+                                        fontSize: 10.5, color: Colors.white54),
+                                    border: InputBorder.none,
+                                    isDense: true,
+                                  ),
+                                  onSubmitted: _askAdminVoiceCopilot,
+                                ),
                               ),
-                              const SizedBox(width: 4),
-                              Text(
-                                isListening ? "Listening" : "🎙️ Bolkar Pucho",
-                                style: const TextStyle(
-                                  color: Colors.black,
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 11,
+                              GestureDetector(
+                                onTap: _toggleAdminMic,
+                                child: Icon(
+                                  isListening
+                                      ? Icons.mic_off_rounded
+                                      : Icons.mic_none_rounded,
+                                  size: 17,
+                                  color: isListening
+                                      ? kAlertCrimson
+                                      : kCyberCyan,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              GestureDetector(
+                                onTap: aiReplying
+                                    ? null
+                                    : () => _askAdminVoiceCopilot(
+                                        adminChatCtrl.text),
+                                child: Icon(
+                                  aiReplying
+                                      ? Icons.hourglass_top
+                                      : Icons.send_rounded,
+                                  size: 17,
+                                  color: kElectricEmerald,
                                 ),
                               ),
                             ],
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: adminChatCtrl,
-                          style: const TextStyle(fontSize: 12),
-                          decoration: const InputDecoration(
-                            hintText: "Ask AI about Red Alerts...",
-                            border: InputBorder.none,
-                            isDense: true,
-                          ),
-                          onSubmitted: _askAdminVoiceCopilot,
-                        ),
-                      ),
-                      IconButton(
-                        iconSize: 18,
-                        onPressed: aiReplying
-                            ? null
-                            : () => _askAdminVoiceCopilot(adminChatCtrl.text),
-                        icon: Icon(
-                          aiReplying
-                              ? Icons.hourglass_top
-                              : Icons.send_rounded,
-                          color: kCyberCyan,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ],
               ),

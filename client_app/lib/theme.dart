@@ -295,14 +295,14 @@ class VoiceWaveformPainter extends CustomPainter {
 
       final double ratio = i / barCount;
       Color barColor;
-      if (ratio < 0.22 || ratio > 0.78) {
+      if (ratio < 0.25) {
         barColor = kCyberCyan;
-      } else if (ratio < 0.38 || ratio > 0.62) {
-        barColor = const Color(0xFFD946EF);
-      } else if (ratio > 0.44 && ratio < 0.56) {
-        barColor = kElectricEmerald;
-      } else {
+      } else if (ratio < 0.50) {
+        barColor = const Color(0xFFA855F7); // Neon Purple
+      } else if (ratio < 0.75) {
         barColor = kAlertCrimson;
+      } else {
+        barColor = kElectricEmerald;
       }
 
       final paint = Paint()

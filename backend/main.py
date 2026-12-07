@@ -217,10 +217,12 @@ class AdminConfigPayload(BaseModel):
 
 
 class AiAdvisorPayload(BaseModel):
-    target_name: str
-    target_type: str
-    security_score: int
+    target_name: str = "Active Target"
+    target_type: str = "Website / API"
+    security_score: int = 94
     findings: list[dict] = []
+    question: str = ""
+    pitch_mode: bool = False
 
 
 class ChatCopilotPayload(BaseModel):
@@ -511,9 +513,97 @@ def health():
     return {
         "status": "lockdown" if cfg.get("emergency_lockdown") == 1 else "online",
         "service": "KavachScan Pro Max",
-        "version": "3.0.0",
+        "version": "3.1.0",
         "tools_available": len(TOOLS_CATALOG),
         "timestamp": datetime.utcnow().isoformat(),
+    }
+
+
+@app.get("/api/app/live-config")
+def app_live_config():
+    """OTA Live Config & Dynamic Security Rule Sync (no APK reinstall needed)."""
+    cfg = _get_cfg_row()
+    return {
+        "ok": True,
+        "schema_version": 2,
+        "synced_at": datetime.utcnow().isoformat(),
+        "active_ai_model": cfg.get("active_ai_model") or "gemini-2.5-flash",
+        "emergency_lockdown": cfg.get("emergency_lockdown", 0) == 1,
+        "voice_profile": {
+            "locale": "hi-IN",
+            "neural_voice": "hi-IN-MadhurNeural",
+            "pitch": 0.95,
+            "speech_rate": 0.48,
+        },
+        "feature_flags": {
+            "two_way_voice_copilot": True,
+            "client_poc_sandbox": True,
+            "enterprise_modules_6": True,
+            "ultra_features_10": True,
+            "tools_50_lab": True,
+            "ota_auto_updater": True,
+        },
+        "dynamic_rules": [
+            {"id": "CHK-01", "name": "Exposed .env & .git Config Check", "severity": "Critical", "enabled": True},
+            {"id": "CHK-02", "name": "Server-Side JWT & Master Admin RBAC Guard", "severity": "Critical", "enabled": True},
+            {"id": "CHK-03", "name": "Wildcard CORS & Origin-Reflection Probe", "severity": "Medium", "enabled": True},
+            {"id": "CHK-04", "name": "HSTS, CSP, X-Frame & nosniff Headers", "severity": "Low", "enabled": True},
+            {"id": "CHK-05", "name": "APK Debuggable, allowBackup & Exported Audit", "severity": "High", "enabled": True},
+            {"id": "CHK-06", "name": "APK/OBB Post-EOF Overlay & Entropy Guard", "severity": "Critical", "enabled": True},
+            {"id": "CHK-07", "name": "Firebase RTDB & Supabase RLS Rules Check", "severity": "High", "enabled": True},
+            {"id": "CHK-08", "name": "Payment Webhook HMAC-SHA256 Verification", "severity": "Critical", "enabled": True},
+        ],
+        "tools_count": len(TOOLS_CATALOG),
+        "tools_catalog": TOOLS_CATALOG,
+    }
+
+
+@app.get("/api/app/latest-release")
+async def app_latest_release():
+    """Check latest GitHub Release APKs for 1-Click In-App Self-Updater."""
+    env_ver = os.environ.get("APP_LATEST_VERSION", "").strip()
+    env_client = os.environ.get("CLIENT_APK_URL", "").strip()
+    env_admin = os.environ.get("ADMIN_APK_URL", "").strip()
+
+    latest_version = env_ver or "3.1.0"
+    release_notes = "Waveform Voice Copilot UI, Gemini Peer Conversational AI & Live OTA Updater."
+    client_url = env_client
+    admin_url = env_admin
+    release_html = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases"
+
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(
+                "https://api.github.com/repos/akashtyagi534-tech/KavachScan-Pro/releases/latest",
+                headers={"User-Agent": "KavachScan-OTA-Checker"},
+            )
+            if r.status_code == 200:
+                rel = r.json()
+                tag = str(rel.get("tag_name") or "").lstrip("vV")
+                if tag:
+                    latest_version = tag
+                if rel.get("body"):
+                    release_notes = str(rel["body"])[:600]
+                if rel.get("html_url"):
+                    release_html = str(rel["html_url"])
+                for asset in rel.get("assets") or []:
+                    aname = str(asset.get("name") or "").lower()
+                    durl = str(asset.get("browser_download_url") or "")
+                    if "client" in aname and aname.endswith(".apk") and not client_url:
+                        client_url = durl
+                    elif "admin" in aname and aname.endswith(".apk") and not admin_url:
+                        admin_url = durl
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "latest_version": latest_version,
+        "client_apk_url": client_url,
+        "admin_apk_url": admin_url,
+        "release_notes": release_notes,
+        "release_page_url": release_html,
+        "checked_at": datetime.utcnow().isoformat(),
     }
 
 
@@ -819,8 +909,9 @@ async def ai_security_advisor(payload: AiAdvisorPayload):
     model_name = cfg.get("active_ai_model") or "gemini-2.5-flash"
     failover = cfg.get("failover_enabled", 1) == 1
     keys = get_server_ai_keys()
+    q_text = payload.question.strip() or "Bhai is scan ki poori Hinglish security briefing do aur fix code batao."
     res = await generate_copilot_reply(
-        question="Bhai is scan ki poori Hinglish security briefing do aur fix code batao.",
+        question=q_text,
         target_name=payload.target_name,
         target_type=payload.target_type,
         security_score=payload.security_score,
@@ -829,11 +920,18 @@ async def ai_security_advisor(payload: AiAdvisorPayload):
         keys=keys,
         model_name=model_name,
         failover_enabled=failover,
+        pitch_mode=payload.pitch_mode,
     )
     ans = res["reply"]["answer_hinglish"]
     code = res["reply"].get("code_snippet", "")
     advice = f"{ans}\n\nFix Code:\n{code}" if code else ans
-    return {"ok": True, "slot_used": res.get("slot_used", 0), "model": res.get("model", model_name), "advice": advice}
+    return {
+        "ok": True,
+        "slot_used": res.get("slot_used", 0),
+        "model": res.get("model", model_name),
+        "advice": advice,
+        "reply": res["reply"],
+    }
 
 
 @app.post("/api/ai/chat-copilot")

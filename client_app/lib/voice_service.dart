@@ -35,8 +35,8 @@ class KavachVoiceService extends ChangeNotifier {
   Future<void> _initTts() async {
     try {
       await _tts.setLanguage("hi-IN");
-      await _tts.setPitch(0.92);
-      await _tts.setSpeechRate(0.48);
+      await _tts.setPitch(0.95);
+      await _tts.setSpeechRate(0.48); // Natural conversational speed (~0.95x human pace)
       await _tts.setVolume(1.0);
 
       try {

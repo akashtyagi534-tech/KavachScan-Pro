@@ -61,6 +61,7 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET"/>
               <uses-permission android:name="android.permission.RECORD_AUDIO"/>
               <uses-permission android:name="android.permission.CAMERA"/>
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
               <queries>
@@ -137,9 +138,10 @@ jobs:
               with open(p, 'w') as f: f.write(c)
           manifest_path = 'android/app/src/main/AndroidManifest.xml'
           with open(manifest_path, 'r') as f: m = f.read()
-          if 'android.permission.INTERNET' not in m:
+          if 'REQUEST_INSTALL_PACKAGES' not in m:
               admin_perms = '''<uses-permission android:name="android.permission.INTERNET"/>
               <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
               <queries>
                   <intent>
                       <action android:name="android.speech.RecognitionService"/>
@@ -149,7 +151,10 @@ jobs:
                   </intent>
               </queries>
           '''
-              m = m.replace('<application', admin_perms + '\n    <application', 1)
+              if '<uses-permission android:name="android.permission.INTERNET"/>' in m:
+                  m = m.replace('<uses-permission android:name="android.permission.INTERNET"/>', admin_perms, 1)
+              else:
+                  m = m.replace('<application', admin_perms + '\n    <application', 1)
           with open(manifest_path, 'w') as f: f.write(m)
           PYEOF
           flutter pub get

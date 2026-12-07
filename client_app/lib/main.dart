@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import 'enterprise_screens.dart';
+import 'ota_updater.dart';
 import 'theme.dart';
 import 'tools_catalog.dart';
 import 'ultra_widgets.dart';
@@ -431,10 +432,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   String? lab50RunningId;
   Map<String, dynamic>? lab50Output;
 
-  // Screen 4 Profile / VIP / Cloud URL controllers
+  // Screen 4 Profile / VIP / Cloud URL controllers & OTA State
   late final TextEditingController apiUrlEditCtrl;
   final vipKeyCtrl = TextEditingController();
   bool isVipActive = false;
+  OtaState otaState = const OtaState();
+  bool checkingOta = false;
 
   @override
   void initState() {
@@ -446,6 +449,21 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       duration: const Duration(milliseconds: 2400),
     )..repeat(reverse: true);
     _voice = KavachVoiceService()..addListener(_onVoiceChanged);
+    _syncOta();
+  }
+
+  Future<void> _syncOta() async {
+    if (mounted) setState(() => checkingOta = true);
+    final next = await OtaUpdaterService.syncAndCheck(
+      apiBase: widget.apiBase,
+      isAdminApp: false,
+    );
+    if (mounted) {
+      setState(() {
+        otaState = next;
+        checkingOta = false;
+      });
+    }
   }
 
   void _onVoiceChanged() {
@@ -1612,6 +1630,45 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             Row(
               children: [
                 GestureDetector(
+                  onTap: () => showModalBottomSheet(
+                    context: context,
+                    backgroundColor: Colors.transparent,
+                    isScrollControlled: true,
+                    builder: (_) => Padding(
+                      padding: EdgeInsets.fromLTRB(
+                          14, 14, 14, MediaQuery.of(context).viewInsets.bottom + 14),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (chatMessages.isNotEmpty)
+                            FrostedGlassCard(
+                              padding: const EdgeInsets.all(12),
+                              borderColor: kElectricEmerald,
+                              child: SelectableText(
+                                chatMessages.last["text"] ?? "",
+                                style: const TextStyle(fontSize: 12.5, height: 1.4),
+                              ),
+                            ),
+                          const SizedBox(height: 8),
+                          _buildVoiceCopilotDock(hi),
+                        ],
+                      ),
+                    ),
+                  ),
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    margin: const EdgeInsets.only(right: 8),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: const Color(0x2800D9F5),
+                      border: Border.all(color: kCyberCyan),
+                    ),
+                    child: const Icon(Icons.smart_toy_rounded,
+                        color: kCyberCyan, size: 18),
+                  ),
+                ),
+                GestureDetector(
                   onTap: widget.onToggleLang,
                   child: Container(
                     padding:
@@ -1649,6 +1706,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           ],
         ),
         const SizedBox(height: 14),
+        OtaUpdateBanner(ota: otaState, onManualCheck: _syncOta),
 
         // 3-Ring Cyber Health Gauge
         SizedBox(
@@ -3201,64 +3259,133 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     final activeWave = _voice.isListening || _voice.isSpeaking || chatLoading;
     return FrostedGlassCard(
       padding: const EdgeInsets.all(12),
-      borderRadius: 22,
+      borderRadius: 24,
       borderColor:
-          _voice.isListening ? kAlertCrimson : const Color(0x5500F5D4),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+          _voice.isListening ? kAlertCrimson : const Color(0x6600D9F5),
+      bottomGlowColor:
+          (_voice.isListening ? kAlertCrimson : kCyberCyan).withOpacity(0.26),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Row(
-            children: [
-              // Glowing Bolkar Pucho Microphone Button
-              GestureDetector(
-                onTap: toggleBolkarPuchoMic,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(24),
-                    gradient: LinearGradient(
-                      colors: _voice.isListening
-                          ? [kAlertCrimson, kAlertOrange]
-                          : [kElectricEmerald, kCyberCyan],
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: (_voice.isListening
-                                ? kAlertCrimson
-                                : kElectricEmerald)
-                            .withOpacity(0.55),
-                        blurRadius: 14,
-                      ),
-                    ],
+          // Left: Glowing Neon Cyan Circular AI Robot Avatar
+          GestureDetector(
+            onTap: () => askAiSecurityCopilot(
+              presetQuestion:
+                  "Bhai is target ka summary aur sabse zaroori security advice hinglish mein batao.",
+              autoSpeak: true,
+            ),
+            child: Container(
+              width: 54,
+              height: 54,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: const RadialGradient(
+                  colors: [kCyberCyan, Color(0xFF0A2738)],
+                ),
+                border: Border.all(color: kCyberCyan, width: 1.8),
+                boxShadow: [
+                  BoxShadow(
+                    color: kCyberCyan.withOpacity(0.65),
+                    blurRadius: 16,
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        _voice.isListening
-                            ? Icons.stop_rounded
-                            : Icons.mic_rounded,
-                        color: Colors.black,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        _voice.isListening ? "Listening..." : "🎙️ Bolkar Pucho",
-                        style: const TextStyle(
-                          color: Colors.black,
-                          fontSize: 11.5,
+                ],
+              ),
+              child: const Icon(
+                Icons.smart_toy_rounded,
+                color: Colors.white,
+                size: 28,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          // Right Stack: Top Row (Title + Glowing Mic Toggle) + Waveform + Input Pill
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        "Hinglish AI Security Copilot",
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w800,
+                          color: Colors.white,
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                    GestureDetector(
+                      onTap: () => setState(() => clientPitchMode = !clientPitchMode),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 3),
+                        margin: const EdgeInsets.only(right: 6),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(12),
+                          color: clientPitchMode
+                              ? const Color(0x3300F5A0)
+                              : const Color(0x22FFFFFF),
+                          border: Border.all(
+                            color: clientPitchMode
+                                ? kElectricEmerald
+                                : Colors.white24,
+                          ),
+                        ),
+                        child: Text(
+                          clientPitchMode ? "💼 Pitch" : "Peer",
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: clientPitchMode
+                                ? kElectricEmerald
+                                : Colors.white70,
+                          ),
+                        ),
+                      ),
+                    ),
+                    // Glowing Circular Microphone Toggle Button
+                    GestureDetector(
+                      onTap: toggleBolkarPuchoMic,
+                      child: Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: LinearGradient(
+                            colors: _voice.isListening
+                                ? [kAlertCrimson, kAlertOrange]
+                                : [kElectricEmerald, kCyberCyan],
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: (_voice.isListening
+                                      ? kAlertCrimson
+                                      : kElectricEmerald)
+                                  .withOpacity(0.6),
+                              blurRadius: 12,
+                            ),
+                          ],
+                        ),
+                        child: Icon(
+                          _voice.isListening
+                              ? Icons.stop_rounded
+                              : Icons.mic_rounded,
+                          color: Colors.black,
+                          size: 18,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: SizedBox(
-                  height: 26,
+                const SizedBox(height: 6),
+                // Center: Live Multi-Color Animated Audio Frequency Waveform
+                SizedBox(
+                  height: 28,
+                  width: double.infinity,
                   child: AnimatedBuilder(
                     animation: _animCtrl,
                     builder: (context, _) => CustomPaint(
@@ -3269,61 +3396,74 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              ChoiceChip(
-                label: Text(clientPitchMode ? "💼 Pitch" : "Peer",
-                    style: const TextStyle(fontSize: 10)),
-                selected: clientPitchMode,
-                onSelected: (v) => setState(() => clientPitchMode = v),
-              ),
-            ],
-          ),
-          if (_voice.isListening && _voice.liveTranscript.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              "\"${_voice.liveTranscript}\"",
-              style: const TextStyle(
-                  fontSize: 11.5,
-                  color: kCyberCyan,
-                  fontStyle: FontStyle.italic),
-            ),
-          ],
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
-              color: const Color(0x6606090F),
-              border: Border.all(color: const Color(0x44FFFFFF)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: chatCtrl,
-                    style: const TextStyle(fontSize: 12),
-                    decoration: const InputDecoration(
-                      hintText:
-                          "Bolkar ya likhkar pucho (e.g. Duplicate panel ban sakta hai?)",
-                      hintStyle:
-                          TextStyle(fontSize: 11, color: Colors.white54),
-                      border: InputBorder.none,
-                      isDense: true,
+                if (_voice.isListening && _voice.liveTranscript.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    "\"${_voice.liveTranscript}\"",
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: kCyberCyan,
+                      fontStyle: FontStyle.italic,
                     ),
-                    onSubmitted: (_) => askAiSecurityCopilot(),
                   ),
-                ),
-                IconButton(
-                  iconSize: 19,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
-                  onPressed: chatLoading ? null : () => askAiSecurityCopilot(),
-                  icon: Icon(
-                    chatLoading
-                        ? Icons.hourglass_top_rounded
-                        : Icons.send_rounded,
-                    color: kElectricEmerald,
+                ],
+                const SizedBox(height: 6),
+                // Bottom Input Pill: Rounded dark glass + exact placeholder + inline Mic + Send
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(24),
+                    color: const Color(0x7706090F),
+                    border: Border.all(color: const Color(0x4400D9F5)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: chatCtrl,
+                          style: const TextStyle(fontSize: 12),
+                          decoration: const InputDecoration(
+                            hintText:
+                                "Pucho, what's the vulnerability in that API?",
+                            hintStyle: TextStyle(
+                              fontSize: 11,
+                              color: Colors.white54,
+                            ),
+                            border: InputBorder.none,
+                            isDense: true,
+                          ),
+                          onSubmitted: (_) => askAiSecurityCopilot(),
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: toggleBolkarPuchoMic,
+                        child: Icon(
+                          _voice.isListening
+                              ? Icons.mic_off_rounded
+                              : Icons.mic_none_rounded,
+                          color: _voice.isListening
+                              ? kAlertCrimson
+                              : kCyberCyan,
+                          size: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      GestureDetector(
+                        onTap: chatLoading
+                            ? null
+                            : () => askAiSecurityCopilot(),
+                        child: Icon(
+                          chatLoading
+                              ? Icons.hourglass_top_rounded
+                              : Icons.send_rounded,
+                          color: kElectricEmerald,
+                          size: 18,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -3591,6 +3731,50 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                     ),
                   ],
                 ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        OtaUpdateBanner(ota: otaState, onManualCheck: _syncOta),
+        FrostedGlassCard(
+          borderColor: kCyberCyan,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    "OTA Live Config & Self-Updater",
+                    style: TextStyle(
+                        fontWeight: FontWeight.w800, color: kCyberCyan),
+                  ),
+                  Text(
+                    "v${otaState.currentVersion}",
+                    style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: kElectricEmerald),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                "Synced Security Rules (CHK-*): ${otaState.dynamicRules.length} active  •  Latest Release: v${otaState.latestVersion}",
+                style: const TextStyle(fontSize: 11.5, color: Colors.white70),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kCyberCyan,
+                  side: const BorderSide(color: kCyberCyan),
+                ),
+                onPressed: checkingOta ? null : _syncOta,
+                icon: const Icon(Icons.sync_rounded, size: 17),
+                label: Text(checkingOta
+                    ? "Syncing OTA..."
+                    : "Sync Live Rules & Check APK Update"),
               ),
             ],
           ),
