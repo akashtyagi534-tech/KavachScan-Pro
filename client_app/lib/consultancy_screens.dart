@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'hacker_eye_screens.dart';
 import 'theme.dart';
 
 // ============================================================================
@@ -486,6 +487,32 @@ class _ApkReviewSheetScreenState extends State<ApkReviewSheetScreen> {
               ),
             ),
           ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: kCyberCyan,
+                side: const BorderSide(color: kCyberCyan),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+              ),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => QuotationBuilderScreen(
+                    apiBase: widget.apiBase,
+                    targetName: target,
+                    securityScore: score,
+                    findings: findings,
+                    agencyName: widget.agencyName,
+                    agencyContact: widget.agencyContact,
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.request_quote_rounded, size: 18),
+              label: const Text("Build Custom ₹ Quote & Invoice PDF + UPI QR"),
+            ),
+          ),
           const SizedBox(height: 14),
           const Text(
             "Top Vulnerabilities & Fix Checklist:",
@@ -493,12 +520,20 @@ class _ApkReviewSheetScreenState extends State<ApkReviewSheetScreen> {
                 fontWeight: FontWeight.w800, color: kCyberCyan, fontSize: 14),
           ),
           const SizedBox(height: 8),
-          if (findings.isEmpty)
+          if (findings.isEmpty && score == 100)
             const FrostedGlassCard(
               borderColor: kElectricEmerald,
               child: Text(
-                "Zero critical issues found! Ready for client sign-off.",
+                "100/100 Clean — Zero vulnerabilities found! Ready for client sign-off.",
                 style: TextStyle(color: kElectricEmerald),
+              ),
+            )
+          else if (findings.isEmpty)
+            FrostedGlassCard(
+              borderColor: kAlertOrange,
+              child: Text(
+                "Audit score is $score/100 — review surface headers & re-verify before client sign-off.",
+                style: const TextStyle(color: kAlertOrange),
               ),
             )
           else
@@ -766,6 +801,7 @@ class _WalletAndBrandingSheetState extends State<WalletAndBrandingSheet> {
       TextEditingController(text: "security@kavachscan.pro");
   final agencyTaglineCtrl =
       TextEditingController(text: "Authorized App & Web Security Review");
+  final upiBrandCtrl = TextEditingController(text: "consultancy@upi");
   bool busy = false;
 
   @override
@@ -780,6 +816,7 @@ class _WalletAndBrandingSheetState extends State<WalletAndBrandingSheet> {
     agencyNameCtrl.dispose();
     agencyContactCtrl.dispose();
     agencyTaglineCtrl.dispose();
+    upiBrandCtrl.dispose();
     super.dispose();
   }
 
@@ -808,6 +845,9 @@ class _WalletAndBrandingSheetState extends State<WalletAndBrandingSheet> {
               (br["agency_contact"] ?? agencyContactCtrl.text).toString();
           agencyTaglineCtrl.text =
               (br["agency_tagline"] ?? agencyTaglineCtrl.text).toString();
+          if ((br["upi_id"] ?? "").toString().trim().isNotEmpty) {
+            upiBrandCtrl.text = br["upi_id"].toString();
+          }
         });
       }
     } catch (_) {}
@@ -857,6 +897,7 @@ class _WalletAndBrandingSheetState extends State<WalletAndBrandingSheet> {
               "agency_contact": agencyContactCtrl.text.trim(),
               "agency_tagline": agencyTaglineCtrl.text.trim(),
               "logo_initials": "KS",
+              "upi_id": upiBrandCtrl.text.trim(),
             }),
           )
           .timeout(const Duration(seconds: 10));
@@ -971,6 +1012,15 @@ class _WalletAndBrandingSheetState extends State<WalletAndBrandingSheet> {
                 controller: agencyTaglineCtrl,
                 decoration: const InputDecoration(
                   labelText: "PDF Header Tagline",
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: upiBrandCtrl,
+                decoration: const InputDecoration(
+                  labelText: "Your UPI ID (for Client Invoices/QR)",
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),

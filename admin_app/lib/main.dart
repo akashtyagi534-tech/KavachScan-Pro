@@ -8,11 +8,111 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'ota_updater.dart';
 
 const String kDefaultApiBase =
-    "https://ais-pre-orps6lj7o4wiul54z5ok53-159986511094.asia-southeast1.run.app";
+    "https://kavachscan-pro-api-production.up.railway.app";
+
+/// Programmatic Crowned Crimson/Cyan Shield & Padlock Logo for Master Admin
+class KavachAdminShieldLogo extends StatelessWidget {
+  final double size;
+  const KavachAdminShieldLogo({super.key, this.size = 64});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: kObsidianBg,
+        border: Border.all(color: kAlertCrimson.withOpacity(0.8), width: 1.5),
+        boxShadow: [
+          BoxShadow(
+            color: kAlertCrimson.withOpacity(0.35),
+            blurRadius: size * 0.35,
+          ),
+        ],
+      ),
+      child: CustomPaint(painter: _AdminShieldLogoPainter()),
+    );
+  }
+}
+
+class _AdminShieldLogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final cx = w / 2;
+
+    // Crown triangles at top
+    final crown = Path()
+      ..moveTo(w * 0.32, h * 0.25)
+      ..lineTo(w * 0.36, h * 0.13)
+      ..lineTo(cx - w * 0.06, h * 0.21)
+      ..lineTo(cx, h * 0.10)
+      ..lineTo(cx + w * 0.06, h * 0.21)
+      ..lineTo(w * 0.64, h * 0.13)
+      ..lineTo(w * 0.68, h * 0.25)
+      ..close();
+    canvas.drawPath(crown, Paint()..color = kAlertCrimson);
+
+    // Shield body
+    final shield = Path()
+      ..moveTo(cx, h * 0.23)
+      ..lineTo(w * 0.80, h * 0.34)
+      ..lineTo(w * 0.74, h * 0.65)
+      ..quadraticBezierTo(cx, h * 0.88, cx, h * 0.90)
+      ..quadraticBezierTo(cx, h * 0.88, w * 0.26, h * 0.65)
+      ..lineTo(w * 0.20, h * 0.34)
+      ..close();
+    canvas.drawPath(
+      shield,
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0xFF280B18), Color(0xFF0A1D2D)],
+        ).createShader(Rect.fromLTWH(0, 0, w, h)),
+    );
+    canvas.drawPath(
+      shield,
+      Paint()
+        ..shader = const LinearGradient(colors: [kAlertCrimson, kCyberCyan])
+            .createShader(Rect.fromLTWH(0, 0, w, h))
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(1.6, w * 0.048),
+    );
+
+    // Crosshairs + Padlock body
+    final crossPaint = Paint()
+      ..color = kCyberCyan.withOpacity(0.55)
+      ..strokeWidth = math.max(1.0, w * 0.025);
+    canvas.drawCircle(
+        Offset(cx, h * 0.56), w * 0.17, crossPaint..style = PaintingStyle.stroke);
+    canvas.drawArc(
+      Rect.fromCenter(center: Offset(cx, h * 0.52), width: w * 0.12, height: w * 0.12),
+      math.pi,
+      math.pi,
+      false,
+      Paint()
+        ..color = kCyberCyan
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(1.4, w * 0.04),
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx, h * 0.60), width: w * 0.16, height: h * 0.13),
+        Radius.circular(w * 0.03),
+      ),
+      Paint()..color = kCyberCyan,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _AdminShieldLogoPainter oldDelegate) => false;
+}
 
 const Color kObsidianBg = Color(0xFF06090F);
 const Color kMidnightNavy = Color(0xFF0B1220);
@@ -198,6 +298,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
   String? watchdogSummary;
   List<dynamic> vipKeys = [];
 
+  // Live Client Radar & Remote License Control State
+  List<dynamic> clientActivityEvents = [];
+  String selectedLicensePlan = "Monthly Pro";
+  final licenseClientCtrl = TextEditingController();
+  final licenseCreditsCtrl = TextEditingController(text: "100");
+
   // Two-Way Voice Copilot for Master Admin
   final SpeechToText _stt = SpeechToText();
   final adminChatCtrl = TextEditingController();
@@ -308,6 +414,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
     key3Ctrl.dispose();
     customEndpointCtrl.dispose();
     telegramChatIdCtrl.dispose();
+    licenseClientCtrl.dispose();
+    licenseCreditsCtrl.dispose();
     watchdogTargetsCtrl.dispose();
     super.dispose();
   }
@@ -441,6 +549,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
           watchdogTargetsCtrl.text = targets.join(", ");
           vipKeys = (cfg["vip_license_keys"] as List<dynamic>?) ?? [];
         });
+        await _fetchClientActivity();
         return;
       } else {
         final errData = jsonDecode(res.body);
@@ -579,14 +688,67 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
   }
 
   Future<void> generateNewVipLicenseKey() async {
+    await _createPlanLicenseKey();
+  }
+
+  Future<void> _fetchClientActivity() async {
+    try {
+      final res = await http
+          .get(Uri.parse(
+              "$_apiBase/api/admin/client-activity?pin=${pinCtrl.text.trim()}"))
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        if (mounted) {
+          setState(() {
+            clientActivityEvents = (data["events"] as List<dynamic>?) ?? [];
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _createPlanLicenseKey() async {
+    HapticFeedback.lightImpact();
+    final creds = int.tryParse(licenseCreditsCtrl.text.trim()) ?? 100;
+    try {
+      final res = await http
+          .post(
+            Uri.parse(
+                "$_apiBase/api/admin/license/create?pin=${pinCtrl.text.trim()}"),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode({
+              "pin": pinCtrl.text.trim(),
+              "plan": selectedLicensePlan,
+              "credits_limit": creds,
+              "assigned_to": licenseClientCtrl.text.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        licenseClientCtrl.clear();
+        setState(() {
+          vipKeys = (data["vip_license_keys"] as List<dynamic>?) ?? vipKeys;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _toggleLicenseKeyStatus(String key, String action) async {
     HapticFeedback.lightImpact();
     try {
       final res = await http
           .post(
             Uri.parse(
-                "$_apiBase/api/admin/generate-vip-key?pin=${pinCtrl.text.trim()}"),
+                "$_apiBase/api/admin/license/toggle?pin=${pinCtrl.text.trim()}"),
             headers: {"Content-Type": "application/json"},
-            body: jsonEncode({"pin": pinCtrl.text.trim()}),
+            body: jsonEncode({
+              "pin": pinCtrl.text.trim(),
+              "key": key,
+              "action": action,
+              "extra_credits": 50,
+            }),
           )
           .timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
@@ -596,6 +758,29 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
         });
       }
     } catch (_) {}
+  }
+
+  Future<void> _contactClient(String mobile, String summary,
+      {required bool whatsapp}) async {
+    final digits = mobile.replaceAll(RegExp(r"[^0-9]"), "");
+    if (digits.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("No client mobile number logged for this event.")),
+      );
+      return;
+    }
+    final Uri uri;
+    if (whatsapp) {
+      final formatted = digits.length == 10 ? "91$digits" : digits;
+      final msg = Uri.encodeComponent(
+          "Namaste! KavachScan Audit Team se — aapke target scan ($summary) par kuch critical issues mile hain. Kaise madad karein?");
+      uri = Uri.parse("https://wa.me/$formatted?text=$msg");
+    } else {
+      uri = Uri.parse("tel:$digits");
+    }
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
   }
 
   Future<void> runLiveWatchdogTest() async {
@@ -718,19 +903,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0x28FF2A5F),
-                          border: Border.all(color: kAlertCrimson),
-                        ),
-                        child: const Icon(
-                          Icons.admin_panel_settings_rounded,
-                          size: 48,
-                          color: kAlertCrimson,
-                        ),
-                      ),
+                      const KavachAdminShieldLogo(size: 76),
                       const SizedBox(height: 14),
                       const Text(
                         "KavachScan Pro Max",
@@ -817,17 +990,26 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
     }
 
     return DefaultTabController(
-      length: 4,
+      length: 5,
       child: Scaffold(
         backgroundColor: kObsidianBg,
         appBar: AppBar(
           backgroundColor:
               emergencyLockdown ? const Color(0xFF3A0A18) : kMidnightNavy,
-          title: Text(
-            emergencyLockdown
-                ? "🚨 LOCKDOWN ACTIVE — Admin"
-                : "KavachScan Master Admin",
-            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
+          title: Row(
+            children: [
+              const KavachAdminShieldLogo(size: 28),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  emergencyLockdown
+                      ? "🚨 LOCKDOWN ACTIVE — Admin"
+                      : "KavachScan Master Admin",
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                ),
+              ),
+            ],
           ),
           actions: [
             IconButton(
@@ -854,6 +1036,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
               Tab(text: "2. Users & Logs (${users.length})"),
               const Tab(text: "3. AI API Keys & Model"),
               const Tab(text: "4. Watchdog, Lockdown & VIP"),
+              Tab(text: "5. Client Radar & Issues (${clientActivityEvents.length})"),
             ],
           ),
         ),
@@ -1300,68 +1483,374 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const Text(
+                          "Client App License & Remote Key Controller",
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: kCyberCyan,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
                         Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            const Text(
-                              "Pro VIP License Key Generator",
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
-                                color: kCyberCyan,
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                value: selectedLicensePlan,
+                                dropdownColor: kMidnightNavy,
+                                decoration: const InputDecoration(
+                                  labelText: "Plan",
+                                  isDense: true,
+                                  border: OutlineInputBorder(),
+                                ),
+                                items: [
+                                  "Trial",
+                                  "Per-Scan Credits",
+                                  "Monthly Pro",
+                                  "Yearly Pro"
+                                ]
+                                    .map((p) => DropdownMenuItem(
+                                        value: p,
+                                        child: Text(p,
+                                            style:
+                                                const TextStyle(fontSize: 12))))
+                                    .toList(),
+                                onChanged: (v) {
+                                  if (v != null) {
+                                    setState(() => selectedLicensePlan = v);
+                                  }
+                                },
                               ),
                             ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 90,
+                              child: TextField(
+                                controller: licenseCreditsCtrl,
+                                keyboardType: TextInputType.number,
+                                style: const TextStyle(fontSize: 12),
+                                decoration: const InputDecoration(
+                                  labelText: "Credits",
+                                  isDense: true,
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: licenseClientCtrl,
+                                style: const TextStyle(fontSize: 12),
+                                decoration: const InputDecoration(
+                                  labelText: "Client Name / Note (Optional)",
+                                  isDense: true,
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
                             FilledButton.icon(
                               style: FilledButton.styleFrom(
                                 backgroundColor: kCyberCyan,
                                 foregroundColor: Colors.black,
                               ),
-                              onPressed: generateNewVipLicenseKey,
+                              onPressed: _createPlanLicenseKey,
                               icon: const Icon(Icons.add, size: 18),
-                              label: const Text("Generate Key",
+                              label: const Text("Issue Key",
                                   style:
                                       TextStyle(fontWeight: FontWeight.bold)),
                             ),
                           ],
                         ),
                         const SizedBox(height: 10),
-                        ...vipKeys.map(
-                          (k) => Card(
+                        ...vipKeys.map((k) {
+                          final km = Map<String, dynamic>.from(k as Map);
+                          final st = (km["status"] ?? "Active").toString();
+                          final isSuspended = st == "Suspended";
+                          return Card(
                             color: const Color(0xFF0A1422),
-                            child: ListTile(
-                              dense: true,
-                              title: Text(
-                                "${k['key']}",
-                                style: const TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontWeight: FontWeight.bold,
-                                  color: kElectricEmerald,
-                                ),
-                              ),
-                              subtitle: Text(
-                                k["redeemed_by"] != null
-                                    ? "Redeemed by: ${k['redeemed_by']}"
-                                    : "Available (Unclaimed)",
-                                style: const TextStyle(fontSize: 11),
-                              ),
-                              trailing: IconButton(
-                                icon: const Icon(Icons.copy_rounded,
-                                    size: 18, color: kCyberCyan),
-                                onPressed: () {
-                                  Clipboard.setData(ClipboardData(
-                                      text: k["key"].toString()));
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                        content: Text("Copied ${k['key']}")),
-                                  );
-                                },
+                            child: Padding(
+                              padding: const EdgeInsets.all(10),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          "${km['key']}",
+                                          style: TextStyle(
+                                            fontFamily: 'monospace',
+                                            fontWeight: FontWeight.bold,
+                                            color: isSuspended
+                                                ? kAlertCrimson
+                                                : kElectricEmerald,
+                                          ),
+                                        ),
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          color: (isSuspended
+                                                  ? kAlertCrimson
+                                                  : kElectricEmerald)
+                                              .withOpacity(0.18),
+                                        ),
+                                        child: Text(
+                                          "$st • ${km['plan'] ?? 'Pro'}",
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                            color: isSuspended
+                                                ? kAlertCrimson
+                                                : kElectricEmerald,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    "Quota: ${km['credits_limit'] ?? 100} • Uses: ${km['usage_count'] ?? 0} • ${km['redeemed_by'] != null ? 'Client: ${km['redeemed_by']}' : (km['assigned_to'] != null && km['assigned_to'].toString().isNotEmpty ? 'For: ${km['assigned_to']}' : 'Unclaimed')}",
+                                    style: const TextStyle(
+                                        fontSize: 11, color: Colors.white70),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 6,
+                                    children: [
+                                      OutlinedButton(
+                                        onPressed: () =>
+                                            _toggleLicenseKeyStatus(
+                                                km["key"].toString(),
+                                                isSuspended
+                                                    ? "activate"
+                                                    : "suspend"),
+                                        child: Text(
+                                          isSuspended ? "Activate" : "Suspend",
+                                          style: const TextStyle(fontSize: 11),
+                                        ),
+                                      ),
+                                      OutlinedButton(
+                                        onPressed: () =>
+                                            _toggleLicenseKeyStatus(
+                                                km["key"].toString(), "renew"),
+                                        child: const Text("Renew +50",
+                                            style: TextStyle(fontSize: 11)),
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(Icons.copy_rounded,
+                                            size: 18, color: kCyberCyan),
+                                        onPressed: () {
+                                          Clipboard.setData(ClipboardData(
+                                              text: km["key"].toString()));
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            SnackBar(
+                                                content: Text(
+                                                    "Copied ${km['key']}")),
+                                          );
+                                        },
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ),
                             ),
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+
+              // TAB 5: LIVE CLIENT RADAR, QUESTIONS & ISSUE TRACKER
+              ListView(
+                padding: const EdgeInsets.all(14),
+                children: [
+                  AdminGlassCard(
+                    borderColor: kElectricEmerald,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                "Live Client Questions & Issue Radar",
+                                style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    color: kElectricEmerald,
+                                    fontSize: 14.5),
+                              ),
+                              Text(
+                                "Tracked Events: ${clientActivityEvents.length}  •  Follow up via Call/WhatsApp",
+                                style: const TextStyle(
+                                    fontSize: 11, color: Colors.white70),
+                              ),
+                            ],
                           ),
+                        ),
+                        IconButton(
+                          onPressed: _fetchClientActivity,
+                          icon: const Icon(Icons.sync_rounded,
+                              color: kCyberCyan),
                         ),
                       ],
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  if (clientActivityEvents.isEmpty)
+                    const AdminGlassCard(
+                      borderColor: kCyberCyan,
+                      child: Text(
+                        "No client scans, Copilot questions, or issues logged yet.",
+                        style: TextStyle(color: Colors.white70, fontSize: 12.5),
+                      ),
+                    )
+                  else
+                    ...clientActivityEvents.map((rawEv) {
+                      final ev = Map<String, dynamic>.from(rawEv as Map);
+                      final hasErr =
+                          (ev["error_message"] ?? "").toString().isNotEmpty;
+                      final hasQ =
+                          (ev["question"] ?? "").toString().isNotEmpty;
+                      final int score =
+                          int.tryParse("${ev['threat_score'] ?? 100}") ?? 100;
+                      final borderC = hasErr || score < 70
+                          ? kAlertCrimson
+                          : (hasQ ? kCyberCyan : kElectricEmerald);
+                      final mobile = (ev["user_mobile"] ?? "").toString();
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: AdminGlassCard(
+                          padding: const EdgeInsets.all(14),
+                          borderColor: borderC,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      "${(ev['client_name'] ?? '').toString().isEmpty ? 'Client User' : ev['client_name']} • ${ev['event_type']}",
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          color: borderC,
+                                          fontSize: 13),
+                                    ),
+                                  ),
+                                  Text(
+                                    "Score $score/100",
+                                    style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              if ((ev["target_name"] ?? "")
+                                  .toString()
+                                  .isNotEmpty)
+                                Text(
+                                  "Target: ${ev['target_name']}",
+                                  style: const TextStyle(
+                                      fontSize: 12, color: kCyberCyan),
+                                ),
+                              if ((ev["device_id"] ?? "").toString().isNotEmpty ||
+                                  (ev["license_key"] ?? "")
+                                      .toString()
+                                      .isNotEmpty)
+                                Text(
+                                  "Device: ${ev['device_id']}  •  Key: ${ev['license_key'] ?? '-'}  •  Mob: $mobile",
+                                  style: const TextStyle(
+                                      fontSize: 10.5, color: Colors.white60),
+                                ),
+                              if (hasQ) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  "Q: \"${ev['question']}\"",
+                                  style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white),
+                                ),
+                              ],
+                              if ((ev["ai_reply_summary"] ?? "")
+                                  .toString()
+                                  .isNotEmpty) ...[
+                                const SizedBox(height: 3),
+                                Text(
+                                  "AI Summary: ${ev['ai_reply_summary']}",
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontSize: 11, color: Colors.white70),
+                                ),
+                              ],
+                              if (hasErr) ...[
+                                const SizedBox(height: 5),
+                                Text(
+                                  "Issue / Risk: ${ev['error_message']}",
+                                  style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: kAlertCrimson,
+                                      fontWeight: FontWeight.w600),
+                                ),
+                              ],
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: kCyberCyan,
+                                      side: const BorderSide(color: kCyberCyan),
+                                    ),
+                                    onPressed: () => _contactClient(
+                                      mobile,
+                                      "${ev['target_name'] ?? 'Security Scan'}",
+                                      whatsapp: false,
+                                    ),
+                                    icon: const Icon(Icons.call_rounded, size: 15),
+                                    label: const Text("Call Client",
+                                        style: TextStyle(fontSize: 11)),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: kElectricEmerald,
+                                      foregroundColor: Colors.black,
+                                    ),
+                                    onPressed: () => _contactClient(
+                                      mobile,
+                                      "${ev['target_name'] ?? 'Security Scan'}",
+                                      whatsapp: true,
+                                    ),
+                                    icon: const Icon(Icons.chat_rounded, size: 15),
+                                    label: const Text("WhatsApp Client",
+                                        style: TextStyle(fontSize: 11)),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
                 ],
               ),
             ],

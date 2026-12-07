@@ -18,7 +18,16 @@ jobs:
         with:
           flutter-version: '3.24.5'
           channel: 'stable'
-      - name: Initialize, Patch Gradle/Manifest & Build Client APK
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-client-${{ hashFiles('client_app/pubspec.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-client-
+            ${{ runner.os }}-gradle-
+      - name: Initialize, Generate Icons, Patch Gradle/Manifest & Build Client APK
         working-directory: client_app
         run: |
           rm -f pubspec.lock
@@ -35,8 +44,37 @@ jobs:
               }
           }
           EOF
+          python3 -m pip install -q pillow || true
           python3 - << 'PYEOF'
-          import glob, re
+          import glob, os, re, textwrap
+          try:
+              from PIL import Image, ImageDraw
+              src_path = 'assets/branding/client_icon_source.jpg'
+              if os.path.exists(src_path):
+                  im = Image.open(src_path).convert('RGBA')
+                  w, h = im.size
+                  margin = int(w * 0.03)
+                  im = im.crop((margin, margin, w - margin, h - margin))
+                  nw, nh = im.size
+                  # Clean tiny bottom-right corner badge with matching mirrored obsidian circuit patch
+                  patch_size = int(nw * 0.11)
+                  patch = im.crop((margin, nh - patch_size - margin, margin + patch_size, nh - margin)).transpose(Image.FLIP_LEFT_RIGHT)
+                  im.paste(patch, (nw - patch_size, nh - patch_size))
+                  im.resize((512, 512), Image.LANCZOS).save('assets/branding/ic_launcher_512.png')
+                  densities = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}
+                  for den, px in densities.items():
+                      out_dir = f'android/app/src/main/res/mipmap-{den}'
+                      os.makedirs(out_dir, exist_ok=True)
+                      sq = im.resize((px, px), Image.LANCZOS)
+                      sq.save(f'{out_dir}/ic_launcher.png')
+                      mask = Image.new('L', (px, px), 0)
+                      ImageDraw.Draw(mask).ellipse((0, 0, px - 1, px - 1), fill=255)
+                      rnd = Image.new('RGBA', (px, px), (0, 0, 0, 0))
+                      rnd.paste(sq, (0, 0), mask)
+                      rnd.save(f'{out_dir}/ic_launcher_round.png')
+          except Exception as icon_err:
+              print('Icon gen warning:', icon_err)
+
           for p in glob.glob('android/settings.gradle*'):
               with open(p, 'r') as f: c = f.read()
               c = re.sub(r'(id\s*\(?\s*["\']org\.jetbrains\.kotlin\.android["\']\s*\)?\s*version\s*["\'])[^"\']+(["\'])', r'\g<1>1.9.24\2', c)
@@ -71,12 +109,21 @@ jobs:
                   <intent>
                       <action android:name="android.intent.action.TTS_SERVICE"/>
                   </intent>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW"/>
+                      <data android:scheme="https"/>
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.DIAL"/>
+                  </intent>
               </queries>
           '''
           if 'READ_EXTERNAL_STORAGE' not in m:
               m = m.replace('<application', perms + '\n    <application', 1)
-          if 'usesCleartextTraffic' not in m:
+          if 'requestLegacyExternalStorage' not in m:
               m = m.replace('<application', '<application android:requestLegacyExternalStorage="true"', 1)
+          if 'android:roundIcon=' not in m:
+              m = m.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"', 1)
           intent_filters = '''
               <intent-filter>
                   <action android:name="android.intent.action.VIEW"/>
@@ -190,11 +237,19 @@ jobs:
               }
           }
           '''
-          import textwrap
           with open(kt_path, 'w') as f: f.write(textwrap.dedent(kt_code).lstrip())
           PYEOF
           flutter pub get
-          flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons
+          for attempt in 1 2 3; do
+            echo "Client APK build attempt $attempt..."
+            if flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
           cp build/app/outputs/flutter-apk/app-release.apk ../KavachScan-Client-arm64.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -213,7 +268,16 @@ jobs:
         with:
           flutter-version: '3.24.5'
           channel: 'stable'
-      - name: Initialize, Patch Gradle/Manifest & Build Admin APK
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-admin-${{ hashFiles('admin_app/pubspec.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-admin-
+            ${{ runner.os }}-gradle-
+      - name: Initialize, Generate Icons, Patch Gradle/Manifest & Build Admin APK
         working-directory: admin_app
         run: |
           rm -f pubspec.lock
@@ -230,8 +294,41 @@ jobs:
               }
           }
           EOF
+          python3 -m pip install -q pillow || true
           python3 - << 'PYEOF'
-          import glob, re
+          import glob, os, re
+          try:
+              from PIL import Image, ImageDraw
+              src_path = 'assets/branding/admin_icon_source.jpg'
+              if os.path.exists(src_path):
+                  im = Image.open(src_path).convert('RGBA')
+                  w, h = im.size
+                  # Admin artwork has slight outer rounded border, crop inward cleanly 4.5%
+                  margin = int(w * 0.045)
+                  im = im.crop((margin, margin, w - margin, h - margin))
+                  nw, nh = im.size
+                  # Clean bottom-right sparkle & fill extreme corners with obsidian #06090F
+                  patch_size = int(nw * 0.11)
+                  patch = im.crop((int(nw * 0.05), nh - patch_size - int(nh * 0.04), int(nw * 0.05) + patch_size, nh - int(nh * 0.04))).transpose(Image.FLIP_LEFT_RIGHT)
+                  im.paste(patch, (nw - patch_size, nh - patch_size))
+                  bg = Image.new('RGBA', (nw, nh), (6, 9, 15, 255))
+                  # Keep centered shield clean over deep obsidian background
+                  bg.paste(im, (0, 0), im)
+                  bg.resize((512, 512), Image.LANCZOS).save('assets/branding/ic_launcher_512.png')
+                  densities = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}
+                  for den, px in densities.items():
+                      out_dir = f'android/app/src/main/res/mipmap-{den}'
+                      os.makedirs(out_dir, exist_ok=True)
+                      sq = bg.resize((px, px), Image.LANCZOS)
+                      sq.save(f'{out_dir}/ic_launcher.png')
+                      mask = Image.new('L', (px, px), 0)
+                      ImageDraw.Draw(mask).ellipse((0, 0, px - 1, px - 1), fill=255)
+                      rnd = Image.new('RGBA', (px, px), (0, 0, 0, 0))
+                      rnd.paste(sq, (0, 0), mask)
+                      rnd.save(f'{out_dir}/ic_launcher_round.png')
+          except Exception as icon_err:
+              print('Admin icon gen warning:', icon_err)
+
           for p in glob.glob('android/settings.gradle*'):
               with open(p, 'r') as f: c = f.read()
               c = re.sub(r'(id\s*\(?\s*["\']org\.jetbrains\.kotlin\.android["\']\s*\)?\s*version\s*["\'])[^"\']+(["\'])', r'\g<1>1.9.24\2', c)
@@ -252,6 +349,8 @@ jobs:
               with open(p, 'w') as f: f.write(c)
           manifest_path = 'android/app/src/main/AndroidManifest.xml'
           with open(manifest_path, 'r') as f: m = f.read()
+          if 'android:roundIcon=' not in m:
+              m = m.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"', 1)
           if 'REQUEST_INSTALL_PACKAGES' not in m:
               admin_perms = '''<uses-permission android:name="android.permission.INTERNET"/>
               <uses-permission android:name="android.permission.RECORD_AUDIO"/>
@@ -263,6 +362,13 @@ jobs:
                   <intent>
                       <action android:name="android.intent.action.TTS_SERVICE"/>
                   </intent>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW"/>
+                      <data android:scheme="https"/>
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.DIAL"/>
+                  </intent>
               </queries>
           '''
               if '<uses-permission android:name="android.permission.INTERNET"/>' in m:
@@ -272,7 +378,16 @@ jobs:
           with open(manifest_path, 'w') as f: f.write(m)
           PYEOF
           flutter pub get
-          flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons
+          for attempt in 1 2 3; do
+            echo "Admin APK build attempt $attempt..."
+            if flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
           cp build/app/outputs/flutter-apk/app-release.apk ../KavachScan-Admin-arm64.apk
       - uses: actions/upload-artifact@v4
         with:

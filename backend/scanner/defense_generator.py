@@ -782,6 +782,113 @@ def generate_client_review_pdf(
             c.drawString(54, y, f"Fix Action: {fix_line}")
             y -= 20
 
+    # White-Label Verified Consultant Signature Footer
+    c.setFillColor(colors.HexColor("#06090F"))
+    c.rect(40, 32, w - 80, 40, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#00F5A0"))
+    c.setFont("Helvetica-Bold", 9.5)
+    c.drawString(52, 54, f"VERIFIED AUDIT SEAL • {agency_name[:38]}  |  Contact/WhatsApp: {agency_contact[:34]}")
+    c.setFillColor(colors.HexColor("#00D9F5"))
+    c.setFont("Helvetica", 8.5)
+    sig_hex = hashlib.sha256(f"{target_name}|{security_score}|{agency_name}".encode("utf-8")).hexdigest()[:20]
+    c.drawString(52, 40, f"Digital Stamp SHA-256: {sig_hex}  •  Generated UTC: {datetime.utcnow().strftime('%Y-%m-%d %H:%M')}")
+
+    c.save()
+    buf.seek(0)
+    return buf.read()
+
+
+def generate_quotation_invoice_pdf(
+    client_name: str,
+    client_company: str,
+    client_phone: str,
+    target_name: str,
+    security_score: int,
+    base_fee_inr: int,
+    include_gst: bool,
+    upi_id: str,
+    scope_items: list[str],
+    agency_name: str = "KavachScan Cyber Consultancy",
+    agency_contact: str = "security@kavachscan.pro",
+    agency_tagline: str = "Authorized App & Web Security Review",
+    gstin: str = "",
+) -> bytes:
+    """Branded Security Fix Quotation & GST/Non-GST Invoice PDF with Dynamic UPI QR Code."""
+    from urllib.parse import quote as _url_quote
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    w, h = A4
+
+    gst_amt = round(base_fee_inr * 0.18) if include_gst else 0
+    total_inr = max(1, int(base_fee_inr) + gst_amt)
+    inv_no = f"KVS-{datetime.utcnow().strftime('%y%m%d')}-{abs(hash(client_name + target_name)) % 9000 + 1000}"
+
+    c.setFillColor(colors.HexColor("#06090F"))
+    c.rect(0, h - 135, w, 135, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#00F5A0"))
+    c.setFont("Helvetica-Bold", 17)
+    doc_title = "SECURITY FIX TAX INVOICE" if include_gst else "SECURITY REMEDIATION QUOTATION"
+    c.drawString(40, h - 40, f"{agency_name[:34]} — {doc_title}")
+    c.setFillColor(colors.HexColor("#00D9F5"))
+    c.setFont("Helvetica", 10)
+    c.drawString(40, h - 58, f"{agency_tagline[:55]}  |  {agency_contact[:38]}")
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(40, h - 84, f"Client: {client_name} ({client_company or 'Direct'})  •  Phone/WA: {client_phone or 'N/A'}")
+    c.drawString(40, h - 102, f"Audit Target: {target_name[:52]} (Score: {security_score}/100)")
+    c.setFillColor(colors.HexColor("#FACC15"))
+    c.setFont("Helvetica", 9.5)
+    gst_label = f"GSTIN: {gstin}" if (include_gst and gstin.strip()) else ("GST 18% Included" if include_gst else "Non-GST Consultancy Quote")
+    c.drawString(40, h - 120, f"Ref #: {inv_no}  |  Date: {datetime.utcnow().strftime('%Y-%m-%d')}  |  {gst_label}")
+
+    y = h - 165
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 12)
+    c.drawString(40, y, "Security Remediation & Hardening Scope:")
+    y -= 18
+    for idx, line in enumerate((scope_items or ["Server-Side JWT & RBAC Lock", "Secret Key Rotation & Env Isolation", "Security Headers, CORS & Live Re-Verification"])[:10], start=1):
+        c.setFont("Helvetica", 10)
+        c.setFillColor(colors.HexColor("#1F2937"))
+        c.drawString(48, y, f"{idx}. {str(line)[:82]}")
+        y -= 15
+
+    y -= 10
+    c.setFillColor(colors.HexColor("#0F172A"))
+    c.rect(40, y - 78, w - 210, 82, fill=1, stroke=0)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(52, y - 20, f"Base Consultancy / Fix Fee:   Rs. {base_fee_inr:,} INR")
+    c.setFont("Helvetica", 10.5)
+    c.drawString(52, y - 40, f"GST (18%):                    Rs. {gst_amt:,} INR" if include_gst else "Tax (Non-GST):                Rs. 0 INR")
+    c.setFillColor(colors.HexColor("#00F5A0"))
+    c.setFont("Helvetica-Bold", 13)
+    c.drawString(52, y - 64, f"TOTAL PAYABLE:                Rs. {total_inr:,} INR")
+
+    clean_upi = (upi_id or "consultancy@upi").strip()
+    upi_uri = f"upi://pay?pa={_url_quote(clean_upi)}&pn={_url_quote(agency_name[:28])}&am={total_inr}&cu=INR&tn={_url_quote(inv_no)}"
+    try:
+        qr_widget = qr.QrCodeWidget(upi_uri)
+        bounds = qr_widget.getBounds()
+        bw = bounds[2] - bounds[0]
+        bh = bounds[3] - bounds[1]
+        d = Drawing(115, 115, transform=[115.0 / max(1, bw), 0, 0, 115.0 / max(1, bh), 0, 0])
+        d.add(qr_widget)
+        renderPDF.draw(d, c, w - 155, y - 92)
+    except Exception:
+        pass
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawString(w - 155, y - 104, f"Scan & Pay UPI: {clean_upi[:22]}")
+
+    c.setFillColor(colors.HexColor("#06090F"))
+    c.rect(40, 32, w - 80, 38, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#00F5A0"))
+    c.setFont("Helvetica-Bold", 9.5)
+    c.drawString(52, 52, f"AUTHORIZED CONSULTANT STAMP • {agency_name[:34]}  |  WA/Call: {agency_contact[:34]}")
+    c.setFillColor(colors.HexColor("#00D9F5"))
+    c.setFont("Helvetica", 8)
+    c.drawString(52, 39, f"Digital Ref: {inv_no}  •  Includes 100/100 Live Re-Verification & Developer Sign-Off")
+
     c.save()
     buf.seek(0)
     return buf.read()

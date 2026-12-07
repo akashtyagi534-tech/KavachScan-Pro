@@ -11,7 +11,7 @@ from typing import Optional
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from scanner.apk_obb_analyzer import analyze_archive_bundle_detailed
@@ -24,6 +24,7 @@ from scanner.defense_generator import (
     generate_audit_certificate_pdf,
     generate_client_review_pdf,
     generate_dual_mode_pdf,
+    generate_quotation_invoice_pdf,
     retest_poc_routes,
 )
 from scanner.enterprise_modules import (
@@ -34,6 +35,7 @@ from scanner.enterprise_modules import (
     build_scan_comparison,
 )
 from scanner.eof_analyzer import analyze_eof, extract_file_metadata
+from scanner.hacker_eye import crawl_deep_hacker_xray, verify_developer_patch_live
 from scanner.pentest_lab import (
     TOOLS_CATALOG,
     inspect_live_packet_stream,
@@ -52,7 +54,7 @@ from scanner.voice_ai import (
 )
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, normalize_url
 
-app = FastAPI(title="KavachScan Pro Max Cyber-Audit & Defense API", version="3.0.0")
+app = FastAPI(title="KavachScan Pro Max Cyber-Audit & Defense API", version="3.3.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -170,7 +172,45 @@ def init_db():
         agency_name TEXT DEFAULT 'KavachScan Cyber Consultancy',
         agency_contact TEXT DEFAULT 'security@kavachscan.pro',
         agency_tagline TEXT DEFAULT 'Authorized App & Web Security Review',
-        logo_initials TEXT DEFAULT 'KS'
+        logo_initials TEXT DEFAULT 'KS',
+        upi_id TEXT DEFAULT 'consultancy@upi'
+    );
+    CREATE TABLE IF NOT EXISTS client_telemetry_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_name TEXT DEFAULT '',
+        device_id TEXT DEFAULT '',
+        license_key TEXT DEFAULT '',
+        user_mobile TEXT DEFAULT '',
+        event_type TEXT DEFAULT 'scan',
+        target_name TEXT DEFAULT '',
+        question TEXT DEFAULT '',
+        ai_reply_summary TEXT DEFAULT '',
+        error_message TEXT DEFAULT '',
+        threat_score INTEGER DEFAULT 100,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS crm_clients (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_name TEXT NOT NULL,
+        company TEXT DEFAULT '',
+        phone_whatsapp TEXT DEFAULT '',
+        deal_stage TEXT DEFAULT 'Lead',
+        target_url TEXT DEFAULT '',
+        custom_fee_inr INTEGER DEFAULT 15000,
+        notes TEXT DEFAULT '',
+        last_scan_score INTEGER DEFAULT 100,
+        updated_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS verify_links (
+        token TEXT PRIMARY KEY,
+        target_url TEXT NOT NULL,
+        target_type TEXT DEFAULT 'Website',
+        initial_score INTEGER DEFAULT 0,
+        findings_summary_json TEXT DEFAULT '[]',
+        agency_name TEXT DEFAULT '',
+        agency_contact TEXT DEFAULT '',
+        created_at TEXT NOT NULL
     );
     INSERT OR IGNORE INTO agency_branding (id) VALUES (1);
     INSERT OR IGNORE INTO admin_config (id, active_ai_model, failover_enabled, daily_free_scans, vip_paywall_enabled)
@@ -179,6 +219,7 @@ def init_db():
     # Safe additive migrations for pre-existing DBs
     _ensure_column(conn, "users", "vip_key_used", "TEXT DEFAULT ''")
     _ensure_column(conn, "users", "scan_credits", "INTEGER DEFAULT 25")
+    _ensure_column(conn, "agency_branding", "upi_id", "TEXT DEFAULT 'consultancy@upi'")
     _ensure_column(conn, "admin_config", "telegram_chat_id", "TEXT DEFAULT ''")
     _ensure_column(conn, "admin_config", "watchdog_enabled", "INTEGER DEFAULT 1")
     _ensure_column(conn, "admin_config", "watchdog_targets_json", "TEXT DEFAULT '[\"https://example.com\"]'")
@@ -243,6 +284,79 @@ class AgencyBrandingPayload(BaseModel):
     agency_contact: str = "security@kavachscan.pro"
     agency_tagline: str = "Authorized App & Web Security Review"
     logo_initials: str = "KS"
+    upi_id: str = "consultancy@upi"
+
+
+class DeepHackerXrayPayload(BaseModel):
+    url: str
+    auth_headers: dict[str, str] = {}
+    bearer_token: str = ""
+    session_cookie: str = ""
+    client_name: str = ""
+    device_id: str = ""
+    license_key: str = ""
+    user_mobile: str = ""
+
+
+class TelemetryEventPayload(BaseModel):
+    client_name: str = ""
+    device_id: str = ""
+    license_key: str = ""
+    user_mobile: str = ""
+    event_type: str = "scan"
+    target_name: str = ""
+    question: str = ""
+    ai_reply_summary: str = ""
+    error_message: str = ""
+    threat_score: int = 100
+
+
+class CrmClientPayload(BaseModel):
+    client_name: str
+    company: str = ""
+    phone_whatsapp: str = ""
+    deal_stage: str = "Lead"
+    target_url: str = ""
+    custom_fee_inr: int = 15000
+    notes: str = ""
+    last_scan_score: int = 100
+
+
+class QuotationPdfPayload(BaseModel):
+    client_name: str
+    client_company: str = ""
+    client_phone: str = ""
+    target_name: str
+    security_score: int = 100
+    base_fee_inr: int = 15000
+    include_gst: bool = False
+    upi_id: str = "consultancy@upi"
+    gstin: str = ""
+    scope_items: list[str] = []
+    agency_name: str = ""
+    agency_contact: str = ""
+    agency_tagline: str = ""
+
+
+class VerifyCreatePayload(BaseModel):
+    target_url: str
+    target_type: str = "Website"
+    initial_score: int = 0
+    findings: list[dict] = []
+
+
+class AdminLicenseCreatePayload(BaseModel):
+    pin: str = ""
+    plan: str = "Monthly Pro"
+    credits_limit: int = 100
+    assigned_to: str = ""
+
+
+class AdminLicenseTogglePayload(BaseModel):
+    pin: str = ""
+    key: str
+    action: str = "toggle"  # toggle | suspend | activate | renew
+    extra_credits: int = 50
 
 
 class ClientReviewPdfPayload(BaseModel):
@@ -552,6 +666,20 @@ def evaluate_and_record(
             "UPDATE users SET vulnerable_scans_count = vulnerable_scans_count + 1 WHERE mobile = ?",
             (normalize_mobile(user_mobile),),
         )
+    conn.execute(
+        """INSERT INTO client_telemetry_events
+           (client_name, user_mobile, event_type, target_name, error_message, threat_score, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (
+            user_name,
+            normalize_mobile(user_mobile),
+            "scan",
+            target_name,
+            f"Critical={summary['critical']}, High={summary['high']}" if summary["critical"] > 0 else "",
+            score,
+            datetime.utcnow().isoformat(),
+        ),
+    )
     conn.commit()
     conn.close()
 
@@ -560,7 +688,7 @@ def evaluate_and_record(
         "target_type": target_type,
         "target_name": target_name,
         "security_score": score,
-        "is_100_percent_safe": total_bugs == 0,
+        "is_100_percent_safe": total_bugs == 0 and score == 100,
         "red_alert_triggered": pushed_to_admin,
         "summary": summary,
         "findings": findings,
@@ -569,6 +697,44 @@ def evaluate_and_record(
     if xray_modules is not None:
         resp["xray_modules"] = xray_modules
     return resp
+
+
+def _record_telemetry(
+    client_name: str = "",
+    device_id: str = "",
+    license_key: str = "",
+    user_mobile: str = "",
+    event_type: str = "copilot",
+    target_name: str = "",
+    question: str = "",
+    ai_reply_summary: str = "",
+    error_message: str = "",
+    threat_score: int = 100,
+):
+    try:
+        conn = get_db()
+        conn.execute(
+            """INSERT INTO client_telemetry_events
+               (client_name, device_id, license_key, user_mobile, event_type, target_name, question, ai_reply_summary, error_message, threat_score, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                client_name[:100],
+                device_id[:80],
+                license_key[:60],
+                normalize_mobile(user_mobile) if user_mobile else "",
+                event_type[:40],
+                target_name[:180],
+                question[:400],
+                ai_reply_summary[:350],
+                error_message[:350],
+                int(threat_score),
+                datetime.utcnow().isoformat(),
+            ),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
 
 
 # =============================================================================
@@ -581,7 +747,7 @@ def health():
     return {
         "status": "lockdown" if cfg.get("emergency_lockdown") == 1 else "online",
         "service": "KavachScan Pro Max",
-        "version": "3.2.0",
+        "version": "3.3.0",
         "tools_available": len(TOOLS_CATALOG),
         "timestamp": datetime.utcnow().isoformat(),
     }
@@ -633,8 +799,8 @@ async def app_latest_release():
     env_client = os.environ.get("CLIENT_APK_URL", "").strip()
     env_admin = os.environ.get("ADMIN_APK_URL", "").strip()
 
-    latest_version = env_ver or "3.1.0"
-    release_notes = "Waveform Voice Copilot UI, Gemini Peer Conversational AI & Live OTA Updater."
+    latest_version = env_ver or "3.3.0"
+    release_notes = "Custom Shield Icons, Hacker-Eye Deep X-Ray Crawler, Live Traffic Sandbox, Client Radar & Deal Closer CRM."
     client_url = env_client
     admin_url = env_admin
     release_html = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases"
@@ -722,19 +888,43 @@ def redeem_vip(payload: VipRedeemPayload):
     keys_list = json.loads(cfg["vip_license_keys_json"] or "[]") if cfg else []
     found = None
     for item in keys_list:
-        if item.get("key") == key_in and not item.get("redeemed_by"):
+        if isinstance(item, dict) and item.get("key") == key_in:
+            if item.get("status") == "Suspended":
+                conn.close()
+                raise HTTPException(status_code=403, detail="This License Key is suspended by Admin.")
+            if item.get("redeemed_by") and item.get("redeemed_by") != mob:
+                continue
             item["redeemed_by"] = mob
             item["redeemed_at"] = datetime.utcnow().isoformat()
+            item["usage_count"] = int(item.get("usage_count") or 0) + 1
+            item.setdefault("status", "Active")
             found = item
             break
     if not found:
         conn.close()
-        raise HTTPException(status_code=400, detail="Invalid or already redeemed VIP License Key")
+        raise HTTPException(status_code=400, detail="Invalid, suspended, or already redeemed VIP License Key")
+    credits_grant = int(found.get("credits_limit") or 100)
     conn.execute("UPDATE admin_config SET vip_license_keys_json = ? WHERE id = 1", (json.dumps(keys_list),))
-    conn.execute("UPDATE users SET is_vip = 1, vip_key_used = ? WHERE mobile = ?", (key_in, mob))
+    conn.execute(
+        "UPDATE users SET is_vip = 1, vip_key_used = ?, scan_credits = MAX(scan_credits, ?) WHERE mobile = ?",
+        (key_in, credits_grant, mob),
+    )
     conn.commit()
     conn.close()
-    return {"ok": True, "is_vip": True, "message": "VIP License activated!"}
+    _record_telemetry(
+        user_mobile=mob,
+        license_key=key_in,
+        event_type="license_redeem",
+        target_name=found.get("plan", "Monthly Pro"),
+        ai_reply_summary=f"License active ({credits_grant} credits)",
+    )
+    return {
+        "ok": True,
+        "is_vip": True,
+        "plan": found.get("plan", "Monthly Pro"),
+        "credits": credits_grant,
+        "message": "License Key activated!",
+    }
 
 
 # =============================================================================
@@ -807,6 +997,53 @@ async def scan_file_endpoint(
         "overall_entropy": meta["overall_entropy"],
     }
     return report
+
+
+@app.post("/api/scan/deep-hacker-xray")
+async def deep_hacker_xray_endpoint(payload: DeepHackerXrayPayload):
+    check_not_locked_down()
+    session_hdrs = dict(payload.auth_headers or {})
+    if payload.bearer_token.strip():
+        tok = payload.bearer_token.strip()
+        session_hdrs["Authorization"] = tok if tok.lower().startswith("bearer ") else f"Bearer {tok}"
+    if payload.session_cookie.strip():
+        session_hdrs["Cookie"] = payload.session_cookie.strip()
+    try:
+        xray_res = await crawl_deep_hacker_xray(payload.url.strip(), auth_headers=session_hdrs or None)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        _record_telemetry(
+            client_name=payload.client_name,
+            device_id=payload.device_id,
+            license_key=payload.license_key,
+            user_mobile=payload.user_mobile,
+            event_type="error",
+            target_name=payload.url.strip(),
+            error_message=str(exc)[:280],
+            threat_score=0,
+        )
+        raise HTTPException(status_code=500, detail=f"Deep X-Ray failed: {exc}")
+
+    findings = xray_res.get("findings") or []
+    score = int(xray_res.get("security_score", 100))
+    crit = sum(1 for f in findings if f.get("severity") == "Critical")
+    _record_telemetry(
+        client_name=payload.client_name or "Consultant Client",
+        device_id=payload.device_id,
+        license_key=payload.license_key,
+        user_mobile=payload.user_mobile,
+        event_type="hacker_eye_xray",
+        target_name=xray_res.get("target_name", payload.url.strip()),
+        ai_reply_summary=xray_res.get("voice_narration_hi", "")[:240],
+        error_message=f"OpenDoors={len(xray_res.get('open_doors', []))}, Keys={len(xray_res.get('forgotten_keys', []))}" if findings else "",
+        threat_score=score,
+    )
+    if crit > 0:
+        await push_telegram_alert(
+            f"🕷️ Hacker-Eye X-Ray CRITICAL: {payload.url.strip()} | OpenDoors={len(xray_res.get('open_doors', []))} | Keys={len(xray_res.get('forgotten_keys', []))}"
+        )
+    return xray_res
 
 
 # =============================================================================
@@ -999,6 +1236,13 @@ async def ai_security_advisor(payload: AiAdvisorPayload):
     ans = res["reply"]["answer_hinglish"]
     code = res["reply"].get("code_snippet", "")
     advice = f"{ans}\n\nFix Code:\n{code}" if code else ans
+    _record_telemetry(
+        event_type="copilot_question",
+        target_name=payload.target_name,
+        question=q_text,
+        ai_reply_summary=ans[:260],
+        threat_score=payload.security_score,
+    )
     return {
         "ok": True,
         "slot_used": res.get("slot_used", 0),
@@ -1015,7 +1259,7 @@ async def ai_chat_copilot(payload: ChatCopilotPayload):
     model_name = cfg.get("active_ai_model") or "gemini-2.5-flash"
     failover = cfg.get("failover_enabled", 1) == 1
     keys = get_server_ai_keys()
-    return await generate_copilot_reply(
+    res = await generate_copilot_reply(
         question=payload.question,
         target_name=payload.target_name,
         target_type=payload.target_type,
@@ -1027,6 +1271,16 @@ async def ai_chat_copilot(payload: ChatCopilotPayload):
         failover_enabled=failover,
         pitch_mode=payload.pitch_mode,
     )
+    _record_telemetry(
+        client_name=payload.user_name,
+        user_mobile=payload.user_mobile,
+        event_type="copilot_question",
+        target_name=payload.target_name,
+        question=payload.question,
+        ai_reply_summary=res.get("reply", {}).get("answer_hinglish", "")[:260],
+        threat_score=payload.security_score,
+    )
+    return res
 
 
 @app.post("/api/ai/tts")
@@ -1059,7 +1313,7 @@ async def ai_voice_ask_json(payload: VoiceAskJsonPayload):
         except Exception:
             audio_bytes = None
 
-    return await process_voice_question(
+    res = await process_voice_question(
         audio_bytes=audio_bytes,
         mime_type=payload.mime_type,
         transcript_hint=payload.transcript,
@@ -1073,6 +1327,14 @@ async def ai_voice_ask_json(payload: VoiceAskJsonPayload):
         failover_enabled=failover,
         pitch_mode=payload.pitch_mode,
     )
+    _record_telemetry(
+        event_type="voice_copilot_question",
+        target_name=payload.target_name,
+        question=res.get("transcript", payload.transcript),
+        ai_reply_summary=res.get("reply", {}).get("answer_hinglish", "")[:260],
+        threat_score=payload.security_score,
+    )
+    return res
 
 
 @app.post("/api/ai/voice-ask-upload")
@@ -1229,6 +1491,7 @@ async def ultra_pitch_mode(payload: ChatCopilotPayload):
 
 
 @app.post("/api/ultra/breach-radar")
+@app.post("/api/recon/breach-radar")
 async def ultra_breach_radar(payload: TargetPayload):
     check_not_locked_down()
     return await run_breach_exposure_radar(payload.target)
@@ -1503,8 +1766,14 @@ def get_agency_branding():
 def update_agency_branding(payload: AgencyBrandingPayload):
     conn = get_db()
     conn.execute(
-        """UPDATE agency_branding SET agency_name = ?, agency_contact = ?, agency_tagline = ?, logo_initials = ? WHERE id = 1""",
-        (payload.agency_name.strip(), payload.agency_contact.strip(), payload.agency_tagline.strip(), payload.logo_initials.strip()[:4]),
+        """UPDATE agency_branding SET agency_name = ?, agency_contact = ?, agency_tagline = ?, logo_initials = ?, upi_id = ? WHERE id = 1""",
+        (
+            payload.agency_name.strip(),
+            payload.agency_contact.strip(),
+            payload.agency_tagline.strip(),
+            payload.logo_initials.strip()[:4],
+            (payload.upi_id or "consultancy@upi").strip(),
+        ),
     )
     conn.commit()
     row = dict(conn.execute("SELECT * FROM agency_branding WHERE id = 1").fetchone())
@@ -1770,3 +2039,314 @@ def export_alert_pdf(alert_id: int, pin: str):
         media_type="application/pdf",
         headers={"Content-Disposition": f"attachment; filename=KavachScan_Report_{alert_id}.pdf"},
     )
+
+
+
+# =============================================================================
+# LIVE CLIENT TELEMETRY & ADMIN ISSUE RADAR
+# =============================================================================
+@app.post("/api/telemetry/client-event")
+def log_client_telemetry_event(payload: TelemetryEventPayload):
+    _record_telemetry(
+        client_name=payload.client_name,
+        device_id=payload.device_id,
+        license_key=payload.license_key,
+        user_mobile=payload.user_mobile,
+        event_type=payload.event_type,
+        target_name=payload.target_name,
+        question=payload.question,
+        ai_reply_summary=payload.ai_reply_summary,
+        error_message=payload.error_message,
+        threat_score=payload.threat_score,
+    )
+    return {"ok": True}
+
+
+@app.get("/api/admin/client-activity")
+def get_admin_client_activity(pin: str):
+    verify_admin_pin(pin)
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM client_telemetry_events ORDER BY id DESC LIMIT 200"
+    ).fetchall()
+    conn.close()
+    events = [dict(r) for r in rows]
+    questions_count = sum(1 for e in events if "question" in (e.get("event_type") or "") or e.get("question"))
+    errors_count = sum(1 for e in events if e.get("error_message"))
+    return {
+        "ok": True,
+        "total": len(events),
+        "questions_count": questions_count,
+        "errors_count": errors_count,
+        "events": events,
+    }
+
+
+# =============================================================================
+# SHAREABLE DEVELOPER LIVE FIX-VERIFY LINK (/verify/{token})
+# =============================================================================
+@app.post("/api/verify/create")
+def create_developer_verify_link(payload: VerifyCreatePayload):
+    token = secrets.token_urlsafe(9)
+    conn = get_db()
+    brand = conn.execute("SELECT * FROM agency_branding WHERE id = 1").fetchone()
+    b = dict(brand) if brand else {}
+    conn.execute(
+        """INSERT INTO verify_links
+           (token, target_url, target_type, initial_score, findings_summary_json, agency_name, agency_contact, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            token,
+            payload.target_url.strip(),
+            payload.target_type,
+            int(payload.initial_score),
+            json.dumps([f.get("title_en") or f.get("title_hi") or "Issue" for f in payload.findings[:12]], ensure_ascii=False),
+            b.get("agency_name") or "KavachScan Cyber Consultancy",
+            b.get("agency_contact") or "security@kavachscan.pro",
+            datetime.utcnow().isoformat(),
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return {
+        "ok": True,
+        "token": token,
+        "verify_path": f"/verify/{token}",
+        "agency_name": b.get("agency_name") or "KavachScan Cyber Consultancy",
+    }
+
+
+@app.get("/verify/{token}", response_class=HTMLResponse)
+def developer_verify_page(token: str):
+    import html as _html
+    conn = get_db()
+    row = conn.execute("SELECT * FROM verify_links WHERE token = ?", (token.strip(),)).fetchone()
+    conn.close()
+    if not row:
+        return HTMLResponse("<h2>Verification token not found or expired.</h2>", status_code=404)
+    r = dict(row)
+    target_esc = _html.escape(r["target_url"])
+    agency_esc = _html.escape(r.get("agency_name") or "KavachScan Cyber Consultancy")
+    contact_esc = _html.escape(r.get("agency_contact") or "security@kavachscan.pro")
+    tok_esc = _html.escape(token.strip())
+    html_page = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>{agency_esc} — Developer Fix Verification</title>
+<style>
+  body{{background:#06090F;color:#E5E7EB;font-family:system-ui,sans-serif;padding:24px;max-width:720px;margin:auto;}}
+  .card{{background:#0B1220;border:1px solid #00D9F5;border-radius:16px;padding:20px;margin-top:16px;}}
+  .badge{{display:inline-block;padding:4px 10px;border-radius:20px;background:#00F5A022;color:#00F5A0;font-size:12px;font-weight:700;}}
+  button{{background:linear-gradient(90deg,#00D9F5,#00F5A0);color:#000;border:0;padding:12px 20px;border-radius:24px;font-weight:800;cursor:pointer;font-size:14px;width:100%;}}
+  .row{{padding:8px 0;border-bottom:1px solid #1E293B;font-size:13px;}}
+</style>
+</head>
+<body>
+  <span class="badge">WHITE-LABEL AUDIT VERIFY • {agency_esc}</span>
+  <h2>Developer Live Fix-Verify Portal</h2>
+  <div class="card">
+    <p><strong>Target:</strong> {target_esc}</p>
+    <p><strong>Initial Audit Score:</strong> {r['initial_score']}/100 &nbsp;|&nbsp; <strong>Consultant Contact:</strong> {contact_esc}</p>
+    <button onclick="runCheck()">Re-Verify Patched Target Live Now</button>
+    <div id="out" style="margin-top:16px;"></div>
+  </div>
+<script>
+async function runCheck() {{
+  const out = document.getElementById('out');
+  out.innerHTML = '<p style="color:#00D9F5">Probing live headers & sensitive paths (read-only)...</p>';
+  const res = await fetch('/verify/{tok_esc}/recheck');
+  const data = await res.json();
+  let h = '<h3>' + (data.verdict || '') + '</h3>';
+  for (const c of (data.checks || [])) {{
+    h += '<div class="row">' + (c.passed ? '✅ ' : '❌ ') + '<strong>' + c.name + '</strong>: ' + c.detail + '</div>';
+  }}
+  out.innerHTML = h;
+}}
+</script>
+</body>
+</html>"""
+    return HTMLResponse(html_page)
+
+
+@app.get("/verify/{token}/recheck")
+async def developer_verify_recheck(token: str):
+    conn = get_db()
+    row = conn.execute("SELECT * FROM verify_links WHERE token = ?", (token.strip(),)).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Verification token not found")
+    return await verify_developer_patch_live(row["target_url"])
+
+
+# =============================================================================
+# CONSULTANT CRM, DEAL PIPELINE & CUSTOM FEE QUOTATION / INVOICE PDF
+# =============================================================================
+@app.get("/api/crm/clients")
+def crm_list_clients():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM crm_clients ORDER BY id DESC LIMIT 200").fetchall()
+    conn.close()
+    return {"ok": True, "clients": [dict(r) for r in rows]}
+
+
+@app.post("/api/crm/clients")
+def crm_create_client(payload: CrmClientPayload):
+    now = datetime.utcnow().isoformat()
+    conn = get_db()
+    cur = conn.execute(
+        """INSERT INTO crm_clients
+           (client_name, company, phone_whatsapp, deal_stage, target_url, custom_fee_inr, notes, last_scan_score, updated_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            payload.client_name.strip(),
+            payload.company.strip(),
+            payload.phone_whatsapp.strip(),
+            payload.deal_stage.strip() or "Lead",
+            payload.target_url.strip(),
+            int(payload.custom_fee_inr),
+            payload.notes.strip(),
+            int(payload.last_scan_score),
+            now,
+            now,
+        ),
+    )
+    cid = cur.lastrowid
+    row = dict(conn.execute("SELECT * FROM crm_clients WHERE id = ?", (cid,)).fetchone())
+    conn.commit()
+    conn.close()
+    return {"ok": True, "client": row}
+
+
+@app.put("/api/crm/clients/{client_id}")
+def crm_update_client(client_id: int, payload: CrmClientPayload):
+    now = datetime.utcnow().isoformat()
+    conn = get_db()
+    ex = conn.execute("SELECT id FROM crm_clients WHERE id = ?", (client_id,)).fetchone()
+    if not ex:
+        conn.close()
+        raise HTTPException(status_code=404, detail="CRM Client not found")
+    conn.execute(
+        """UPDATE crm_clients SET
+           client_name = ?, company = ?, phone_whatsapp = ?, deal_stage = ?,
+           target_url = ?, custom_fee_inr = ?, notes = ?, last_scan_score = ?, updated_at = ?
+           WHERE id = ?""",
+        (
+            payload.client_name.strip(),
+            payload.company.strip(),
+            payload.phone_whatsapp.strip(),
+            payload.deal_stage.strip() or "Lead",
+            payload.target_url.strip(),
+            int(payload.custom_fee_inr),
+            payload.notes.strip(),
+            int(payload.last_scan_score),
+            now,
+            client_id,
+        ),
+    )
+    row = dict(conn.execute("SELECT * FROM crm_clients WHERE id = ?", (client_id,)).fetchone())
+    conn.commit()
+    conn.close()
+    return {"ok": True, "client": row}
+
+
+@app.delete("/api/crm/clients/{client_id}")
+def crm_delete_client(client_id: int):
+    conn = get_db()
+    conn.execute("DELETE FROM crm_clients WHERE id = ?", (client_id,))
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+@app.post("/api/report/quotation-pdf")
+def generate_quotation_pdf_endpoint(payload: QuotationPdfPayload):
+    conn = get_db()
+    brand = conn.execute("SELECT * FROM agency_branding WHERE id = 1").fetchone()
+    conn.close()
+    b = dict(brand) if brand else {}
+    pdf_bytes = generate_quotation_invoice_pdf(
+        client_name=payload.client_name,
+        client_company=payload.client_company,
+        client_phone=payload.client_phone,
+        target_name=payload.target_name,
+        security_score=payload.security_score,
+        base_fee_inr=payload.base_fee_inr,
+        include_gst=payload.include_gst,
+        upi_id=payload.upi_id.strip() or b.get("upi_id") or "consultancy@upi",
+        scope_items=payload.scope_items,
+        agency_name=payload.agency_name.strip() or b.get("agency_name") or "KavachScan Cyber Consultancy",
+        agency_contact=payload.agency_contact.strip() or b.get("agency_contact") or "security@kavachscan.pro",
+        agency_tagline=payload.agency_tagline.strip() or b.get("agency_tagline") or "Authorized App & Web Security Review",
+        gstin=payload.gstin,
+    )
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": "attachment; filename=KavachScan_Quotation_Invoice.pdf"},
+    )
+
+
+# =============================================================================
+# REMOTE CLIENT ACCESS KEY & LICENSE PLAN CONTROLLER (ADMIN)
+# =============================================================================
+@app.post("/api/admin/license/create")
+def admin_license_create(payload: AdminLicenseCreatePayload, pin: str = Query("")):
+    verify_admin_pin(payload.pin.strip() or pin.strip())
+    new_key = f"KVCH-{payload.plan.split()[0].upper()[:4]}-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
+    conn = get_db()
+    row = conn.execute("SELECT vip_license_keys_json FROM admin_config WHERE id = 1").fetchone()
+    keys_list = json.loads(row["vip_license_keys_json"] or "[]") if row else []
+    entry = {
+        "key": new_key,
+        "plan": payload.plan,
+        "credits_limit": int(payload.credits_limit),
+        "usage_count": 0,
+        "status": "Active",
+        "assigned_to": payload.assigned_to.strip(),
+        "created_at": datetime.utcnow().isoformat(),
+        "redeemed_by": None,
+    }
+    keys_list.insert(0, entry)
+    conn.execute("UPDATE admin_config SET vip_license_keys_json = ? WHERE id = 1", (json.dumps(keys_list),))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "new_key": new_key, "entry": entry, "vip_license_keys": keys_list}
+
+
+@app.post("/api/admin/license/toggle")
+def admin_license_toggle(payload: AdminLicenseTogglePayload, pin: str = Query("")):
+    verify_admin_pin(payload.pin.strip() or pin.strip())
+    key_target = payload.key.strip().upper()
+    conn = get_db()
+    row = conn.execute("SELECT vip_license_keys_json FROM admin_config WHERE id = 1").fetchone()
+    keys_list = json.loads(row["vip_license_keys_json"] or "[]") if row else []
+    updated = None
+    for item in keys_list:
+        if isinstance(item, dict) and item.get("key") == key_target:
+            act = payload.action.lower()
+            if act == "suspend":
+                item["status"] = "Suspended"
+            elif act == "activate":
+                item["status"] = "Active"
+            elif act == "renew":
+                item["status"] = "Active"
+                item["credits_limit"] = int(item.get("credits_limit") or 50) + int(payload.extra_credits)
+                item["renewed_at"] = datetime.utcnow().isoformat()
+            else:
+                item["status"] = "Suspended" if item.get("status", "Active") == "Active" else "Active"
+            updated = item
+            if item.get("redeemed_by"):
+                conn.execute(
+                    "UPDATE users SET is_vip = ?, scan_credits = MAX(scan_credits, ?) WHERE mobile = ?",
+                    (1 if item["status"] == "Active" else 0, int(item.get("credits_limit") or 50), item["redeemed_by"]),
+                )
+            break
+    if not updated:
+        conn.close()
+        raise HTTPException(status_code=404, detail="License key not found")
+    conn.execute("UPDATE admin_config SET vip_license_keys_json = ? WHERE id = 1", (json.dumps(keys_list),))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "entry": updated, "vip_license_keys": keys_list}

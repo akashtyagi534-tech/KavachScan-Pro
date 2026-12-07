@@ -101,14 +101,44 @@ def _extract_text(raw: dict) -> str:
         return ""
 
 
+def _find_best_matching_finding(question: str, findings: list[dict]) -> dict | None:
+    if not findings:
+        return None
+    q_tokens = {w for w in question.lower().replace("/", " ").replace(".", " ").split() if len(w) > 2}
+    best_f = None
+    best_hits = 0
+    for f in findings:
+        hay = " ".join([
+            str(f.get("title_en", "")),
+            str(f.get("title_hi", "")),
+            str(f.get("category", "")),
+            str(f.get("exact_location", "")),
+            str(f.get("attack_risk_en", "")),
+        ]).lower()
+        hits = sum(1 for tok in q_tokens if tok in hay)
+        if hits > best_hits:
+            best_hits = hits
+            best_f = f
+    return best_f or findings[0]
+
+
 def _build_local_hinglish_fallback(
     question: str,
     target_name: str,
     security_score: int,
     findings: list[dict],
     pitch_mode: bool = False,
+    xray_modules: dict | None = None,
 ) -> tuple[str, str]:
-    """Deterministic warm Hinglish security answer when AI keys are absent or offline."""
+    """Question-aware, non-repetitive warm Hinglish security advisor engine."""
+    q_clean = (question or "").strip()
+    q_lower = q_clean.lower()
+    xm = xray_modules or {}
+    rev = xm.get("reverse_engineering") or {}
+    perms = rev.get("permissions_found") or xm.get("permissions") or []
+    urls = rev.get("extracted_api_urls") or xm.get("api_urls") or []
+    flags = rev.get("manifest_flags") or []
+
     if pitch_mode:
         crit = sum(1 for f in findings if f.get("severity") == "Critical")
         high = sum(1 for f in findings if f.get("severity") == "High")
@@ -116,58 +146,128 @@ def _build_local_hinglish_fallback(
         est_usd = "$18,000 – $145,000+" if (crit > 0 or high > 0) else "$2,500 – $10,000"
         ans = (
             f"Namaste! '{target_name}' ka live security audit score {security_score}/100 aaya hai "
-            f"({crit} Critical, {high} High risks). Business perspective se dekhein toh agar koi khula API endpoint ya leaked key "
-            f"breach hoti hai, toh estimated financial & downtime impact {est_inr} ({est_usd}) tak ja sakta hai. "
-            "India ke DPDP Act 2023 aur CERT-In guidelines ke hisaab se personal data leak report na karne ya protect na karne par heavy regulatory penalty lagti hai. "
-            "Acchi baat yeh hai ki KavachScan ke 1-Click Fix Pack se hum aaj hi server JWT lock, security headers aur secret rotation karke aapka score 100/100 kar sakte hain."
+            f"({crit} Critical, {high} High risks). Sawaal \"{q_clean or 'Business impact'}\" ke context mein: "
+            f"agar koi khuli API ya key breach hoti hai toh estimated impact {est_inr} ({est_usd}) tak ja sakta hai, "
+            "aur India ke DPDP Act 2023 + CERT-In 6-hour reporting rules ke tehat heavy compliance penalty aa sakti hai. "
+            "KavachScan Fix Pack se aaj hi server JWT lock, headers aur secret rotation apply karke score 100/100 kar sakte hain."
         )
         code = (
-            "# Priority Executive Remediation Checklist\n"
+            "# Executive Remediation Checklist\n"
             "1. Rotate any exposed API keys / tokens immediately\n"
             "2. Enable Server-Side JWT + RBAC Middleware on /api/*\n"
-            "3. Restrict CORS + Enable HSTS, CSP, X-Frame-Options\n"
-            "4. Re-scan to unlock KavachScan Supreme 100/100 Verified Trust Seal"
+            "3. Restrict CORS + Enable HSTS, CSP, X-Frame-Options"
         )
         return ans, code
 
-    if not findings:
+    matched = _find_best_matching_finding(q_clean, findings)
+    finding_titles = ", ".join(
+        str(f.get("title_en") or f.get("title_hi") or "Issue") for f in findings[:3]
+    ) or "None"
+
+    if any(k in q_lower for k in ("duplicate", "clone", "admin", "panel", "fake")):
+        loc = (matched or {}).get("exact_location", target_name)
         ans = (
-            f"Dekho bhai, '{target_name}' par abhi score {security_score}/100 aaya hai aur koi critical secret leak ya khula database nahi mila. "
-            f"Tumhara sawaal tha: \"{question}\" — best practice yeh hai ki har 90 din mein API keys rotate karo, "
-            "strict CORS allowlist rakho aur GitHub pre-commit secret blocker ON rakho."
+            f"Bhai, aapne poocha \"{q_clean}\" — dekho '{target_name}' (Score: {security_score}/100) mein agar admin APIs par server-side JWT + role check miss ho "
+            f"(jaise '{loc}' par), toh koi external clone UI direct backend endpoints se connect hone ka risk bana sakta hai. "
+            f"Abhi scan mein {len(findings)} finding(s) hain ({finding_titles}). Solution simple hai: har admin route par Bearer JWT verify + RBAC check + strict CORS origin allowlist lagao."
         )
         code = (
-            "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;\n"
-            "add_header X-Content-Type-Options \"nosniff\" always;"
+            "def require_master_admin(user = Depends(verify_jwt)):\n"
+            "    if user.get('role') != 'MASTER_ADMIN':\n"
+            "        raise HTTPException(status_code=403, detail='Forbidden')\n"
+            "    return user"
         )
         return ans, code
 
-    top = findings[0]
-    loc = top.get("exact_location", target_name)
-    title_hi = top.get("title_hi") or top.get("title_en") or "Security Misconfiguration"
-    risk_hi = top.get("attack_risk_hi") or top.get("attack_risk_en") or ""
-    fix_code = top.get("remediation_code") or "# Enforce server-side JWT + RBAC middleware"
+    if any(k in q_lower for k in ("payment", "wallet", "razorpay", "stripe", "upi", "amount", "fee")):
+        ans = (
+            f"Dekho bhai, '{q_clean}' ke liye sabse zaroori rule yeh hai: '{target_name}' ke wallet/payment flow mein kabhi frontend se aane wale amount ya status par trust mat karo. "
+            "Hamesha backend DB se order price fetch karo, Razorpay/Stripe webhook HMAC-SHA256 signature verify karo aur idempotency key enforce karo."
+        )
+        code = (
+            "import hmac, hashlib\n"
+            "expected = hmac.new(WEBHOOK_SECRET.encode(), raw_body, hashlib.sha256).hexdigest()\n"
+            "if not hmac.compare_digest(expected, x_razorpay_signature):\n"
+            "    raise HTTPException(status_code=401, detail='Invalid webhook signature')"
+        )
+        return ans, code
 
-    q_lower = question.lower()
-    if "duplicate" in q_lower or "clone" in q_lower or "admin" in q_lower:
+    if any(k in q_lower for k in ("jwt", "auth", "token", "login", "session", "cookie", "idor", "rbac")):
         ans = (
-            f"Dekho bhai, bahut sahi sawaal hai! '{target_name}' mein '{loc}' par '{title_hi}' mila hai. "
-            "Agar backend APIs par server-side JWT + Master Admin role verify nahi hai aur CORS wildcard (*) khula hai, "
-            "toh koi bhi external UI aapke public API URLs se connect hone ka risk bana sakta hai. "
-            "Isliye sirf frontend chhupana kaafi nahi hai — neeche diya server-side JWT + RBAC lock code backend par lagao, turant 401/403 block ho jayega!"
+            f"Bhai aapke sawaal \"{q_clean}\" ka sidha jawab: '{target_name}' mein Auth/IDOR rokne ke liye har API route par token verify ke saath-saath ownership check (`record.user_id == token.sub`) zaroori hai. "
+            f"Cookies ko `HttpOnly; Secure; SameSite=Strict` rakho aur JWT mein explicit `algorithms=['HS256']` enforce karo."
         )
-    elif "payment" in q_lower or "wallet" in q_lower or "razorpay" in q_lower or "stripe" in q_lower:
+        code = (
+            "payload = jwt.decode(token, SECRET_KEY, algorithms=['HS256'], options={'require': ['exp', 'sub']})\n"
+            "if target_row.owner_id != payload['sub'] and payload.get('role') != 'ADMIN':\n"
+            "    raise HTTPException(status_code=403, detail='IDOR Blocked')"
+        )
+        return ans, code
+
+    if any(k in q_lower for k in ("firebase", "supabase", "database", "db", "sql", "firestore", "bucket", "s3")):
         ans = (
-            f"Bhai dhyan do: Payment aur wallet APIs mein kabhi client-side price ya amount par bharosa mat karo. "
-            f"'{target_name}' ke '{loc}' mein '{title_hi}' mila hai. Hamesha server par database se price fetch karo, "
-            "Razorpay/Stripe webhook ka HMAC-SHA256 signature verify karo, aur idempotency key lagao."
+            f"Sawaal \"{q_clean}\" par dhyan do bhai: '{target_name}' (Score: {security_score}/100) mein agar client JS ya APK mein Firebase/Supabase/DB config mila hai "
+            "aur database rules open hain, toh bina auth ke records read ho sakte hain. Firestore/RTDB mein `auth != null` lagao aur Supabase par RLS (Row Level Security) ON rakho."
         )
-    else:
+        code = (
+            "// Firestore Secure Rule\n"
+            "rules_version = '2';\n"
+            "service cloud.firestore {\n"
+            "  match /databases/{db}/documents/{userId} {\n"
+            "    allow read, write: if request.auth != null && request.auth.uid == userId;\n"
+            "  }\n"
+            "}"
+        )
+        return ans, code
+
+    if any(k in q_lower for k in ("apk", "obb", "manifest", "permission", "debug", "backup", "android", "exported")):
+        perm_str = ", ".join(str(p) for p in perms[:5]) or "scanned binary permissions"
+        flag_str = ", ".join(str(fl) for fl in flags[:4]) or "manifest flags"
+        url_str = ", ".join(str(u) for u in urls[:3]) or target_name
         ans = (
-            f"Dekho bhai, '{target_name}' (Score: {security_score}/100) mein sabse pehle '{loc}' par '{title_hi}' khuli mili hai. "
-            f"{risk_hi} Neeche ready-to-paste fix code diya hai — isko lagakar Re-Test chalao."
+            f"Dekho bhai APK/Binary analysis ('{target_name}', Score {security_score}/100): tumhara sawaal tha \"{q_clean}\". "
+            f"Detected manifest/permissions ({perm_str}; flags: {flag_str}) aur embedded endpoints ({url_str}) ko release build mein harden karna zaroori hai — "
+            "`debuggable=false`, `allowBackup=false`, `usesCleartextTraffic=false` aur Certificate Pinning (`network_security_config.xml`) lagao."
         )
-    return ans, str(fix_code)
+        code = (
+            '<application android:debuggable="false" android:allowBackup="false"\n'
+            '  android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/network_security_config"/>'
+        )
+        return ans, code
+
+    if any(k in q_lower for k in ("cors", "header", "hsts", "csp", "ssl", "tls", "https", "xss", "clickjacking")):
+        ans = (
+            f"Bhai \"{q_clean}\" ke baare mein: '{target_name}' par strong browser defense ke liye wildcard `Access-Control-Allow-Origin: *` hata ke exact frontend domain allow karo, "
+            "aur `Strict-Transport-Security`, `Content-Security-Policy`, `X-Frame-Options: DENY` headers add karo."
+        )
+        code = (
+            'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;\n'
+            'add_header X-Frame-Options "DENY" always;\n'
+            'add_header X-Content-Type-Options "nosniff" always;'
+        )
+        return ans, code
+
+    if matched:
+        loc = matched.get("exact_location", target_name)
+        t_hi = matched.get("title_hi") or matched.get("title_en") or "Exposure"
+        risk = matched.get("attack_risk_hi") or matched.get("attack_risk_en") or ""
+        fix_code = matched.get("remediation_code") or "# Enforce server auth + environment isolation"
+        ans = (
+            f"Dekho bhai, aapne poocha \"{q_clean}\". '{target_name}' (Score: {security_score}/100, Total {len(findings)} findings) mein sabse relevant point '{loc}' par mila hai: {t_hi}. "
+            f"{risk} Saare top issues: {finding_titles}. Neeche diya fix code lagakar Hacker-Eye / Re-Test se turant verify kar lo."
+        )
+        return ans, str(fix_code)
+
+    url_hint = f" (discovered APIs: {', '.join(str(u) for u in urls[:3])})" if urls else ""
+    ans = (
+        f"Bhai, tumhara sawaal tha \"{q_clean}\" — abhi '{target_name}' ka live score {security_score}/100 hai{url_hint} aur zero active findings record hue hain. "
+        "Next step: inside-login endpoints check karne ke liye Home par 'Session Vault' mein JWT/Cookie dalkar Hacker-Eye Deep X-Ray run karo aur strict CORS + HSTS active rakho."
+    )
+    code = (
+        "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;\n"
+        "add_header X-Content-Type-Options \"nosniff\" always;"
+    )
+    return ans, code
 
 
 async def generate_copilot_reply(
@@ -188,8 +288,9 @@ async def generate_copilot_reply(
         f"User Question: {question}\n"
         f"Summary Findings ({len(findings)}): {json.dumps(findings[:10], ensure_ascii=False)}\n"
         f"X-Ray Context: {json.dumps(xray_modules, ensure_ascii=False)[:1800]}\n\n"
+        "Important: Directly answer the exact User Question above using the Target, Findings, URLs/Permissions from X-Ray Context. "
         "Respond in JSON with exact keys: "
-        '{"answer_hinglish": "<warm peer-style Hinglish answer>", "code_snippet": "<clean defensive fix code>"}'
+        '{"answer_hinglish": "<warm peer-style Hinglish answer directly addressing User Question>", "code_snippet": "<clean defensive fix code>"}'
     )
     ai_res = await call_gemini_with_failover(
         keys=keys,
@@ -228,6 +329,7 @@ async def generate_copilot_reply(
         security_score=security_score,
         findings=findings,
         pitch_mode=pitch_mode,
+        xray_modules=xray_modules,
     )
     return {
         "ok": True,

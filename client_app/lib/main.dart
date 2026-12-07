@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 
 import 'consultancy_screens.dart';
 import 'enterprise_screens.dart';
+import 'hacker_eye_screens.dart';
 import 'ota_updater.dart';
 import 'theme.dart';
 import 'tools_catalog.dart';
@@ -174,23 +175,7 @@ class _LuxuryAuthScreenState extends State<LuxuryAuthScreen> {
                       children: [
                         Row(
                           children: [
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                gradient: const LinearGradient(
-                                  colors: [kElectricEmerald, kCyberCyan],
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: kElectricEmerald.withOpacity(0.45),
-                                    blurRadius: 12,
-                                  ),
-                                ],
-                              ),
-                              child: const Icon(Icons.shield_rounded,
-                                  color: Colors.black, size: 22),
-                            ),
+                            const KavachClientShieldLogo(size: 42),
                             const SizedBox(width: 10),
                             const Text(
                               "KavachScan",
@@ -670,6 +655,36 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     }
   }
 
+  Future<void> _logClientTelemetry({
+    required String eventType,
+    String targetName = "",
+    String question = "",
+    String aiReplySummary = "",
+    String errorMessage = "",
+    int threatScore = 100,
+  }) async {
+    try {
+      await http
+          .post(
+            Uri.parse("${widget.apiBase}/api/telemetry/client-event"),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode({
+              "client_name": (widget.user["full_name"] ?? "").toString(),
+              "device_id": Platform.operatingSystem,
+              "license_key": vipKeyCtrl.text.trim(),
+              "user_mobile": (widget.user["mobile"] ?? "").toString(),
+              "event_type": eventType,
+              "target_name": targetName,
+              "question": question,
+              "ai_reply_summary": aiReplySummary,
+              "error_message": errorMessage,
+              "threat_score": threatScore,
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
   Future<void> _onScanCompleted(Map<String, dynamic> data, int tab) async {
     setState(() {
       result = data;
@@ -682,13 +697,23 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       activeResultTab = tab;
       bottomDockIndex = 1;
     });
+    final findings = (data["findings"] as List<dynamic>?) ?? [];
+    final tName = (data["target_name"] ?? "Target").toString();
+    final int score = int.tryParse("${data['security_score'] ?? 100}") ?? 100;
+    _logClientTelemetry(
+      eventType: "scan_completed",
+      targetName: tName,
+      threatScore: score,
+      errorMessage: findings.isNotEmpty
+          ? "${findings.length} risks detected (top: ${findings.first['title_en'] ?? findings.first['title_hi']})"
+          : "",
+    );
     if (autoSpeakAudit) {
-      final findings = (data["findings"] as List<dynamic>?) ?? [];
-      final tName = (data["target_name"] ?? "Target").toString();
-      final score = data["security_score"] ?? 100;
-      final summarySpeech = findings.isEmpty
-          ? "Bhai, $tName ka scan poora ho gaya hai aur score 100 mein se 100 aaya hai! Koi critical vulnerability nahi mili."
-          : "Dekho bhai, $tName ka security score $score aaya hai aur ${findings.length} issues mile hain. Sabse pehla issue hai ${findings.first['title_hi'] ?? findings.first['title_en']}. Neeche Fix Code button se isko lock kar sakte ho.";
+      final summarySpeech = (findings.isEmpty && score == 100)
+          ? "Bhai, $tName ka scan poora ho gaya hai aur score 100 mein se 100 aaya hai! Koi vulnerability nahi mili."
+          : findings.isEmpty
+              ? "Bhai, $tName ka scan complete hua, security score $score/100 aaya hai. Surface headers aur Hacker-Eye X-Ray review karein."
+              : "Dekho bhai, $tName ka security score $score aaya hai aur ${findings.length} issues mile hain. Sabse pehla issue hai ${findings.first['title_hi'] ?? findings.first['title_en']}. Neeche Fix Code button se isko lock kar sakte ho.";
       await _voice.speakText(apiBase: widget.apiBase, text: summarySpeech);
     }
   }
@@ -865,6 +890,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
       await _onScanCompleted(scanData, targetTab);
     } catch (e) {
+      _logClientTelemetry(
+        eventType: "scan_error",
+        targetName: rawUrl,
+        errorMessage: "$e",
+        threatScore: 0,
+      );
       setState(() {
         scanError = "Could not connect to $rawUrl: $e";
         scanning = false;
@@ -1306,18 +1337,91 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     } catch (_) {}
 
     final findings = (result?["findings"] as List<dynamic>?) ?? [];
-    final target = result?["target_name"] ?? "Target";
-    final score = result?["security_score"] ?? 94;
-    final String fallbackAns = findings.isEmpty
-        ? "Dekho bhai, '$target' ka score $score/100 hai aur koi khuli secret key ya database leak nahi mila!"
-        : "Dekho bhai, '$target' (Score: $score/100) mein '${findings.first['exact_location']}' par '${findings.first['title_hi'] ?? findings.first['title_en']}' mila hai. Neeche Fix Code lagakar Re-Test karo.";
+    final target = (result?["target_name"] ?? "Target").toString();
+    final int score = int.tryParse("${result?['security_score'] ?? 94}") ?? 94;
+    final xray = (result?["xray_modules"] as Map<String, dynamic>?) ?? {};
+    final String smartFallback =
+        _buildSmartLocalCopilotReply(q, target, score, findings, xray);
+
+    _logClientTelemetry(
+      eventType: "copilot_question",
+      targetName: target,
+      question: q,
+      aiReplySummary: smartFallback,
+      threatScore: score,
+    );
     setState(() {
-      chatMessages.add({"role": "ai", "text": fallbackAns});
+      chatMessages.add({"role": "ai", "text": smartFallback});
       chatLoading = false;
     });
     if (autoSpeak) {
-      await _voice.speakText(apiBase: widget.apiBase, text: fallbackAns);
+      await _voice.speakText(apiBase: widget.apiBase, text: smartFallback);
     }
+  }
+
+  String _buildSmartLocalCopilotReply(
+    String q,
+    String target,
+    int score,
+    List<dynamic> findings,
+    Map<String, dynamic> xray,
+  ) {
+    final ql = q.toLowerCase();
+    final rev = (xray["reverse_engineering"] as Map<String, dynamic>?) ?? {};
+    final perms = (rev["permissions_found"] as List<dynamic>?) ?? [];
+    final urls = (rev["extracted_api_urls"] as List<dynamic>?) ?? [];
+    final flags = (rev["manifest_flags"] as List<dynamic>?) ?? [];
+
+    Map<String, dynamic>? matched;
+    int bestHits = 0;
+    final tokens = ql
+        .replaceAll("/", " ")
+        .replaceAll(".", " ")
+        .split(RegExp(r"\s+"))
+        .where((w) => w.length > 2)
+        .toList();
+    for (final raw in findings) {
+      final f = Map<String, dynamic>.from(raw as Map);
+      final hay =
+          "${f['title_en'] ?? ''} ${f['title_hi'] ?? ''} ${f['category'] ?? ''} ${f['exact_location'] ?? ''}"
+              .toLowerCase();
+      int hits = 0;
+      for (final tok in tokens) {
+        if (hay.contains(tok)) hits++;
+      }
+      if (hits > bestHits) {
+        bestHits = hits;
+        matched = f;
+      }
+    }
+    matched ??= findings.isNotEmpty
+        ? Map<String, dynamic>.from(findings.first as Map)
+        : null;
+
+    if (ql.contains("duplicate") || ql.contains("clone") || ql.contains("admin")) {
+      final loc = matched?["exact_location"] ?? target;
+      return "Bhai aapka sawaal \"$q\" bahut solid hai! '$target' (Score: $score/100) mein agar admin APIs ('$loc') par server-side JWT + role verify nahi hai aur CORS wildcard open hai, toh external clone UI API endpoints se jud sakta hai. Solution: Backend par require_master_admin() RBAC check + strict CORS allowlist lagao.\n\nFix Code:\nif user.role != 'MASTER_ADMIN': raise HTTPException(403)";
+    }
+    if (ql.contains("payment") || ql.contains("wallet") || ql.contains("razorpay") || ql.contains("upi")) {
+      return "Dekho bhai, \"$q\" ke context mein: '$target' ke payment/wallet routes par kabhi frontend amount trust mat karo. Backend DB se order price verify karo aur Razorpay/Stripe webhook HMAC-SHA256 signature verify lagao.";
+    }
+    if (ql.contains("jwt") || ql.contains("auth") || ql.contains("token") || ql.contains("login") || ql.contains("idor")) {
+      return "Sawaal \"$q\" ka sidha jawab: '$target' par har authenticated endpoint mein Bearer JWT expiry verify aur object-ownership check (record.owner_id == token.sub) zaroori hai taaki IDOR aur unauthorized clone requests 401/403 se block hon.";
+    }
+    if (ql.contains("apk") || ql.contains("manifest") || ql.contains("permission") || ql.contains("obb") || ql.contains("debug")) {
+      final permSummary = perms.take(5).join(", ");
+      final urlSummary = urls.take(3).join(", ");
+      return "Bhai APK Audit ('$target', Score $score/100): tumne poocha \"$q\". Manifest flags (${flags.join(', ')}), permissions (${permSummary.isEmpty ? 'checked' : permSummary}) aur embedded APIs (${urlSummary.isEmpty ? target : urlSummary}) review kiye gaye hain. Release build mein debuggable=false, allowBackup=false aur SSL pinning lagao.";
+    }
+    if (ql.contains("firebase") || ql.contains("supabase") || ql.contains("database") || ql.contains("db") || ql.contains("sql")) {
+      return "Bhai \"$q\" par dhyan do: '$target' mein agar client code mein Firebase/Supabase config mila hai toh Firestore rules mein `request.auth != null` aur Supabase par RLS enable rakho taaki bina login data read na ho sake.";
+    }
+    if (matched != null) {
+      final fix = (matched["remediation_code"] ?? "# Enforce server auth & TLS headers").toString();
+      return "Bhai, tumhare sawaal \"$q\" ke hisaab se '$target' (Score $score/100, Total ${findings.length} issues) mein sabse close risk '${matched['exact_location']}' par mila hai: ${matched['title_hi'] ?? matched['title_en']}.\n\nFix Code:\n$fix";
+    }
+    final apiHint = urls.isNotEmpty ? " Extracted URLs: ${urls.take(3).join(', ')}." : "";
+    return "Bhai, tumne poocha \"$q\" — '$target' ka score abhi $score/100 hai aur active scan mein zero known leaks mile hain.$apiHint Deep inspection ke liye Hacker-Eye X-Ray ya Session Vault use karo!";
   }
 
   // ==========================================================================
@@ -1771,23 +1875,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           children: [
             Row(
               children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: const LinearGradient(
-                        colors: [kElectricEmerald, kCyberCyan]),
-                    boxShadow: [
-                      BoxShadow(
-                        color: kElectricEmerald.withOpacity(0.45),
-                        blurRadius: 12,
-                      ),
-                    ],
-                  ),
-                  child: const Icon(Icons.shield_rounded,
-                      color: Colors.black, size: 20),
-                ),
+                const KavachClientShieldLogo(size: 38),
                 const SizedBox(width: 10),
                 const Text("KavachScan",
                     style:
@@ -2227,6 +2315,87 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                         });
                       }
                     },
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.visibility_rounded,
+                label: "Hacker-Eye X-Ray",
+                color: kAlertCrimson,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => HackerEntryMapScreen(
+                      apiBase: widget.apiBase,
+                      initialUrl: urlCtrl.text.trim().isNotEmpty
+                          ? urlCtrl.text.trim()
+                          : (result?["target_name"]?.toString() ??
+                              "https://example.com"),
+                      authHeaders: _buildSessionAuthHeaders(),
+                      user: widget.user,
+                      agencyName: agencyName,
+                      agencyContact: agencyContact,
+                      onVoiceNarrate: (txt) =>
+                          _voice.speakText(apiBase: widget.apiBase, text: txt),
+                    ),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.hub_rounded,
+                label: "Traffic Sandbox",
+                color: kElectricEmerald,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => LiveTrafficSandboxScreen(
+                      apiBase: widget.apiBase,
+                      initialUrl: urlCtrl.text.trim().isNotEmpty
+                          ? urlCtrl.text.trim()
+                          : (result?["target_name"]?.toString() ??
+                              "https://example.com"),
+                      onVoiceExplain: (txt) =>
+                          _voice.speakText(apiBase: widget.apiBase, text: txt),
+                    ),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.work_rounded,
+                label: "Deal Vault CRM",
+                color: kCyberCyan,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ClientDealVaultScreen(
+                      apiBase: widget.apiBase,
+                      agencyName: agencyName,
+                      agencyContact: agencyContact,
+                    ),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.request_quote_rounded,
+                label: "Quote & UPI PDF",
+                color: kAlertOrange,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => QuotationBuilderScreen(
+                      apiBase: widget.apiBase,
+                      targetName: urlCtrl.text.trim().isNotEmpty
+                          ? urlCtrl.text.trim()
+                          : (result?["target_name"]?.toString() ??
+                              "Client Asset"),
+                      securityScore: int.tryParse(
+                              "${result?['security_score'] ?? 80}") ??
+                          80,
+                      findings:
+                          (result?["findings"] as List<dynamic>?) ?? const [],
+                      agencyName: agencyName,
+                      agencyContact: agencyContact,
+                    ),
                   ),
                 ),
               ),
@@ -2911,13 +3080,46 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                     style: TextStyle(fontSize: 12.5, color: Colors.white70),
                   ),
                 )
-              else if (visibleFindings.isEmpty)
+              else if (allFindings.isEmpty &&
+                  (int.tryParse("${result?['security_score'] ?? 0}") ?? 0) ==
+                      100)
                 FrostedGlassCard(
                   borderColor: kElectricEmerald,
                   child: Text(
                     "100% Clean — Zero vulnerabilities found for ${result!['target_name']}!",
                     style: const TextStyle(
                         fontWeight: FontWeight.w800, color: kElectricEmerald),
+                  ),
+                )
+              else if (visibleFindings.isEmpty && allFindings.isNotEmpty)
+                FrostedGlassCard(
+                  borderColor: kAlertOrange,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          "Score ${result?['security_score'] ?? '--'}/100 • ${allFindings.length} overall risk(s) detected (filter '$selectedGraphNode' matched 0).",
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: kAlertOrange,
+                              fontSize: 12),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () =>
+                            setState(() => selectedGraphNode = null),
+                        child: const Text("Show All"),
+                      ),
+                    ],
+                  ),
+                )
+              else if (visibleFindings.isEmpty)
+                FrostedGlassCard(
+                  borderColor: kCyberCyan,
+                  child: Text(
+                    "Score ${result?['security_score'] ?? '--'}/100 for ${result!['target_name']} — run Hacker-Eye Deep X-Ray for multi-bundle & endpoint inspection.",
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w700, color: kCyberCyan),
                   ),
                 )
               else
@@ -3540,6 +3742,78 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                       authHeaders: _buildSessionAuthHeaders(),
                       onSpeak: (txt) =>
                           _voice.speakText(apiBase: widget.apiBase, text: txt),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.visibility_rounded, size: 16),
+                  label: const Text("Hacker-Eye X-Ray"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => HackerEntryMapScreen(
+                        apiBase: widget.apiBase,
+                        initialUrl: result?["target_name"]
+                                    ?.toString()
+                                    .trim()
+                                    .isNotEmpty ==
+                                true
+                            ? result!["target_name"].toString()
+                            : (urlCtrl.text.trim().isNotEmpty
+                                ? urlCtrl.text.trim()
+                                : "https://example.com"),
+                        authHeaders: _buildSessionAuthHeaders(),
+                        user: widget.user,
+                        agencyName: agencyName,
+                        agencyContact: agencyContact,
+                        onVoiceNarrate: (txt) =>
+                            _voice.speakText(apiBase: widget.apiBase, text: txt),
+                      ),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.hub_rounded, size: 16),
+                  label: const Text("Traffic Sandbox"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => LiveTrafficSandboxScreen(
+                        apiBase: widget.apiBase,
+                        initialUrl: result?["target_name"]
+                                    ?.toString()
+                                    .trim()
+                                    .isNotEmpty ==
+                                true
+                            ? result!["target_name"].toString()
+                            : (urlCtrl.text.trim().isNotEmpty
+                                ? urlCtrl.text.trim()
+                                : "https://example.com"),
+                        onVoiceExplain: (txt) =>
+                            _voice.speakText(apiBase: widget.apiBase, text: txt),
+                      ),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.request_quote_rounded, size: 16),
+                  label: const Text("Quote & UPI PDF"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => QuotationBuilderScreen(
+                        apiBase: widget.apiBase,
+                        targetName: (result?["target_name"] ??
+                                urlCtrl.text.trim())
+                            .toString(),
+                        securityScore: int.tryParse(
+                                "${result?['security_score'] ?? 80}") ??
+                            80,
+                        findings:
+                            (result?["findings"] as List<dynamic>?) ?? const [],
+                        agencyName: agencyName,
+                        agencyContact: agencyContact,
+                      ),
                     ),
                   ),
                 ),
@@ -4289,6 +4563,51 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                     icon: const Icon(Icons.account_balance_wallet_rounded,
                         size: 17),
                     label: const Text("Wallet & Branding"),
+                  ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kCyberCyan,
+                      side: const BorderSide(color: kCyberCyan),
+                    ),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ClientDealVaultScreen(
+                          apiBase: widget.apiBase,
+                          agencyName: agencyName,
+                          agencyContact: agencyContact,
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.work_rounded, size: 17),
+                    label: const Text("Deal Vault CRM"),
+                  ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kElectricEmerald,
+                      side: const BorderSide(color: kElectricEmerald),
+                    ),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => QuotationBuilderScreen(
+                          apiBase: widget.apiBase,
+                          targetName: (result?["target_name"] ??
+                                  "Client Website / App")
+                              .toString(),
+                          securityScore: int.tryParse(
+                                  "${result?['security_score'] ?? 80}") ??
+                              80,
+                          findings:
+                              (result?["findings"] as List<dynamic>?) ??
+                                  const [],
+                          agencyName: agencyName,
+                          agencyContact: agencyContact,
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.request_quote_rounded, size: 17),
+                    label: const Text("Quote & Invoice"),
                   ),
                 ],
               ),
