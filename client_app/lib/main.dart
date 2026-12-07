@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -9,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import 'audit_500_screen.dart';
 import 'consultancy_screens.dart';
 import 'enterprise_screens.dart';
 import 'hacker_eye_screens.dart';
@@ -440,6 +442,44 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   static const MethodChannel _sharedFileChannel =
       MethodChannel("com.kavachscan/shared_file");
 
+  // Live 500-Point Check Progress Ticker
+  Timer? _chkTickerTimer;
+  int _liveChkIndex = 1;
+
+  void _startLiveChkTicker() {
+    _chkTickerTimer?.cancel();
+    _liveChkIndex = 1;
+    _chkTickerTimer = Timer.periodic(const Duration(milliseconds: 80), (t) {
+      if (!mounted || !scanning) {
+        t.cancel();
+        return;
+      }
+      setState(() {
+        _liveChkIndex += 13;
+        if (_liveChkIndex > 500) _liveChkIndex = 1;
+      });
+    });
+  }
+
+  void _stopLiveChkTicker() {
+    _chkTickerTimer?.cancel();
+    _chkTickerTimer = null;
+    _liveChkIndex = 500;
+  }
+
+  String _liveChkCategory(int idx) {
+    if (idx <= 20) return "Infrastructure, DNS & TLS";
+    if (idx <= 40) return "GitHub, Source Maps & Secrets";
+    if (idx <= 60) return "APK, DEX & Native .so";
+    if (idx <= 80) return "Cloud DB, JWT & IDOR";
+    if (idx <= 100) return "Attack-Chain & Compliance";
+    if (idx <= 125) return "FinTech & Business Logic";
+    if (idx <= 175) return "Mobile Forensics & DevOps";
+    if (idx <= 275) return "WAF, AI & PQC Readiness";
+    if (idx <= 380) return "K8s, IoT & Telecom Shield";
+    return "OSINT & 500-Point Seal";
+  }
+
   @override
   void initState() {
     super.initState();
@@ -504,6 +544,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               agencyName: agencyName,
               agencyContact: agencyContact,
               agencyTagline: agencyTagline,
+              onVoiceNarrate: (txt) =>
+                  _voice.speakText(apiBase: widget.apiBase, text: txt),
             ),
           ),
         );
@@ -582,6 +624,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
   @override
   void dispose() {
+    _chkTickerTimer?.cancel();
     _sharedFileChannel.setMethodCallHandler(null);
     _voice.removeListener(_onVoiceChanged);
     _voice.dispose();
@@ -686,6 +729,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   }
 
   Future<void> _onScanCompleted(Map<String, dynamic> data, int tab) async {
+    _stopLiveChkTicker();
     setState(() {
       result = data;
       scanHistory.insert(0, data);
@@ -736,6 +780,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       scanError = null;
       selectedGraphNode = null;
     });
+    _startLiveChkTicker();
 
     final targetTab = rawUrl.contains("github.com") ? 1 : 0;
     final authHdrs = _buildSessionAuthHeaders();
@@ -890,6 +935,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
       await _onScanCompleted(scanData, targetTab);
     } catch (e) {
+      _stopLiveChkTicker();
       _logClientTelemetry(
         eventType: "scan_error",
         targetName: rawUrl,
@@ -916,6 +962,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       scanError = null;
       selectedGraphNode = null;
     });
+    _startLiveChkTicker();
 
     final bytes = selectedFileBytes!;
     final fname = selectedFileName!;
@@ -1166,6 +1213,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
       await _onScanCompleted(scanData, 3);
     } catch (e) {
+      _stopLiveChkTicker();
       setState(() {
         scanError = "Binary X-Ray error: $e";
         scanning = false;
@@ -1367,6 +1415,19 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     Map<String, dynamic> xray,
   ) {
     final ql = q.toLowerCase();
+    final chkMatch = RegExp(r'chk[-\s_]?(\d{1,3})', caseSensitive: false).firstMatch(q);
+    if (chkMatch != null) {
+      final num? parsed = int.tryParse(chkMatch.group(1) ?? "");
+      if (parsed != null && parsed >= 1 && parsed <= 500) {
+        final chkId = "CHK-${parsed.toInt().toString().padLeft(3, '0')}";
+        final catalog = buildOfflineChecks500(target, findings);
+        final chkItem = catalog.firstWhere(
+          (c) => c["id"] == chkId,
+          orElse: () => catalog.first,
+        );
+        return "Bhai $chkId (${chkItem['title']} — ${chkItem['category']}) ka live audit status '${chkItem['status']}' hai for '$target'. ${chkItem['detail']}\n\nFix Code:\n${chkItem['fix_code']}";
+      }
+    }
     final rev = (xray["reverse_engineering"] as Map<String, dynamic>?) ?? {};
     final perms = (rev["permissions_found"] as List<dynamic>?) ?? [];
     final urls = (rev["extracted_api_urls"] as List<dynamic>?) ?? [];
@@ -2271,6 +2332,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                       agencyName: agencyName,
                       agencyContact: agencyContact,
                       agencyTagline: agencyTagline,
+                      onVoiceNarrate: (txt) =>
+                          _voice.speakText(apiBase: widget.apiBase, text: txt),
                     ),
                   ),
                 ),
@@ -2319,6 +2382,25 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 ),
               ),
               _buildUltraQuickChip(
+                icon: Icons.fact_check_rounded,
+                label: "500-Point Audit",
+                color: kCyberCyan,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => Audit500ExplorerScreen(
+                      apiBase: widget.apiBase,
+                      currentResult: result,
+                      authHeaders: _buildSessionAuthHeaders(),
+                      onAskCopilot: (question) async {
+                        await askAiSecurityCopilot(
+                            presetQuestion: question, autoSpeak: true);
+                      },
+                    ),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
                 icon: Icons.visibility_rounded,
                 label: "Hacker-Eye X-Ray",
                 color: kAlertCrimson,
@@ -2335,6 +2417,10 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                       user: widget.user,
                       agencyName: agencyName,
                       agencyContact: agencyContact,
+                      currentApkResult: result,
+                      initialBearerJwt: bearerTokenCtrl.text.trim().isNotEmpty
+                          ? bearerTokenCtrl.text.trim()
+                          : null,
                       onVoiceNarrate: (txt) =>
                           _voice.speakText(apiBase: widget.apiBase, text: txt),
                     ),
@@ -2354,6 +2440,10 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                           ? urlCtrl.text.trim()
                           : (result?["target_name"]?.toString() ??
                               "https://example.com"),
+                      authHeaders: _buildSessionAuthHeaders(),
+                      user: widget.user,
+                      agencyName: agencyName,
+                      agencyContact: agencyContact,
                       onVoiceExplain: (txt) =>
                           _voice.speakText(apiBase: widget.apiBase, text: txt),
                     ),
@@ -2418,22 +2508,45 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           FrostedGlassCard(
             padding: const EdgeInsets.all(14),
             borderColor: kCyberCyan,
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2.4, color: kElectricEmerald),
+                Row(
+                  children: [
+                    const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2.4, color: kElectricEmerald),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        "Scanning CHK-${_liveChkIndex.toString().padLeft(3, '0')}/500  •  ${_liveChkCategory(_liveChkIndex)}",
+                        style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: kElectricEmerald),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    activeActionCard == 'APK_OBB'
-                        ? "Unpacking APK/OBB binary archive (Manifest, DEX, SHA-256 & Secrets)..."
-                        : "Probing live DNS, TLS, WAF, headers & sensitive paths...",
-                    style: const TextStyle(fontSize: 12, color: kCyberCyan),
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: LinearProgressIndicator(
+                    value: (_liveChkIndex / 500.0).clamp(0.02, 1.0),
+                    minHeight: 5,
+                    backgroundColor: const Color(0xFF0A1424),
+                    color: kCyberCyan,
                   ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  activeActionCard == 'APK_OBB'
+                      ? "Unpacking APK/OBB binary archive (Manifest, DEX, .so & Secrets)..."
+                      : "Probing live DNS, TLS, WAF, headers, cloud DBs & sensitive paths...",
+                  style: const TextStyle(fontSize: 11.5, color: kCyberCyan),
                 ),
               ],
             ),
@@ -2785,7 +2898,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       "APK X-Ray",
       "War-Room",
       "🛡️ Client PoC Demo",
-      "⚡ Storyboard & Ultra"
+      "⚡ Storyboard & Ultra",
+      "🔬 500 Checks (CHK-500)",
     ];
 
     return Column(
@@ -3717,6 +3831,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                         agencyName: agencyName,
                         agencyContact: agencyContact,
                         agencyTagline: agencyTagline,
+                        onVoiceNarrate: (txt) =>
+                            _voice.speakText(apiBase: widget.apiBase, text: txt),
                       ),
                     ),
                   ),
@@ -3746,6 +3862,24 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   ),
                 ),
                 ActionChip(
+                  avatar: const Icon(Icons.fact_check_rounded, size: 16),
+                  label: const Text("500-Point Audit"),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => Audit500ExplorerScreen(
+                        apiBase: widget.apiBase,
+                        currentResult: result,
+                        authHeaders: _buildSessionAuthHeaders(),
+                        onAskCopilot: (question) async {
+                          await askAiSecurityCopilot(
+                              presetQuestion: question, autoSpeak: true);
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+                ActionChip(
                   avatar: const Icon(Icons.visibility_rounded, size: 16),
                   label: const Text("Hacker-Eye X-Ray"),
                   onPressed: () => Navigator.push(
@@ -3766,6 +3900,10 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                         user: widget.user,
                         agencyName: agencyName,
                         agencyContact: agencyContact,
+                        currentApkResult: result,
+                        initialBearerJwt: bearerTokenCtrl.text.trim().isNotEmpty
+                            ? bearerTokenCtrl.text.trim()
+                            : null,
                         onVoiceNarrate: (txt) =>
                             _voice.speakText(apiBase: widget.apiBase, text: txt),
                       ),
@@ -3789,6 +3927,10 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                             : (urlCtrl.text.trim().isNotEmpty
                                 ? urlCtrl.text.trim()
                                 : "https://example.com"),
+                        authHeaders: _buildSessionAuthHeaders(),
+                        user: widget.user,
+                        agencyName: agencyName,
+                        agencyContact: agencyContact,
                         onVoiceExplain: (txt) =>
                             _voice.speakText(apiBase: widget.apiBase, text: txt),
                       ),
@@ -3836,6 +3978,15 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             ],
           ],
         ),
+      );
+    } else {
+      return Audit500PanelWidget(
+        apiBase: widget.apiBase,
+        currentResult: result,
+        authHeaders: _buildSessionAuthHeaders(),
+        onAskCopilot: (question) async {
+          await askAiSecurityCopilot(presetQuestion: question, autoSpeak: true);
+        },
       );
     }
   }
@@ -4530,6 +4681,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                           agencyName: agencyName,
                           agencyContact: agencyContact,
                           agencyTagline: agencyTagline,
+                          onVoiceNarrate: (txt) =>
+                              _voice.speakText(apiBase: widget.apiBase, text: txt),
                         ),
                       ),
                     ),

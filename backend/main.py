@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from scanner.apk_obb_analyzer import analyze_archive_bundle_detailed
+from scanner.checks_500_registry import evaluate_audit_500, get_catalog_500
 from scanner.defense_generator import (
     build_client_poc_blueprint,
     build_exploit_chain_storyboard,
@@ -35,7 +36,13 @@ from scanner.enterprise_modules import (
     build_scan_comparison,
 )
 from scanner.eof_analyzer import analyze_eof, extract_file_metadata
-from scanner.hacker_eye import crawl_deep_hacker_xray, verify_developer_patch_live
+from scanner.hacker_eye import (
+    analyze_jwt_xray,
+    crawl_deep_hacker_xray,
+    hunt_subdomains_takeover,
+    probe_idor_access_control,
+    verify_developer_patch_live,
+)
 from scanner.pentest_lab import (
     TOOLS_CATALOG,
     inspect_live_packet_stream,
@@ -54,7 +61,7 @@ from scanner.voice_ai import (
 )
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, normalize_url
 
-app = FastAPI(title="KavachScan Pro Max Cyber-Audit & Defense API", version="3.3.0")
+app = FastAPI(title="KavachScan Pro Max Cyber-Audit & Defense API", version="3.5.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -357,6 +364,33 @@ class AdminLicenseTogglePayload(BaseModel):
     key: str
     action: str = "toggle"  # toggle | suspend | activate | renew
     extra_credits: int = 50
+
+
+class IdorProbePayload(BaseModel):
+    url: str
+    auth_headers: dict[str, str] = {}
+    bearer_token: str = ""
+    session_cookie: str = ""
+    candidate_endpoints: list[str] = []
+
+
+class JwtXrayPayload(BaseModel):
+    token: str
+
+
+class SubdomainTakeoverPayload(BaseModel):
+    url: str
+
+
+class Audit500Payload(BaseModel):
+    target: str = ""
+    url: str = ""
+    target_type: str = "Website / API"
+    auth_headers: dict[str, str] = {}
+    bearer_token: str = ""
+    session_cookie: str = ""
+    findings: list[dict] = []
+    xray_modules: dict = {}
 
 
 class ClientReviewPdfPayload(BaseModel):
@@ -747,7 +781,7 @@ def health():
     return {
         "status": "lockdown" if cfg.get("emergency_lockdown") == 1 else "online",
         "service": "KavachScan Pro Max",
-        "version": "3.3.0",
+        "version": "3.5.0",
         "tools_available": len(TOOLS_CATALOG),
         "timestamp": datetime.utcnow().isoformat(),
     }
@@ -799,7 +833,7 @@ async def app_latest_release():
     env_client = os.environ.get("CLIENT_APK_URL", "").strip()
     env_admin = os.environ.get("ADMIN_APK_URL", "").strip()
 
-    latest_version = env_ver or "3.3.0"
+    latest_version = env_ver or "3.5.0"
     release_notes = "Custom Shield Icons, Hacker-Eye Deep X-Ray Crawler, Live Traffic Sandbox, Client Radar & Deal Closer CRM."
     client_url = env_client
     admin_url = env_admin
@@ -930,6 +964,67 @@ def redeem_vip(payload: VipRedeemPayload):
 # =============================================================================
 # LIVE SCANNER ROUTES (WEBSITE / GITHUB / APK / OBB / EOF)
 # =============================================================================
+def _summarize_audit_500(target_name: str, telemetry: dict) -> dict:
+    full = evaluate_audit_500(target_name, telemetry)
+    return {
+        "total_checks": full["total_checks"],
+        "score": full["score"],
+        "summary": full["summary"],
+        "top_failed_checks": full["top_failed_checks"],
+    }
+
+
+@app.get("/api/checks/catalog-500")
+def checks_catalog_500_endpoint():
+    return get_catalog_500()
+
+
+@app.post("/api/scan/audit-500")
+async def scan_audit_500_endpoint(payload: Audit500Payload):
+    check_not_locked_down()
+    target = (payload.url or payload.target or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="target or url is required")
+
+    telemetry: dict = {
+        "findings": list(payload.findings or []),
+        "xray_modules": dict(payload.xray_modules or {}),
+        "is_apk": "apk" in payload.target_type.lower() or target.lower().endswith((".apk", ".obb", ".zip")),
+    }
+
+    if not telemetry["is_apk"] and target.startswith(("http://", "https://")) and not telemetry["findings"]:
+        session_hdrs = dict(payload.auth_headers or {})
+        if payload.bearer_token.strip():
+            tok = payload.bearer_token.strip()
+            session_hdrs["Authorization"] = tok if tok.lower().startswith("bearer ") else f"Bearer {tok}"
+        if payload.session_cookie.strip():
+            session_hdrs["Cookie"] = payload.session_cookie.strip()
+        try:
+            web_res = await audit_website_detailed(target, auth_headers=session_hdrs or None)
+            telemetry["findings"].extend(web_res.get("findings") or [])
+            telemetry["xray_modules"] = web_res.get("xray_modules") or telemetry["xray_modules"]
+        except Exception:
+            pass
+        try:
+            xray_res = await crawl_deep_hacker_xray(target, auth_headers=session_hdrs or None)
+            telemetry["findings"].extend(xray_res.get("findings") or [])
+            telemetry["open_doors"] = xray_res.get("open_doors") or []
+            telemetry["forgotten_keys"] = xray_res.get("forgotten_keys") or []
+            telemetry["cloud_verifications"] = xray_res.get("cloud_verifications") or []
+        except Exception:
+            pass
+
+    full_audit = evaluate_audit_500(target, telemetry)
+    _record_telemetry(
+        event_type="audit_500",
+        target_name=target,
+        ai_reply_summary=f"500-Check Audit Score={full_audit['score']}/100 (Crit={full_audit['summary']['critical']}, High={full_audit['summary']['high']})",
+        error_message=f"Crit={full_audit['summary']['critical']}, High={full_audit['summary']['high']}" if full_audit["summary"]["critical"] > 0 else "",
+        threat_score=full_audit["score"],
+    )
+    return full_audit
+
+
 @app.post("/api/scan/website")
 @app.post("/api/scan/deep")
 @app.post("/api/scan/janam-kundli")
@@ -953,6 +1048,10 @@ async def scan_website_endpoint(payload: WebScanPayload):
         payload.url.strip(),
         detailed["findings"],
         xray_modules=detailed["xray_modules"],
+    )
+    report["audit_500_summary"] = _summarize_audit_500(
+        payload.url.strip(),
+        {"findings": detailed["findings"], "xray_modules": detailed["xray_modules"], "is_apk": False},
     )
     if report["summary"]["critical"] > 0:
         await push_telegram_alert(
@@ -996,6 +1095,10 @@ async def scan_file_endpoint(
         "trailing_overlay_bytes": meta["trailing_overlay_bytes"],
         "overall_entropy": meta["overall_entropy"],
     }
+    report["audit_500_summary"] = _summarize_audit_500(
+        fname,
+        {"findings": findings, "xray_modules": xray_modules, "is_apk": True},
+    )
     return report
 
 
@@ -1028,6 +1131,10 @@ async def deep_hacker_xray_endpoint(payload: DeepHackerXrayPayload):
     findings = xray_res.get("findings") or []
     score = int(xray_res.get("security_score", 100))
     crit = sum(1 for f in findings if f.get("severity") == "Critical")
+    xray_res["audit_500_summary"] = _summarize_audit_500(
+        xray_res.get("target_name", payload.url.strip()),
+        xray_res,
+    )
     _record_telemetry(
         client_name=payload.client_name or "Consultant Client",
         device_id=payload.device_id,
@@ -1044,6 +1151,66 @@ async def deep_hacker_xray_endpoint(payload: DeepHackerXrayPayload):
             f"🕷️ Hacker-Eye X-Ray CRITICAL: {payload.url.strip()} | OpenDoors={len(xray_res.get('open_doors', []))} | Keys={len(xray_res.get('forgotten_keys', []))}"
         )
     return xray_res
+
+
+@app.post("/api/scan/idor-probe")
+async def idor_probe_endpoint(payload: IdorProbePayload):
+    check_not_locked_down()
+    session_hdrs = dict(payload.auth_headers or {})
+    if payload.bearer_token.strip():
+        tok = payload.bearer_token.strip()
+        session_hdrs["Authorization"] = tok if tok.lower().startswith("bearer ") else f"Bearer {tok}"
+    if payload.session_cookie.strip():
+        session_hdrs["Cookie"] = payload.session_cookie.strip()
+    try:
+        res = await probe_idor_access_control(
+            target_url=payload.url.strip(),
+            auth_headers=session_hdrs or None,
+            candidate_endpoints=payload.candidate_endpoints,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    _record_telemetry(
+        event_type="idor_probe",
+        target_name=payload.url.strip(),
+        ai_reply_summary=res.get("voice_narration_hi", "")[:240],
+        error_message=f"Vulnerable={res.get('vulnerable_count', 0)}" if res.get("vulnerable_count", 0) > 0 else "",
+        threat_score=40 if res.get("vulnerable_count", 0) > 0 else 95,
+    )
+    return res
+
+
+@app.post("/api/scan/jwt-xray")
+def jwt_xray_endpoint(payload: JwtXrayPayload):
+    check_not_locked_down()
+    res = analyze_jwt_xray(payload.token)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Invalid JWT"))
+    _record_telemetry(
+        event_type="jwt_xray",
+        target_name=f"alg:{res.get('algorithm')}",
+        ai_reply_summary=res.get("voice_narration_hi", "")[:240],
+        error_message=f"Risks={len(res.get('risks', []))}" if res.get("risks") else "",
+        threat_score=35 if res.get("highest_severity") == "Critical" else 80,
+    )
+    return res
+
+
+@app.post("/api/scan/subdomain-takeover")
+async def subdomain_takeover_endpoint(payload: SubdomainTakeoverPayload):
+    check_not_locked_down()
+    try:
+        res = await hunt_subdomains_takeover(payload.url.strip())
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    _record_telemetry(
+        event_type="subdomain_takeover",
+        target_name=payload.url.strip(),
+        ai_reply_summary=res.get("voice_narration_hi", "")[:240],
+        error_message=f"Takeovers={len(res.get('takeover_risks', []))}, Staging={len(res.get('unprotected_staging', []))}",
+        threat_score=30 if res.get("takeover_risks") else (70 if res.get("unprotected_staging") else 100),
+    )
+    return res
 
 
 # =============================================================================

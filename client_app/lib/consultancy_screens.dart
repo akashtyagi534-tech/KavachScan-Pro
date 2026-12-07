@@ -308,6 +308,7 @@ class ApkReviewSheetScreen extends StatefulWidget {
   final String agencyName;
   final String agencyContact;
   final String agencyTagline;
+  final Future<void> Function(String text)? onVoiceNarrate;
 
   const ApkReviewSheetScreen({
     super.key,
@@ -316,6 +317,7 @@ class ApkReviewSheetScreen extends StatefulWidget {
     this.agencyName = "KavachScan Cyber Consultancy",
     this.agencyContact = "security@kavachscan.pro",
     this.agencyTagline = "Authorized App & Web Security Review",
+    this.onVoiceNarrate,
   });
 
   @override
@@ -418,6 +420,17 @@ class _ApkReviewSheetScreenState extends State<ApkReviewSheetScreen> {
     final findings = (resData["findings"] as List<dynamic>?) ?? [];
     final upiVerdict = _bankingUpiVerdict(findings);
     final inrRisk = _estimatedInrRisk(findings);
+    final rev = ((resData["xray_modules"] as Map?)?["reverse_engineering"] as Map?) ?? {};
+    final nativeIps = (rev["internal_ips"] as List<dynamic>?) ?? [];
+    final nativeStaging = (rev["staging_urls"] as List<dynamic>?) ?? [];
+    final weakCrypto = (rev["weak_crypto_hits"] as List<dynamic>?) ?? [];
+    final sslPinned = rev["ssl_pinning_present"] == true;
+    final hasNativeBinaryInfo = resData["xray_modules"] != null &&
+        (tType.toUpperCase().contains("APK") ||
+            tType.toUpperCase().contains("OBB") ||
+            nativeIps.isNotEmpty ||
+            nativeStaging.isNotEmpty ||
+            weakCrypto.isNotEmpty);
 
     return Scaffold(
       backgroundColor: kObsidianBg,
@@ -465,6 +478,38 @@ class _ApkReviewSheetScreenState extends State<ApkReviewSheetScreen> {
                 Text("Estimated Business Risk: $inrRisk",
                     style:
                         const TextStyle(fontSize: 12.5, color: kAlertOrange)),
+                if (hasNativeBinaryInfo) ...[
+                  const SizedBox(height: 8),
+                  const Divider(color: Colors.white24),
+                  Text(
+                    "Native .so / classes.dex Extraction  •  SSL Pinning: ${sslPinned ? 'Present ✅' : 'Missing ⚠️'}",
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                        color: kCyberCyan),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    "Internal IPs: ${nativeIps.isEmpty ? 'None' : nativeIps.join(', ')}\n"
+                    "Staging URLs: ${nativeStaging.isEmpty ? 'None' : nativeStaging.join(', ')}\n"
+                    "Weak Crypto / PIN: ${weakCrypto.isEmpty ? 'None' : weakCrypto.join(', ')}",
+                    style: const TextStyle(fontSize: 11.5, color: Colors.white70),
+                  ),
+                  if (widget.onVoiceNarrate != null) ...[
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: kElectricEmerald,
+                        side: const BorderSide(color: kElectricEmerald),
+                      ),
+                      onPressed: () => widget.onVoiceNarrate!(
+                        "Bhai $target ke native .so aur classes.dex scan mein ${nativeIps.length} internal IPs, ${nativeStaging.length} staging URLs aur ${weakCrypto.length} weak crypto ya PIN flags mile hain; SSL pinning ${sslPinned ? 'active hai' : 'missing hai'}.",
+                      ),
+                      icon: const Icon(Icons.volume_up_rounded, size: 16),
+                      label: const Text("Narrate Native APK Findings"),
+                    ),
+                  ],
+                ],
               ],
             ),
           ),

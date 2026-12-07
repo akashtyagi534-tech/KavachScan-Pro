@@ -1,8 +1,11 @@
 import base64
 import io
 import json
+import re
 import struct
 import httpx
+
+from scanner.checks_500_registry import CHECKS_500_BY_ID
 
 
 PEER_SYSTEM_PERSONA = (
@@ -101,6 +104,18 @@ def _extract_text(raw: dict) -> str:
         return ""
 
 
+def _find_chk_items_in_question(question: str) -> list[dict]:
+    hits: list[dict] = []
+    for num_str in re.findall(r"(?i)\bchk[-\s_]?(\d{1,3})\b", question or ""):
+        num = int(num_str)
+        if 1 <= num <= 500:
+            cid = f"CHK-{num:03d}"
+            item = CHECKS_500_BY_ID.get(cid)
+            if item and item not in hits:
+                hits.append(item)
+    return hits[:4]
+
+
 def _find_best_matching_finding(question: str, findings: list[dict]) -> dict | None:
     if not findings:
         return None
@@ -160,6 +175,20 @@ def _build_local_hinglish_fallback(
         return ans, code
 
     matched = _find_best_matching_finding(q_clean, findings)
+    chk_hits = _find_chk_items_in_question(q_clean)
+    if chk_hits:
+        parts_txt = []
+        for ch in chk_hits:
+            parts_txt.append(f"{ch['id']} ({ch['category']}): {ch['title']} [{ch['default_severity']} Risk]")
+        joined_chk = " | ".join(parts_txt)
+        primary = chk_hits[0]
+        ans = (
+            f"Dekho bhai, 500-Point Audit Registry mein {joined_chk} check karta hai ki '{target_name}' par "
+            f"'{primary['title']}' secure hai ya nahi. Agar yeh fail hota hai toh severity {primary['default_severity']} rehti hai. "
+            "Neeche iska ready-to-paste fix patch diya hai — lagakar Audit-500 re-run karo!"
+        )
+        return ans, str(primary["fix_code"])
+
     finding_titles = ", ".join(
         str(f.get("title_en") or f.get("title_hi") or "Issue") for f in findings[:3]
     ) or "None"
@@ -283,12 +312,15 @@ async def generate_copilot_reply(
     pitch_mode: bool = False,
 ) -> dict:
     system_prompt = PITCH_SYSTEM_PERSONA if pitch_mode else PEER_SYSTEM_PERSONA
+    chk_context = _find_chk_items_in_question(question)
+    chk_json = json.dumps(chk_context, ensure_ascii=False) if chk_context else "[]"
     user_prompt = (
         f"Target: {target_name} ({target_type}) | Security Score: {security_score}/100\n"
         f"User Question: {question}\n"
+        f"Matched 500-Check Registry Items: {chk_json}\n"
         f"Summary Findings ({len(findings)}): {json.dumps(findings[:10], ensure_ascii=False)}\n"
         f"X-Ray Context: {json.dumps(xray_modules, ensure_ascii=False)[:1800]}\n\n"
-        "Important: Directly answer the exact User Question above using the Target, Findings, URLs/Permissions from X-Ray Context. "
+        "Important: Directly answer the exact User Question above using the Target, Findings, URLs/Permissions from X-Ray Context, and any matched CHK-001..CHK-500 items. "
         "Respond in JSON with exact keys: "
         '{"answer_hinglish": "<warm peer-style Hinglish answer directly addressing User Question>", "code_snippet": "<clean defensive fix code>"}'
     )

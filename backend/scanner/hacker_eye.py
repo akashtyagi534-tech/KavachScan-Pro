@@ -1,3 +1,5 @@
+import base64
+import json
 import re
 from urllib.parse import urljoin, urlparse
 import httpx
@@ -95,6 +97,38 @@ async def crawl_deep_hacker_xray(
     attack_paths: list[dict] = []
     crawled_bundles: list[str] = []
     robots_hidden_paths: list[str] = []
+    cloud_verifications: list[dict] = []
+    discovered_jwts: list[str] = []
+    discovered_resource_endpoints: list[str] = []
+    supabase_urls: list[str] = []
+    supabase_keys: list[str] = []
+    s3_buckets: list[str] = []
+    firebase_project_ids: list[str] = []
+    rtdb_urls: list[str] = []
+
+    def _collect_cloud_and_surface(text_blob: str):
+        for jm in re.findall(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{0,}", text_blob)[:8]:
+            if jm not in discovered_jwts:
+                discovered_jwts.append(jm)
+        for rm in re.findall(r"(?:https?://[a-zA-Z0-9.-]+)?/(?:api/)?(?:users?|orders?|invoices?|accounts?|profiles?|items?|tickets?)/(?:\d+|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27})", text_blob)[:12]:
+            full_ep = rm if rm.startswith("http") else urljoin(norm, rm)
+            if full_ep not in discovered_resource_endpoints:
+                discovered_resource_endpoints.append(full_ep)
+        for su in re.findall(r"https://[a-z0-9]{10,}\.supabase\.co", text_blob)[:4]:
+            if su not in supabase_urls:
+                supabase_urls.append(su)
+        for sk in re.findall(r"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}", text_blob)[:4]:
+            if sk not in supabase_keys:
+                supabase_keys.append(sk)
+        for s3u in re.findall(r"https?://[a-z0-9.-]+\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com", text_blob)[:4]:
+            if s3u not in s3_buckets:
+                s3_buckets.append(s3u)
+        for pid in re.findall(r"projectId\s*[:=]\s*['\"]([a-z0-9-]{6,40})['\"]", text_blob)[:4]:
+            if pid not in firebase_project_ids:
+                firebase_project_ids.append(pid)
+        for rtu in re.findall(r"https://[a-z0-9-]+\.firebaseio\.com", text_blob)[:4]:
+            if rtu not in rtdb_urls:
+                rtdb_urls.append(rtu)
 
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(12.0, connect=6.0),
@@ -122,6 +156,7 @@ async def crawl_deep_hacker_xray(
 
         # Scan Main HTML secrets
         if main_html:
+            _collect_cloud_and_surface(main_html)
             html_secrets = scan_text_for_secrets(main_html, f"{parsed_base.netloc}/index.html")
             findings.extend(html_secrets)
             for s in html_secrets:
@@ -173,6 +208,7 @@ async def crawl_deep_hacker_xray(
                 bundle_name = urlparse(js_url).path.split("/")[-1] or js_url
                 crawled_bundles.append(bundle_name)
                 body = rj.text[:450000]
+                _collect_cloud_and_surface(body)
 
                 # Secrets Engine scan
                 for s in scan_text_for_secrets(body, bundle_name):
@@ -266,24 +302,118 @@ async def crawl_deep_hacker_xray(
                     "remediation_code": f"# Block public access on {path}:\nlocation = {path} {{ deny all; return 403; }}",
                 })
 
-        # 5. Firebase RTDB Public Read-Only Probe if firebaseio.com URL discovered
-        for fk in list(forgotten_keys):
-            if "firebase" in fk["category"].lower() and ".firebaseio.com" in fk["snippet_masked"]:
-                fb_match = re.search(r"https://[a-z0-9-]+\.firebaseio\.com", fk["snippet_masked"])
-                if fb_match:
-                    fb_url = fb_match.group(0)
-                    st_fb, fb_body, _ = await _safe_head_or_snippet(client, f"{fb_url}/.json?shallow=true")
-                    if st_fb == 200 and "permission_denied" not in fb_body.lower():
-                        fk["publicly_readable"] = True
-                        open_doors.append({
-                            "path": "/.json?shallow=true",
-                            "url": fb_url,
-                            "status": 200,
-                            "severity": "Critical",
-                            "title": "Publicly Readable Firebase RTDB",
-                            "detail": "Firebase database rules allow unauthenticated .read access",
-                            "publicly_readable": True,
-                        })
+        # 5. Live Cloud Storage & Database Public-Access Verifier (Firebase, Firestore, Supabase, S3)
+        for fb_url in rtdb_urls:
+            st_fb, fb_body, _ = await _safe_head_or_snippet(client, f"{fb_url}/.json?shallow=true")
+            pub_open = st_fb == 200 and "permission_denied" not in fb_body.lower()
+            cloud_verifications.append({
+                "provider": "Firebase Realtime DB",
+                "endpoint": fb_url,
+                "status": st_fb,
+                "publicly_accessible": pub_open,
+                "detail": "PUBLIC .read=true EXPOSED" if pub_open else f"Locked / Denied (HTTP {st_fb or 'N/A'})",
+            })
+            if pub_open:
+                open_doors.append({
+                    "path": "/.json?shallow=true",
+                    "url": fb_url,
+                    "status": 200,
+                    "severity": "Critical",
+                    "title": "Publicly Readable Firebase RTDB",
+                    "detail": "Firebase database rules allow unauthenticated .read access",
+                    "publicly_readable": True,
+                })
+                findings.append({
+                    "severity": "Critical",
+                    "category": "Open Cloud Database",
+                    "title_en": f"Publicly Readable Firebase RTDB ({fb_url})",
+                    "title_hi": f"Firebase Database bina login ke public read ho raha hai ({fb_url})",
+                    "exact_location": f"{fb_url}/.json?shallow=true",
+                    "remediation_code": '{ "rules": { ".read": "auth != null", ".write": "auth != null" } }',
+                })
+
+        for pid in firebase_project_ids:
+            fs_url = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents"
+            st_fs, fs_body, _ = await _safe_head_or_snippet(client, fs_url)
+            pub_fs = st_fs == 200 and '"documents"' in fs_body
+            cloud_verifications.append({
+                "provider": "Google Cloud Firestore",
+                "endpoint": f"projects/{pid}",
+                "status": st_fs,
+                "publicly_accessible": pub_fs,
+                "detail": "Firestore Root Collections Public (200)" if pub_fs else f"Protected (HTTP {st_fs or 'N/A'})",
+            })
+            if pub_fs:
+                findings.append({
+                    "severity": "Critical",
+                    "category": "Open Cloud Database",
+                    "title_en": f"Firestore Database Publicly Readable (Project: {pid})",
+                    "title_hi": f"Firestore database rules open hain (Project: {pid})",
+                    "exact_location": fs_url,
+                    "remediation_code": "allow read, write: if request.auth != null && request.auth.uid == userId;",
+                })
+
+        for sb_url in supabase_urls:
+            sb_headers = dict(headers)
+            if supabase_keys:
+                sb_headers["apikey"] = supabase_keys[0]
+                sb_headers["Authorization"] = f"Bearer {supabase_keys[0]}"
+            try:
+                r_sb = await client.get(f"{sb_url}/rest/v1/", headers=sb_headers)
+                pub_sb = r_sb.status_code == 200 and '"paths"' in r_sb.text[:4000]
+                tables = []
+                if pub_sb:
+                    try:
+                        tables = [k.lstrip("/") for k in (json.loads(r_sb.text).get("paths") or {}).keys() if k != "/"][:6]
+                    except Exception:
+                        pass
+                cloud_verifications.append({
+                    "provider": "Supabase REST Schema",
+                    "endpoint": sb_url,
+                    "status": r_sb.status_code,
+                    "publicly_accessible": pub_sb and bool(tables),
+                    "detail": f"Exposed REST tables: {', '.join(tables)}" if tables else f"HTTP {r_sb.status_code}",
+                })
+                if pub_sb and tables:
+                    findings.append({
+                        "severity": "High",
+                        "category": "Open Cloud Database",
+                        "title_en": f"Supabase REST Schema Exposed Tables ({', '.join(tables[:3])})",
+                        "title_hi": f"Supabase REST API par tables ({', '.join(tables[:3])}) public schema mein dikh rahe hain",
+                        "exact_location": f"{sb_url}/rest/v1/",
+                        "remediation_code": "ALTER TABLE your_table ENABLE ROW LEVEL SECURITY;",
+                    })
+            except Exception:
+                pass
+
+        for s3u in s3_buckets:
+            st_s3, s3_body, _ = await _safe_head_or_snippet(client, f"{s3u}/?max-keys=3")
+            pub_s3 = st_s3 == 200 and "<ListBucketResult" in s3_body
+            cloud_verifications.append({
+                "provider": "AWS S3 Bucket",
+                "endpoint": s3u,
+                "status": st_s3,
+                "publicly_accessible": pub_s3,
+                "detail": "PUBLIC LISTING ENABLED (ListBucketResult 200)" if pub_s3 else f"Protected (HTTP {st_s3 or 'N/A'})",
+            })
+            if pub_s3:
+                open_doors.append({
+                    "path": "/?max-keys=3",
+                    "url": s3u,
+                    "status": 200,
+                    "severity": "High",
+                    "title": "Publicly Listable AWS S3 Bucket",
+                    "detail": "S3 bucket allows anonymous ListBucket XML enumeration",
+                    "publicly_readable": True,
+                })
+                findings.append({
+                    "severity": "High",
+                    "category": "Open Cloud Storage",
+                    "title_en": f"AWS S3 Public Bucket Listing Enabled ({s3u})",
+                    "title_hi": f"AWS S3 Bucket ({s3u}) bina auth ke list ho raha hai",
+                    "exact_location": s3u,
+                    "remediation_code": "# Enable S3 'Block all public access' & remove anonymous s3:ListBucket policy",
+                })
 
     # 6. Build Interactive Hinglish Step-by-Step Attack Path Cards (Safe Read-Only PoC Proof)
     for idx, f in enumerate(findings[:12], start=1):
@@ -330,6 +460,10 @@ async def crawl_deep_hacker_xray(
         "attack_paths": attack_paths,
         "crawled_bundles": crawled_bundles,
         "robots_hidden_paths": robots_hidden_paths,
+        "cloud_verifications": cloud_verifications,
+        "discovered_jwts": [mask_secret(j) for j in discovered_jwts],
+        "discovered_jwt_tokens": discovered_jwts[:5],
+        "discovered_resource_endpoints": discovered_resource_endpoints,
         "voice_narration_hi": voice_hi,
     }
 
@@ -388,4 +522,336 @@ async def verify_developer_patch_live(target_url: str) -> dict:
         "resolved_ip": ip,
         "verdict": "PATCH VERIFIED & LOCKED ✅" if verified else f"{failed} Security Hardening Check(s) Still Pending ⚠️",
         "checks": checks,
+    }
+
+
+
+def _b64url_decode_json(segment: str) -> dict:
+    pad = "=" * ((4 - len(segment) % 4) % 4)
+    raw = base64.urlsafe_b64decode((segment + pad).encode("ascii"))
+    return json.loads(raw.decode("utf-8", errors="ignore"))
+
+
+def analyze_jwt_xray(token: str) -> dict:
+    """Inspect a Bearer JWT structurally for alg:none, missing exp, empty sig, and privilege claims."""
+    clean = token.strip()
+    if clean.lower().startswith("bearer "):
+        clean = clean[7:].strip()
+
+    parts = clean.split(".")
+    if len(parts) < 2:
+        return {
+            "ok": False,
+            "error": "Invalid JWT format (expected header.payload.signature)",
+            "risks": [],
+        }
+
+    try:
+        header = _b64url_decode_json(parts[0])
+        payload = _b64url_decode_json(parts[1])
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": f"Failed to decode Base64URL JWT segments: {exc}",
+            "risks": [],
+        }
+
+    sig = parts[2] if len(parts) > 2 else ""
+    alg = str(header.get("alg", ""))
+    risks: list[dict] = []
+
+    if alg.lower() == "none" or not alg:
+        risks.append({
+            "severity": "Critical",
+            "title": "JWT Uses Unverified alg:none",
+            "detail_hi": "Header mein alg='none' hai — attacker signature verify bypass karke payload badal sakta hai risk.",
+            "fix_code": "jwt.decode(token, SECRET, algorithms=['HS256'])",
+        })
+    if len(sig) < 8:
+        risks.append({
+            "severity": "Critical",
+            "title": "Empty or Truncated JWT Signature Segment",
+            "detail_hi": "Token ke 3rd segment (signature) missing ya bahut chhota hai.",
+            "fix_code": "Always require valid cryptographic HMAC/RSA signature on backend.",
+        })
+    if "exp" not in payload:
+        risks.append({
+            "severity": "High",
+            "title": "Missing Expiry Claim (exp)",
+            "detail_hi": "Token mein 'exp' claim nahi hai — leak hone par token hamesha valid reh sakta hai.",
+            "fix_code": "jwt.decode(token, SECRET, algorithms=['HS256'], options={'require': ['exp', 'sub']})",
+        })
+
+    priv_keys = [k for k in ("role", "is_admin", "admin", "superuser", "scope", "permissions") if k in payload]
+    if priv_keys:
+        joined_pk = ", ".join(priv_keys)
+        risks.append({
+            "severity": "Medium",
+            "title": f"Privilege Claims Embedded in Client JWT ({joined_pk})",
+            "detail_hi": f"JWT payload mein privilege flags ({joined_pk}) hain — ensure server verifies signature & re-checks DB role.",
+            "fix_code": "user = db.get_user(payload['sub']); if user.role != 'ADMIN': raise HTTPException(403)",
+        })
+
+    if alg.upper().startswith("HS"):
+        risks.append({
+            "severity": "Low",
+            "title": f"Symmetric HMAC Signing ({alg})",
+            "detail_hi": "HS256/HS512 mein kamzor secret (e.g. short dictionary password) kabhi mat rakhein; >= 32-byte CSPRNG secret ya RS256 use karein.",
+            "fix_code": "SECRET_KEY = os.environ['JWT_SECRET_256BIT']  # >= 32 random bytes",
+        })
+
+    sev_top = "Critical" if any(r["severity"] == "Critical" for r in risks) else (
+        "High" if any(r["severity"] == "High" for r in risks) else "Low"
+    )
+    voice_hi = (
+        f"Bhai JWT X-Ray analysis complete hai: Algorithm {alg or 'Missing'} mila aur {len(risks)} security points flag hue hain. "
+        + (risks[0]["detail_hi"] if risks else "Token structure clean lag raha hai, bas backend signature lock verify rakho.")
+    )
+
+    return {
+        "ok": True,
+        "header": header,
+        "payload": payload,
+        "algorithm": alg or "NONE",
+        "signature_present": len(sig) >= 8,
+        "highest_severity": sev_top,
+        "risks": risks,
+        "fix_patch": (
+            "import os, jwt\n"
+            "payload = jwt.decode(\n"
+            "    token,\n"
+            "    os.environ['JWT_SECRET_KEY'],\n"
+            "    algorithms=['HS256'],\n"
+            "    options={'require': ['exp', 'sub']},\n"
+            ")"
+        ),
+        "voice_narration_hi": voice_hi,
+    }
+
+
+async def probe_idor_access_control(
+    target_url: str,
+    auth_headers: dict[str, str] | None = None,
+    candidate_endpoints: list[str] | None = None,
+) -> dict:
+    """Safe read-only Broken Object Level Authorization (IDOR) boundary status check."""
+    norm = normalize_url(target_url)
+    ok, _, err = is_public_target(norm)
+    if not ok:
+        raise ValueError(err or "Target host is blocked")
+
+    endpoints: list[str] = []
+    if re.search(r"/(?:\d+|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27})(?:$|[/?])|[?&](?:id|user_id|order_id|account_id)=\d+", norm):
+        endpoints.append(norm)
+    for ep in (candidate_endpoints or []):
+        full = normalize_url(ep) if ep.startswith("http") else urljoin(norm, ep)
+        if full not in endpoints:
+            endpoints.append(full)
+        if len(endpoints) >= 8:
+            break
+
+    if not endpoints:
+        parsed = urlparse(norm)
+        base_origin = f"{parsed.scheme}://{parsed.netloc}"
+        for fallback_path in ("/api/v1/users/1", "/api/users/1", "/api/orders/1"):
+            endpoints.append(base_origin + fallback_path)
+
+    hdrs_auth = {"User-Agent": "KavachScan-IDOR-Audit/3.4"}
+    if auth_headers:
+        for k, v in auth_headers.items():
+            if k and v:
+                hdrs_auth[k] = v
+
+    hdrs_no_auth = {"User-Agent": "KavachScan-IDOR-Audit/3.4"}
+    probed_results: list[dict] = []
+    vulnerable_count = 0
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as client:
+        for ep in endpoints[:6]:
+            ep_ok, _, _ = is_public_target(ep)
+            if not ep_ok:
+                continue
+            try:
+                r_unauth = await client.get(ep, headers=hdrs_no_auth)
+                body_trim = r_unauth.text.strip()[:256]
+                looks_like_data = body_trim.startswith(("{", "[")) and "error" not in body_trim.lower()[:60]
+                is_open_unauth = r_unauth.status_code == 200 and looks_like_data
+
+                auth_st = None
+                if auth_headers:
+                    r_auth = await client.get(ep, headers=hdrs_auth)
+                    auth_st = r_auth.status_code
+
+                if is_open_unauth:
+                    vulnerable_count += 1
+                probed_results.append({
+                    "endpoint": ep,
+                    "unauth_status": r_unauth.status_code,
+                    "auth_status": auth_st,
+                    "broken_access_control": is_open_unauth,
+                    "cache_control": r_unauth.headers.get("cache-control", "Missing"),
+                    "verdict": (
+                        "OPEN WITHOUT AUTH (HTTP 200 JSON) — IDOR / BOLA Risk!"
+                        if is_open_unauth
+                        else f"Auth Boundary Active (HTTP {r_unauth.status_code})"
+                    ),
+                })
+            except Exception as exc:
+                probed_results.append({
+                    "endpoint": ep,
+                    "unauth_status": 0,
+                    "broken_access_control": False,
+                    "verdict": f"Unreachable ({str(exc)[:60]})",
+                })
+
+    voice_hi = (
+        f"Bhai {len(probed_results)} resource endpoints par IDOR access-control check complete hua. "
+        + (
+            f"Chetavni! {vulnerable_count} endpoint bina login/token ke HTTP 200 JSON response de rahe hain — server par owner_id == token.sub check turant lagao!"
+            if vulnerable_count > 0
+            else "Tested endpoints par unauthenticated 200 JSON leak nahi mila; fir bhi object-level ownership guard verify rakho."
+        )
+    )
+
+    return {
+        "ok": True,
+        "target_url": norm,
+        "tested_count": len(probed_results),
+        "vulnerable_count": vulnerable_count,
+        "results": probed_results,
+        "fix_patch": (
+            "# Server-Side Object Ownership (Anti-IDOR) Lock\n"
+            "@app.get('/api/orders/{order_id}')\n"
+            "def get_order(order_id: int, user=Depends(require_jwt)):\n"
+            "    row = db.fetch_order(order_id)\n"
+            "    if not row or (row.owner_id != user['sub'] and user['role'] != 'ADMIN'):\n"
+            "        raise HTTPException(status_code=403, detail='Access Denied (IDOR Blocked)')\n"
+            "    return row"
+        ),
+        "voice_narration_hi": voice_hi,
+    }
+
+
+DANGLING_CNAME_FINGERPRINTS = {
+    "s3.amazonaws.com": "NoSuchBucket",
+    "github.io": "There isn't a GitHub Pages site here",
+    "herokuapp.com": "No such app",
+    "vercel-dns.com": "DEPLOYMENT_NOT_FOUND",
+    "netlify.app": "Not Found - Request ID:",
+    "azurewebsites.net": "Error 404 - Web app not found",
+}
+
+
+async def hunt_subdomains_takeover(target_url: str) -> dict:
+    """Enumerate dev/staging/portal subdomains via DoH + CT logs and flag dangling CNAME / staging exposures."""
+    norm = normalize_url(target_url)
+    ok, _, err = is_public_target(norm)
+    if not ok:
+        raise ValueError(err or "Target host is blocked")
+
+    hostname = (urlparse(norm).hostname or "").lower().lstrip("www.")
+    parts = hostname.split(".")
+    root_domain = ".".join(parts[-2:]) if len(parts) >= 2 else hostname
+
+    prefixes = ["dev", "staging", "test", "beta", "api-dev", "old", "portal", "admin-dev"]
+    candidates = [f"{p}.{root_domain}" for p in prefixes]
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0), follow_redirects=False) as client:
+        # Passive Certificate Transparency enumeration (crt.sh)
+        try:
+            r_ct = await client.get(f"https://crt.sh/?q=%25.{root_domain}&output=json")
+            if r_ct.status_code == 200:
+                ct_rows = json.loads(r_ct.text[:250_000])
+                for row in ct_rows[:30]:
+                    nv = str(row.get("name_value") or "").splitlines()
+                    for sub in nv:
+                        s_clean = sub.strip().lower().lstrip("*.")
+                        if s_clean.endswith(root_domain) and s_clean != root_domain and s_clean not in candidates:
+                            candidates.append(s_clean)
+                        if len(candidates) >= 14:
+                            break
+        except Exception:
+            pass
+
+        subdomains_found: list[dict] = []
+        takeover_risks: list[dict] = []
+        unprotected_staging: list[dict] = []
+
+        for sub in candidates[:12]:
+            cname_target = ""
+            try:
+                r_dns = await client.get(f"https://dns.google/resolve?name={sub}&type=CNAME")
+                if r_dns.status_code == 200:
+                    ans_list = r_dns.json().get("Answer") or []
+                    for a in ans_list:
+                        if a.get("type") == 5:
+                            cname_target = str(a.get("data", "")).rstrip(".").lower()
+                            break
+            except Exception:
+                pass
+
+            sub_url = f"https://{sub}"
+            sub_ok, sub_ip, _ = is_public_target(sub_url)
+            if not sub_ok and not cname_target:
+                continue
+
+            http_status = 0
+            snippet = ""
+            if sub_ok:
+                http_status, snippet, _ = await _safe_head_or_snippet(client, sub_url)
+                if not http_status:
+                    http_status, snippet, _ = await _safe_head_or_snippet(client, f"http://{sub}")
+
+            dangling = False
+            matched_cloud = ""
+            if cname_target:
+                for cloud_host, sig in DANGLING_CNAME_FINGERPRINTS.items():
+                    if cloud_host in cname_target and (sig.lower() in snippet.lower() or http_status == 404):
+                        dangling = True
+                        matched_cloud = cloud_host
+                        break
+
+            is_staging_open = (
+                http_status == 200
+                and any(k in sub for k in ("dev", "staging", "test", "beta", "old", "portal", "admin"))
+            )
+
+            entry = {
+                "subdomain": sub,
+                "ip": sub_ip or "Unresolved",
+                "cname": cname_target or "Direct A/AAAA",
+                "http_status": http_status,
+                "dangling_cname": dangling,
+                "open_staging": is_staging_open,
+            }
+            subdomains_found.append(entry)
+            if dangling:
+                takeover_risks.append({
+                    "subdomain": sub,
+                    "cname": cname_target,
+                    "provider": matched_cloud,
+                    "severity": "Critical",
+                    "fix_code": f"Delete dangling DNS CNAME record '{sub} -> {cname_target}' immediately.",
+                })
+            if is_staging_open:
+                unprotected_staging.append({
+                    "subdomain": sub,
+                    "url": sub_url,
+                    "status": http_status,
+                    "severity": "High",
+                    "fix_code": "Put staging/dev portals behind IP allowlist, VPN, or Basic/Zero-Trust Auth.",
+                })
+
+    voice_hi = (
+        f"Bhai {root_domain} par Subdomain Takeover & Staging Hunter complete hua: {len(subdomains_found)} environments mile. "
+        f"{len(takeover_risks)} dangling CNAME takeover risks aur {len(unprotected_staging)} open staging portals detect hue hain!"
+    )
+
+    return {
+        "ok": True,
+        "root_domain": root_domain,
+        "subdomains_found": subdomains_found,
+        "takeover_risks": takeover_risks,
+        "unprotected_staging": unprotected_staging,
+        "voice_narration_hi": voice_hi,
     }

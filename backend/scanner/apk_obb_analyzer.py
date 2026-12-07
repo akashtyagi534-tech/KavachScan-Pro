@@ -29,6 +29,11 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
     permissions_found: list[str] = []
     obb_databases: list[str] = []
     signing_entries: list[str] = []
+    internal_ips: list[str] = []
+    staging_urls: list[str] = []
+    weak_crypto_hits: list[str] = []
+    ssl_pinning_present = False
+    has_trust_all_verifier = False
     package_name = "Unknown Package"
     secret_count = 0
 
@@ -163,7 +168,13 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
         else:
             manifest_flags.append("Unsigned Archive")
 
+        if "res/xml/network_security_config.xml" in names:
+            nsc_txt = zf.read("res/xml/network_security_config.xml").decode("utf-8", errors="ignore")
+            if "pin-set" in nsc_txt or "pin digest" in nsc_txt:
+                ssl_pinning_present = True
+
         # Check OBB unencrypted SQLite databases or config files & embedded URLs/secrets
+        native_scanned = 0
         for member in names:
             lower_m = member.lower()
             if lower_m.endswith((".db", ".sqlite", ".sqlite3")):
@@ -182,27 +193,132 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                     "remediation_code": "// Encrypt SQLite databases using SQLCipher before bundling.",
                 })
 
+            is_native_so = lower_m.endswith(".so")
+            is_dex = lower_m.endswith(".dex")
+            if is_native_so:
+                # Prioritize arm64-v8a / libapp.so and bound native libs scanned for latency
+                if "libflutter.so" in lower_m and "arm64-v8a" not in lower_m:
+                    continue
+                if native_scanned >= 8 and "libapp.so" not in lower_m:
+                    continue
+                native_scanned += 1
+
             # Scan DEX, XML, JSON, INI, JS, ENV, SO strings
             if lower_m.endswith((".dex", ".xml", ".json", ".ini", ".yaml", ".yml", ".env", ".js", ".properties", ".so")):
                 try:
-                    raw_bytes = zf.read(member)[:1_500_000]
-                    decoded = raw_bytes.decode("utf-8", errors="ignore")
+                    cap = 4_000_000 if ("libapp.so" in lower_m or is_dex) else 1_500_000
+                    raw_bytes = zf.read(member)[:cap]
+                    if is_native_so or is_dex:
+                        ascii_runs = re.findall(rb"[ -~]{6,220}", raw_bytes)
+                        decoded = "\n".join(r.decode("ascii", errors="ignore") for r in ascii_runs)
+                    else:
+                        decoded = raw_bytes.decode("utf-8", errors="ignore")
+
                     sec_hits = scan_text_for_secrets(decoded, f"{filename} -> {member}")
                     secret_count += len(sec_hits)
                     findings.extend(sec_hits)
+
+                    if "CertificatePinner" in decoded or "sha256/" in decoded or "pin-set" in decoded:
+                        ssl_pinning_present = True
+                    if "TrustAllCerts" in decoded or "ALLOW_ALL_HOSTNAME_VERIFIER" in decoded:
+                        has_trust_all_verifier = True
 
                     for u_match in re.findall(r"https?://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._/?=&-]*)?", decoded):
                         if (
                             "schemas.android.com" not in u_match
                             and "w3.org" not in u_match
                             and "apache.org" not in u_match
+                            and "android.com" not in u_match
                             and u_match not in extracted_urls
                         ):
                             extracted_urls.append(u_match[:140])
-                            if len(extracted_urls) >= 25:
+                            if re.search(r"https?://(?:staging|dev|test|uat|internal|sandbox)[a-zA-Z0-9._-]*\.", u_match, re.I):
+                                if u_match[:120] not in staging_urls:
+                                    staging_urls.append(u_match[:120])
+                            if len(extracted_urls) >= 35:
                                 break
+
+                    if is_native_so or is_dex:
+                        for ip_m in re.findall(
+                            r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?::\d{2,5})?\b",
+                            decoded,
+                        ):
+                            if ip_m not in internal_ips and len(internal_ips) < 10:
+                                internal_ips.append(ip_m)
+                        for pat_label, pat_re in (
+                            ("AES/ECB Weak Cipher Mode", r"AES/ECB"),
+                            ("Legacy DES Cipher", r"\bDES(?:ede)?/"),
+                            ("Hardcoded Admin PIN", r"(?i)admin_?pin['\"\s:=]{1,6}\d{4,8}"),
+                        ):
+                            if re.search(pat_re, decoded) and len(weak_crypto_hits) < 8:
+                                tag = f"{pat_label} ({member.split('/')[-1]})"
+                                if tag not in weak_crypto_hits:
+                                    weak_crypto_hits.append(tag)
                 except Exception:
                     continue
+
+        if internal_ips:
+            joined_ips = ", ".join(internal_ips[:4])
+            findings.append({
+                "severity": "Medium",
+                "category": "Native Binary / DEX Leak",
+                "title_en": f"Hardcoded Internal/LAN IP in Native Binary ({joined_ips})",
+                "title_hi": f"APK/Native .so ya .dex mein Internal IP ({joined_ips}) mila",
+                "exact_location": f"{filename} -> classes.dex / .so",
+                "masked_preview": joined_ips,
+                "attack_risk_en": f"Internal private IP endpoints ({joined_ips}) reveal backend network architecture.",
+                "attack_risk_hi": f"APK ki .dex/.so strings mein internal server IP ({joined_ips}) likha mila hai.",
+                "remediation_code": "// Remove dev/LAN IPs from release builds using BuildConfig flavors.",
+            })
+
+        if staging_urls:
+            joined_stg = ", ".join(staging_urls[:3])
+            findings.append({
+                "severity": "High",
+                "category": "Staging API Exposure",
+                "title_en": "Staging / Dev API Domain Embedded in APK Binary",
+                "title_hi": f"Release APK mein Staging/Dev URL ({joined_stg}) chhoot gaya hai",
+                "exact_location": f"{filename} -> classes.dex / lib/arm64-v8a/*.so",
+                "masked_preview": joined_stg,
+                "attack_risk_en": "Embedded staging URLs often lack production WAF and strict authentication.",
+                "attack_risk_hi": "Production APK mein staging/dev URLs reh jaane se testing routes expose ho sakte hain.",
+                "remediation_code": "// Switch BASE_URL via --dart-define / release BuildConfig before signing APK.",
+            })
+
+        if weak_crypto_hits:
+            joined_wc = ", ".join(weak_crypto_hits[:4])
+            findings.append({
+                "severity": "High",
+                "category": "Weak Cryptography / Embedded PIN",
+                "title_en": f"Weak Crypto or Embedded PIN Indicator ({joined_wc})",
+                "title_hi": f"Kamzor Encryption (ECB/DES) ya Admin PIN indicator mila ({joined_wc})",
+                "exact_location": f"{filename} -> Native .so / classes.dex",
+                "masked_preview": joined_wc,
+                "attack_risk_en": "ECB mode encryption and hardcoded numeric PINs weaken data confidentiality.",
+                "attack_risk_hi": "AES/ECB ya hardcoded PIN ko reverse-engineering tools se aasani se decode kiya ja sakta hai.",
+                "remediation_code": "// Use AES/GCM/NoPadding with AndroidKeyStore; never store Admin PINs in client binaries.",
+            })
+
+        if has_trust_all_verifier or (dex_files and not ssl_pinning_present):
+            findings.append({
+                "severity": "High" if has_trust_all_verifier else "Medium",
+                "category": "SSL Pinning / TLS Validation",
+                "title_en": (
+                    "Insecure TrustAllCerts / Hostname Verifier Bypass Detected"
+                    if has_trust_all_verifier
+                    else "Missing SSL Certificate Pinning Indicator in APK"
+                ),
+                "title_hi": (
+                    "APK mein TrustAllCerts / SSL Bypass code mila (MITM Risk)"
+                    if has_trust_all_verifier
+                    else "APK mein Certificate Pinning (OkHttp/network_security_config) nahi dikha"
+                ),
+                "exact_location": f"{filename} -> classes.dex / .so",
+                "masked_preview": "TrustAllCerts" if has_trust_all_verifier else "No CertificatePinner / pin-set",
+                "attack_risk_en": "Missing SSL pinning or trusting all certs allows MITM proxies to inspect API tokens.",
+                "attack_risk_hi": "SSL pinning na hone se MITM proxy se app aur server ka API traffic intercept ho sakta hai.",
+                "remediation_code": "CertificatePinner.Builder().add(\"api.yourdomain.com\", \"sha256/...\").build()",
+            })
 
     return {
         "findings": findings,
@@ -218,6 +334,10 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
             signing_entries=signing_entries,
             secret_count=secret_count,
             findings=findings,
+            internal_ips=internal_ips,
+            staging_urls=staging_urls,
+            weak_crypto_hits=weak_crypto_hits,
+            ssl_pinning_present=ssl_pinning_present,
         ),
     }
 
@@ -234,6 +354,10 @@ def _build_apk_xray_modules(
     signing_entries: list[str],
     secret_count: int,
     findings: list[dict],
+    internal_ips: list[str] | None = None,
+    staging_urls: list[str] | None = None,
+    weak_crypto_hits: list[str] | None = None,
+    ssl_pinning_present: bool = False,
 ) -> dict:
     crit = sum(1 for f in findings if f.get("severity") == "Critical")
     has_flutter = any("libflutter" in x or "libapp.so" in x for x in native_libs)
@@ -298,6 +422,10 @@ def _build_apk_xray_modules(
             "hardcoded_keys_found": secret_count,
             "flutter_detected": has_flutter,
             "react_native_detected": has_rn,
+            "internal_ips": internal_ips or [],
+            "staging_urls": staging_urls or [],
+            "weak_crypto_hits": weak_crypto_hits or [],
+            "ssl_pinning_present": ssl_pinning_present,
         },
     }
 
