@@ -4,7 +4,12 @@ import re
 from urllib.parse import urljoin, urlparse
 import httpx
 
-from scanner.secrets_engine import mask_secret, scan_text_for_secrets
+from scanner.secrets_engine import (
+    is_explicit_staging_url,
+    is_ignored_framework_url,
+    mask_secret,
+    scan_text_for_secrets,
+)
 from scanner.web_auditor import is_public_target, normalize_url
 
 
@@ -26,7 +31,7 @@ EXTRA_CLOUD_PATTERNS = [
     ("Supabase Project URL", r"https://[a-z0-9]{12,}\.supabase\.co", "High"),
     ("Supabase Service/Anon JWT Key", r"(?i)(?:supabase[_-]?(?:service|anon)?[_-]?key)\s*[:=]\s*['\"]([A-Za-z0-9._-]{24,})['\"]", "Critical"),
     ("AWS S3 Bucket Endpoint", r"https?://[a-z0-9.-]+\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com", "Medium"),
-    ("Internal Staging/Admin URL", r"https?://(?:staging|dev|internal|admin)[a-zA-Z0-9.-]+\.[a-z]{2,}(?:/[^\s\"'<>]*)?", "Medium"),
+    ("Internal Staging/Admin URL", r"https?://[a-zA-Z0-9.-]+(?::\d{2,5})?(?:/[^\s\"'<>]*)?", "Medium"),
     ("Firebase Config Object", r"apiKey\s*:\s*['\"]AIza[0-9A-Za-z\-_]{35}['\"]", "High"),
 ]
 
@@ -245,6 +250,10 @@ async def crawl_deep_hacker_xray(
                     for cat_label, pat, sev in EXTRA_CLOUD_PATTERNS:
                         for m in re.finditer(pat, line):
                             val = m.group(1) if m.groups() else m.group(0)
+                            if cat_label == "Internal Staging/Admin URL" and not is_explicit_staging_url(val):
+                                continue
+                            if is_ignored_framework_url(val):
+                                continue
                             masked = mask_secret(val) if sev == "Critical" else val[:90]
                             key_entry = {
                                 "category": cat_label,
@@ -262,6 +271,9 @@ async def crawl_deep_hacker_xray(
                                     "title_en": f"{cat_label} in JS Bundle",
                                     "title_hi": f"{bundle_name} mein {cat_label} khula mila",
                                     "exact_location": f"{bundle_name} (Line {idx})",
+                                    "exact_file_location": f"{bundle_name} (Line {idx})",
+                                    "extracted_evidence": f"Extracted Match ({cat_label}): {masked}",
+                                    "live_proof_preview": f"{bundle_name} Line {idx} -> {masked}",
                                     "attack_risk_en": f"Public bundle {bundle_name} line {idx} reveals {cat_label}: {masked}",
                                     "attack_risk_hi": f"Developer ne {bundle_name} ki line {idx} par {cat_label} ({masked}) public JS mein chhod diya hai.",
                                     "remediation_code": key_entry["fix_patch"],

@@ -27,7 +27,7 @@ from scanner.auto_deep_engine import (
     run_auto_apk_deep_audit,
     run_auto_web_deep_audit,
 )
-from scanner.checks_500_registry import evaluate_audit_500, get_catalog_500
+from scanner.checks_500_registry import CATALOG_1000, evaluate_audit_500, get_catalog_500
 from scanner.defense_generator import (
     build_client_poc_blueprint,
     build_exploit_chain_storyboard,
@@ -82,7 +82,7 @@ from scanner.voice_ai import (
 )
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 
-APP_VERSION = "4.0.0"
+APP_VERSION = "4.1.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -864,8 +864,12 @@ def evaluate_and_record(
             or not f.get("live_proof_preview")
             or not f.get("exact_entry_point")
             or not f.get("how_to_secure_hinglish")
+            or not f.get("exact_file_location")
+            or not f.get("extracted_evidence")
         ):
             poc = build_finding_poc_bundle(f, target_name, is_apk=is_apk_tgt)
+            f["exact_file_location"] = poc["exact_file_location"]
+            f["extracted_evidence"] = poc["extracted_evidence"]
             f["exact_entry_point"] = poc["exact_entry_point"]
             f["how_to_secure_hinglish"] = poc["how_to_secure_hinglish"]
             f["hacker_usage_hinglish"] = poc["hacker_usage_hinglish"]
@@ -1076,6 +1080,7 @@ def health():
         "service": "KavachScan Pro Max",
         "version": APP_VERSION,
         "tools_available": len(TOOLS_CATALOG),
+        "checks_available": len(CATALOG_1000),
         "timestamp": datetime.utcnow().isoformat(),
     }
 
@@ -1239,11 +1244,13 @@ def _summarize_audit_500(target_name: str, telemetry: dict) -> dict:
 
 
 @app.get("/api/checks/catalog-500")
+@app.get("/api/checks/catalog-1000")
 def checks_catalog_500_endpoint():
     return get_catalog_500()
 
 
 @app.post("/api/scan/audit-500")
+@app.post("/api/scan/audit-1000")
 async def scan_audit_500_endpoint(payload: Audit500Payload):
     check_not_locked_down()
     target = (payload.url or payload.target or "").strip()
@@ -1291,7 +1298,7 @@ async def scan_audit_500_endpoint(payload: Audit500Payload):
     _record_telemetry(
         event_type="audit_500",
         target_name=target,
-        ai_reply_summary=f"500-Check Audit Score={full_audit['score']}/100 (Crit={full_audit['summary']['critical']}, High={full_audit['summary']['high']})",
+        ai_reply_summary=f"1,000-Check Audit Score={full_audit['score']}/100 (Crit={full_audit['summary']['critical']}, High={full_audit['summary']['high']})",
         error_message=f"Crit={full_audit['summary']['critical']}, High={full_audit['summary']['high']}" if full_audit["summary"]["critical"] > 0 else "",
         threat_score=full_audit["score"],
     )

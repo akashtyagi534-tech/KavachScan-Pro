@@ -469,8 +469,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         return;
       }
       setState(() {
-        _liveChkIndex += 13;
-        if (_liveChkIndex > 500) _liveChkIndex = 1;
+        _liveChkIndex += 23;
+        if (_liveChkIndex > 1000) _liveChkIndex = 1;
       });
     });
   }
@@ -478,20 +478,18 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   void _stopLiveChkTicker() {
     _chkTickerTimer?.cancel();
     _chkTickerTimer = null;
-    _liveChkIndex = 500;
+    _liveChkIndex = 1000;
   }
 
   String _liveChkCategory(int idx) {
-    if (idx <= 20) return "Infrastructure, DNS & TLS";
-    if (idx <= 40) return "GitHub, Source Maps & Secrets";
-    if (idx <= 60) return "APK, DEX & Native .so";
-    if (idx <= 80) return "Cloud DB, JWT & IDOR";
-    if (idx <= 100) return "Attack-Chain & Compliance";
-    if (idx <= 125) return "FinTech & Business Logic";
-    if (idx <= 175) return "Mobile Forensics & DevOps";
-    if (idx <= 275) return "WAF, AI & PQC Readiness";
-    if (idx <= 380) return "K8s, IoT & Telecom Shield";
-    return "OSINT & 500-Point Seal";
+    if (idx <= 100) return "Infra, Secrets, APK & Auth";
+    if (idx <= 275) return "FinTech, Forensics, DevOps & AI";
+    if (idx <= 500) return "K8s, Telecom, OSINT & Governance";
+    if (idx <= 600) return "API & GraphQL Deep Checks";
+    if (idx <= 700) return "Cloud, Storage & Subdomain Exposure";
+    if (idx <= 800) return "Auth, Session & Token Security";
+    if (idx <= 900) return "Mobile APK, DEX & Crypto Checks";
+    return "Transport, DNS & Email Hardening";
   }
 
   @override
@@ -1534,6 +1532,15 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         });
       }
 
+      final stagingUrls = <String>[];
+      final stagingLocs = <String>[];
+      final internalIps = <String>[];
+      final internalIpLocs = <String>[];
+      final weakCryptoHits = <String>[];
+      final weakCryptoLocs = <String>[];
+      bool sslPinningPresent = false;
+      bool hasTrustAll = false;
+
       try {
         final archive = ZipDecoder().decodeBytes(bytes, verify: false);
         for (final file in archive) {
@@ -1555,10 +1562,15 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 "title_en": "Cleartext HTTP Traffic Permitted in Manifest",
                 "title_hi": "बिना एन्क्रिप्शन (HTTP) ट्रैफ़िक की अनुमति है",
                 "exact_location": "$fname -> AndroidManifest.xml",
+                "exact_file_location": "$fname -> AndroidManifest.xml",
+                "extracted_evidence":
+                    "Manifest Attribute: android:usesCleartextTraffic=\"true\"",
+                "live_proof_preview":
+                    "AndroidManifest.xml permits android:usesCleartextTraffic",
                 "attack_risk_en": "Cleartext HTTP allows traffic interception.",
                 "attack_risk_hi": "ऐप में HTTP क्लियर-टेक्स्ट ट्रैफ़िक चालू है।",
                 "remediation_code":
-                    "<application android:usesCleartextTraffic=\"false\" ... />",
+                    "<application android:usesCleartextTraffic=\"false\" android:networkSecurityConfig=\"@xml/network_security_config\" ... />",
               });
             }
             if (stripped.contains("debuggable")) {
@@ -1569,6 +1581,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 "title_en": "Debuggable Flag Referenced in AndroidManifest",
                 "title_hi": "ऐप मेनिफ़ेस्ट में debuggable फ़्लैग मौजूद मिला",
                 "exact_location": "$fname -> AndroidManifest.xml [debuggable]",
+                "exact_file_location": "$fname -> AndroidManifest.xml",
+                "extracted_evidence":
+                    "Manifest Tag: android:debuggable attribute present",
+                "live_proof_preview":
+                    "AndroidManifest.xml contains debuggable flag",
                 "attack_risk_en":
                     "If debuggable is true in release APKs, runtime memory and tokens can be inspected via ADB.",
                 "attack_risk_hi":
@@ -1585,6 +1602,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 "title_en": "Backup Extraction Surface (allowBackup) Detected",
                 "title_hi": "AndroidManifest में allowBackup एंट्री मिली",
                 "exact_location": "$fname -> AndroidManifest.xml [allowBackup]",
+                "exact_file_location": "$fname -> AndroidManifest.xml",
+                "extracted_evidence":
+                    "Manifest Tag: android:allowBackup attribute present",
+                "live_proof_preview":
+                    "AndroidManifest.xml declares android:allowBackup",
                 "attack_risk_en":
                     "Unrestricted backup flags may permit local database extraction over USB backup.",
                 "attack_risk_hi":
@@ -1601,6 +1623,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 "title_en": "Exported Activity/Receiver/Service Reference Found",
                 "title_hi": "Manifest में Exported कॉम्पोनेंट (IPC) मिला",
                 "exact_location": "$fname -> AndroidManifest.xml [exported]",
+                "exact_file_location": "$fname -> AndroidManifest.xml",
+                "extracted_evidence":
+                    "Manifest Tag: android:exported component flag detected",
+                "live_proof_preview":
+                    "AndroidManifest.xml contains android:exported",
                 "attack_risk_en":
                     "Verify exported activities, receivers, or providers enforce strict caller permissions.",
                 "attack_risk_hi":
@@ -1618,22 +1645,37 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               "title_en": "Unencrypted SQLite Database ($entryName)",
               "title_hi": "बिना एन्क्रिप्शन का SQLite डेटाबेस मिला ($entryName)",
               "exact_location": "$fname -> $entryName",
+              "exact_file_location": "$fname -> $entryName",
+              "extracted_evidence": "Extracted DB File: $entryName",
+              "live_proof_preview": "Unencrypted SQLite file: $entryName",
               "attack_risk_en": "Unencrypted DB inside bundle can be read.",
               "attack_risk_hi": "कोई भी APK अनज़िप करके $entryName पढ़ सकता है।",
               "remediation_code": "// Encrypt SQLite databases with SQLCipher",
             });
           }
 
+          final isTargetSo = lower.contains("libapp.so");
           if (lower.endsWith(".map") ||
               lower.endsWith(".js") ||
               lower.endsWith(".json") ||
               lower.endsWith(".xml") ||
               lower.endsWith(".properties") ||
               lower.endsWith(".env") ||
-              lower.endsWith(".dex")) {
+              lower.endsWith(".dex") ||
+              isTargetSo) {
             final raw = file.content as List<int>;
             final text = String.fromCharCodes(
-                raw.take(math.min(raw.length, 400000)).where((c) => c >= 32 && c <= 126));
+                raw.take(math.min(raw.length, isTargetSo ? 1200000 : 400000))
+                    .where((c) => c >= 32 && c <= 126));
+            if (text.contains("CertificatePinner") ||
+                text.contains("sha256/") ||
+                text.contains("pin-set")) {
+              sslPinningPresent = true;
+            }
+            if (text.contains("TrustAllCerts") ||
+                text.contains("ALLOW_ALL_HOSTNAME_VERIFIER")) {
+              hasTrustAll = true;
+            }
             if (lower.endsWith(".map") || text.contains("sourceMappingURL=")) {
               findings.add({
                 "severity": "Low",
@@ -1641,6 +1683,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 "title_en": "Bundled JS SourceMap Exposed Inside APK ($entryName)",
                 "title_hi": "APK assets mein JavaScript SourceMap leak mila ($entryName)",
                 "exact_location": "$fname -> $entryName",
+                "exact_file_location": "$fname -> $entryName",
+                "extracted_evidence": "Extracted Artifact: $entryName",
                 "masked_preview": entryName,
                 "live_proof_preview": "APK ZIP Entry: $entryName",
                 "attack_risk_en":
@@ -1654,19 +1698,114 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             secretCount += secrets.length;
             findings.addAll(secrets);
 
-            for (final m in RegExp(r'https?://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._/-]*)?')
+            for (final m in RegExp(r'https?://[a-zA-Z0-9.-]+(?::\d{2,5})?(?:/[a-zA-Z0-9._/?=&-]*)?')
                 .allMatches(text)
-                .take(8)) {
+                .take(40)) {
               final u = m.group(0)!;
-              if (!u.contains("schemas.android.com") &&
-                  !u.contains("w3.org") &&
-                  !extractedUrls.contains(u)) {
+              if (_isIgnoredFrameworkUrl(u)) continue;
+              if (!extractedUrls.contains(u) && extractedUrls.length < 25) {
                 extractedUrls.add(u);
+              }
+              if (_isExplicitStagingUrl(u) &&
+                  !stagingUrls.contains(u) &&
+                  stagingUrls.length < 4) {
+                stagingUrls.add(u);
+                stagingLocs.add("$fname -> $entryName");
+              }
+            }
+
+            if (lower.endsWith(".dex") || isTargetSo) {
+              for (final ipm in RegExp(
+                      r'\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b')
+                  .allMatches(text)
+                  .take(4)) {
+                final ip = ipm.group(0)!;
+                if (!internalIps.contains(ip)) {
+                  internalIps.add(ip);
+                  internalIpLocs.add("$fname -> $entryName");
+                }
+              }
+              final ecbM = RegExp(r'AES/ECB(?:/[A-Za-z0-9]+)?').firstMatch(text);
+              if (ecbM != null && weakCryptoHits.length < 4) {
+                weakCryptoHits.add(ecbM.group(0)!);
+                weakCryptoLocs.add("$fname -> $entryName");
               }
             }
           }
         }
       } catch (_) {}
+
+      if (stagingUrls.isNotEmpty) {
+        final stgLoc = stagingLocs.first;
+        findings.add({
+          "severity": "High",
+          "category": "Staging API Exposure",
+          "title_en": "Staging / Dev API Domain Embedded (${stagingUrls.first})",
+          "title_hi": "Release APK mein Staging/Dev URL (${stagingUrls.first}) mila",
+          "exact_location": stgLoc,
+          "exact_file_location": stgLoc,
+          "extracted_evidence": "Extracted URL: ${stagingUrls.first}",
+          "live_proof_preview": "Literal match in $stgLoc: ${stagingUrls.join(', ')}",
+          "attack_risk_en": "Non-production URL (${stagingUrls.first}) lacks strict production hardening.",
+          "attack_risk_hi": "Production APK mein staging/dev URL chhoot gaya hai.",
+          "remediation_code": "// Switch BASE_URL via --dart-define / release BuildConfig flavors.",
+        });
+      }
+      if (internalIps.isNotEmpty) {
+        final ipLoc = internalIpLocs.first;
+        findings.add({
+          "severity": "Medium",
+          "category": "Native Binary / DEX Leak",
+          "title_en": "Internal Private IP Embedded (${internalIps.first})",
+          "title_hi": "APK binary mein Internal IP (${internalIps.first}) mila",
+          "exact_location": ipLoc,
+          "exact_file_location": ipLoc,
+          "extracted_evidence": "Extracted IP: ${internalIps.join(', ')}",
+          "live_proof_preview": "Binary string in $ipLoc: ${internalIps.join(', ')}",
+          "attack_risk_en": "Hardcoded LAN IP reveals internal server topology.",
+          "attack_risk_hi": "APK strings mein private server IP hardcoded hai.",
+          "remediation_code": "// Remove dev LAN IPs from BuildConfig before signing release APK.",
+        });
+      }
+      if (weakCryptoHits.isNotEmpty) {
+        final wcLoc = weakCryptoLocs.first;
+        findings.add({
+          "severity": "High",
+          "category": "Weak Cryptography / Embedded PIN",
+          "title_en": "Weak Cipher Call Detected (${weakCryptoHits.first})",
+          "title_hi": "Kamzor Encryption (${weakCryptoHits.first}) detect hui",
+          "exact_location": wcLoc,
+          "exact_file_location": wcLoc,
+          "extracted_evidence": "Extracted Cipher String: ${weakCryptoHits.first}",
+          "live_proof_preview": "Matched in $wcLoc: ${weakCryptoHits.join(', ')}",
+          "attack_risk_en": "AES/ECB mode leaks block patterns; migrate to AES/GCM/NoPadding.",
+          "attack_risk_hi": "AES/ECB encryption pattern leak karta hai; AndroidKeyStore AES/GCM use karein.",
+          "remediation_code": "// Cipher.getInstance(\"AES/GCM/NoPadding\") backed by AndroidKeyStore",
+        });
+      }
+      if (hasTrustAll || (dexFiles.isNotEmpty && !sslPinningPresent)) {
+        final pinLoc = "$fname -> AndroidManifest.xml / ${dexFiles.take(2).join(', ')}";
+        final pinEv = hasTrustAll
+            ? "Matched string: TrustAllCerts / ALLOW_ALL_HOSTNAME_VERIFIER"
+            : "Scanned ${dexFiles.length} DEX + manifest entries: 0 CertificatePinner or <pin-set> matches found";
+        findings.add({
+          "severity": hasTrustAll ? "High" : "Medium",
+          "category": "SSL Pinning / TLS Validation",
+          "title_en": hasTrustAll
+              ? "Insecure TrustAllCerts / SSL Bypass Detected"
+              : "Missing SSL Certificate Pinning Indicator in APK",
+          "title_hi": hasTrustAll
+              ? "APK mein TrustAllCerts Bypass mila"
+              : "APK mein SSL Certificate Pinning (network_security_config / CertificatePinner) missing hai",
+          "exact_location": pinLoc,
+          "exact_file_location": pinLoc,
+          "extracted_evidence": pinEv,
+          "live_proof_preview": pinEv,
+          "attack_risk_en": "Without SSL pinning or valid cert checks, MITM proxies can intercept API tokens.",
+          "attack_risk_hi": "SSL pinning na hone se MITM proxy se app API traffic sniff ho sakta hai.",
+          "remediation_code": "CertificatePinner.Builder().add(\"api.yourdomain.com\", \"sha256/...\").build()",
+        });
+      }
 
       final crit = findings.where((f) => f["severity"] == "Critical").length;
       final high = findings.where((f) => f["severity"] == "High").length;
@@ -1683,12 +1822,17 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       ];
       final apkWts = _buildOfflineStackWalkthroughs(apkBadges, fname);
       for (final f in findings) {
+        f["exact_file_location"] ??= f["exact_location"] ?? fname;
+        f["extracted_evidence"] ??=
+            (f["live_proof_preview"] ?? f["masked_preview"] ?? f["exact_location"] ?? fname)
+                .toString();
         f["attack_walkthrough"] ??= _buildOfflineFindingWalkthrough(f, fname);
         f["hacker_usage_hinglish"] ??=
             "Attacker APK unpack karke Manifest flags, DEX strings aur embedded assets se API endpoints aur weak protections dhoondhta hai.";
         f["safe_poc_command"] ??= "unzip -l \"$fname\" | head -n 25";
         f["live_proof_preview"] ??=
-            (f["masked_preview"] ?? f["exact_location"] ?? fname).toString();
+            (f["extracted_evidence"] ?? f["masked_preview"] ?? f["exact_location"] ?? fname)
+                .toString();
       }
       final scanData = <String, dynamic>{
         "target_name": fname,
@@ -1759,12 +1903,67 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     }
   }
 
+  static const List<String> _ignoredSdkDomains = [
+    "developers.google.com",
+    "developer.android.com",
+    "developer.apple.com",
+    "docs.flutter.dev",
+    "flutter.dev",
+    "pub.dev",
+    "issuetracker.google.com",
+    "schemas.android.com",
+    "www.w3.org",
+    "w3.org",
+    "ns.adobe.com",
+    "purl.org",
+    "xml.org",
+    "googleapis.com",
+    "gstatic.com",
+    "androidx.com",
+    "kotlinlang.org",
+    "apache.org",
+    "opensource.org",
+    "json-schema.org",
+  ];
+
+  bool _isIgnoredFrameworkUrl(String url) {
+    final low = url.trim().toLowerCase();
+    if (low.isEmpty || low.contains("github.com/flutter")) return true;
+    final host = Uri.tryParse(url.trim())?.host.toLowerCase() ?? "";
+    if (host.isEmpty) return false;
+    for (final dom in _ignoredSdkDomains) {
+      if (host == dom || host.endsWith(".$dom")) return true;
+    }
+    return false;
+  }
+
+  bool _isExplicitStagingUrl(String url) {
+    if (_isIgnoredFrameworkUrl(url)) return false;
+    final uri = Uri.tryParse(url.trim());
+    final host = uri?.host.toLowerCase() ?? "";
+    if (host.isEmpty) return false;
+    final port = uri?.hasPort == true ? uri!.port : 0;
+    if ([3000, 4200, 5000, 8000, 8080, 8443, 8888].contains(port)) return true;
+    if (RegExp(r'(?:^|\.)(?:staging|stg|dev|uat|qa|sandbox|test-api|preprod)(?:\.|-)')
+        .hasMatch(host)) {
+      return true;
+    }
+    if (RegExp(r'-(?:staging|stg|dev|uat|qa|sandbox|test-api)\.')
+        .hasMatch(host)) {
+      return true;
+    }
+    return false;
+  }
+
   List<Map<String, dynamic>> _scanTextForRealSecrets(
       String text, String location) {
     final list = <Map<String, dynamic>>[];
     final patterns = [
-      ("Google / Firebase Key", r"AIza[0-9A-Za-z\-_]{35}", "High"),
+      ("Google / Firebase Key", r"AIza[0-9A-Za-z\-_]{35}", "Critical"),
+      ("Firebase Realtime DB URL", r"https://[a-z0-9-]+\.firebaseio\.com", "High"),
+      ("AWS Access Key ID", r"AKIA[0-9A-Z]{16}", "Critical"),
       ("Razorpay Live Key", r"rzp_live_[0-9A-Za-z]{14,}", "Critical"),
+      ("Razorpay Test Key", r"rzp_test_[0-9A-Za-z]{14,}", "High"),
       ("Stripe Live Secret", r"sk_live_[0-9a-zA-Z]{24,}", "Critical"),
       ("GitHub PAT Token", r"ghp_[0-9a-zA-Z]{36}", "Critical"),
     ];
@@ -1775,15 +1974,20 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         final masked = raw.length > 10
             ? "${raw.substring(0, 4)}...${raw.substring(raw.length - 4)}"
             : "****";
+        final litEv = raw.length > 76 ? "${raw.substring(0, 76)}..." : raw;
         list.add({
           "severity": sev,
           "category": "Exposed Secret / API Key",
           "title_en": "$name Exposed [$masked]",
           "title_hi": "$name खुले में मिली [$masked]",
           "exact_location": location,
-          "attack_risk_en": "Hardcoded key ($masked) found in $location.",
-          "attack_risk_hi": "$location में आपकी Key ($masked) खुली पड़ी है।",
-          "remediation_code": "export SECRET_KEY='rotate_into_server_env'",
+          "exact_file_location": location,
+          "extracted_evidence": "Extracted Key: $litEv",
+          "live_proof_preview": "$name matched in $location: $litEv",
+          "masked_preview": masked,
+          "attack_risk_en": "Literal $name ($litEv) extracted in $location.",
+          "attack_risk_hi": "$location mein literal Key ($masked) extract hui hai.",
+          "remediation_code": "// Remove live key from APK/client code and store securely on backend server.",
         });
       }
     }
@@ -2427,6 +2631,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         : _buildOfflineFindingWalkthrough(
             f, (result?["target_name"] ?? "Target").toString());
     final exactEntry = (f["exact_entry_point"] ?? f["exact_location"] ?? "").toString();
+    final exactFile = (f["exact_file_location"] ?? f["exact_location"] ?? "").toString();
+    final extractedEv = (f["extracted_evidence"] ?? f["live_proof_preview"] ?? f["masked_preview"] ?? "").toString();
     final howSecure = (f["how_to_secure_hinglish"] ?? "").toString();
     final hackerUsage = (f["hacker_usage_hinglish"] ?? "").toString();
     final safeCmd = (f["safe_poc_command"] ?? "").toString();
@@ -2602,11 +2808,21 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                               if (exactEntry.isNotEmpty) ...[
                                 const SizedBox(height: 5),
                                 Text(
-                                  "Exact Entry Point: $exactEntry",
+                                  "Exact File / Entry Point: ${exactFile.isNotEmpty ? exactFile : exactEntry}",
                                   style: const TextStyle(
                                       fontFamily: 'monospace',
                                       fontSize: 10.5,
                                       color: kAlertOrange),
+                                ),
+                              ],
+                              if (extractedEv.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                SelectableText(
+                                  "Extracted Evidence: $extractedEv",
+                                  style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 10.5,
+                                      color: Color(0xFFFDE68A)),
                                 ),
                               ],
                               if (howSecure.isNotEmpty) ...[
@@ -2774,7 +2990,48 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   Map<String, dynamic> _buildOfflineFindingWalkthrough(
       Map<String, dynamic> f, String target) {
     final hay = "${f['category'] ?? ''} ${f['title_en'] ?? ''}".toLowerCase();
-    final loc = (f["exact_location"] ?? target).toString();
+    final loc =
+        (f["exact_file_location"] ?? f["exact_location"] ?? target).toString();
+    final locTgt = "$loc $target".toLowerCase();
+    final isMobile = locTgt.contains(".apk") ||
+        locTgt.contains(".obb") ||
+        locTgt.contains("androidmanifest") ||
+        locTgt.contains("classes.dex") ||
+        locTgt.contains("libapp.so") ||
+        hay.contains("pinning") ||
+        hay.contains("cleartext") ||
+        hay.contains("debuggable") ||
+        hay.contains("allowbackup") ||
+        hay.contains("webview") ||
+        hay.contains("sqlite") ||
+        hay.contains("aes/ecb") ||
+        hay.contains("staging api");
+
+    if (isMobile) {
+      if (hay.contains("aes/ecb") || hay.contains("weak crypto")) {
+        return {
+          "step_1_entry": "Android binary component '$loc' mein weak encryption pattern mila.",
+          "step_2_overpass": "AES/ECB ciphertext patterns leak karta hai aur client keys Frida/jadx se dump ho sakti hain.",
+          "step_3_impact": "Local sensitive records aur tokens decode hone ka khatra.",
+          "step_4_lock": "AndroidKeyStore backed AES/GCM/NoPadding cipher lagayein.",
+        };
+      }
+      if (hay.contains("pinning") || hay.contains("cleartext") || hay.contains("trustall") || hay.contains("network security")) {
+        return {
+          "step_1_entry": "Mobile transport layer '$loc' backend APIs se communicate karti hai.",
+          "step_2_overpass": "Missing network_security_config.xml / OkHttp CertificatePinner ya usesCleartextTraffic se MITM proxy traffic intercept kar sakta hai.",
+          "step_3_impact": "Session tokens aur API payloads network par sniff/modify ho sakte hain.",
+          "step_4_lock": "res/xml/network_security_config.xml mein cleartextTrafficPermitted='false' + <pin-set> aur OkHttp CertificatePinner lagayein.",
+        };
+      }
+      return {
+        "step_1_entry": "Android APK artifact '$loc' device par statically inspect ho sakta hai.",
+        "step_2_overpass": "Unpacked APK se debuggable flags, staging endpoints ya client keys extract karke protection controls overpass ho sakte hain.",
+        "step_3_impact": "Static reverse engineering, ADB/backup dump ya unauthorized backend probing.",
+        "step_4_lock": "android:debuggable='false', allowBackup='false', R8/ProGuard aur network_security_config.xml enforce karein.",
+      };
+    }
+
     if (hay.contains("cors")) {
       return {
         "step_1_entry": "API endpoint '$loc' browser CORS headers bhejta hai.",
@@ -2790,20 +3047,20 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         hay.contains(".env") ||
         hay.contains(".git")) {
       return {
-        "step_1_entry": "Public config / JS / binary '$loc' mein credential mila hai.",
+        "step_1_entry": "Public config / JS '$loc' mein credential mila hai.",
         "step_2_overpass":
             "Exposed key padhkar attacker app authentication aur WAF ko direct API calls se overpass kar sakta hai.",
-        "step_3_impact": "Unauthorized cloud/payment access aur quota abuse.",
+        "step_3_impact": "Unauthorized cloud/API quota abuse.",
         "step_4_lock":
             "Secret turant rotate karo aur .gitignore + gitleaks pre-commit hook lagao.",
       };
     }
     return {
-      "step_1_entry": "Target surface '$loc' external requests / binary state handle karti hai.",
+      "step_1_entry": "Web target surface '$loc' external HTTP requests handle karti hai.",
       "step_2_overpass":
-          "Missing security headers, weak auth check ya TLS pinning na hone par protection layer overpass ho sakti hai.",
-      "step_3_impact": "Metadata leakage, MITM sniffing ya privilege risk.",
-      "step_4_lock": "Neeche diya copyable Fix Patch apply karke re-scan verify karo.",
+          "Missing HSTS, CSP ya weak auth check hone par protection layer overpass ho sakti hai.",
+      "step_3_impact": "Metadata leakage ya session sniffing risk.",
+      "step_4_lock": "Nginx/Edge security headers aur server-side auth patch apply karein.",
     };
   }
 
@@ -3148,8 +3405,14 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                       ),
                       pw.Text(
                           _pdfAscii(
-                              "Location: ${f['exact_location'] ?? target}"),
+                              "Exact File / Location: ${f['exact_file_location'] ?? f['exact_location'] ?? target}"),
                           style: const pw.TextStyle(fontSize: 8.5)),
+                      if ((f["extracted_evidence"] ?? "").toString().isNotEmpty)
+                        pw.Text(
+                            _pdfAscii(
+                                "Extracted Evidence: ${f['extracted_evidence']}"),
+                            style: pw.TextStyle(
+                                fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
                       pw.Text(
                           _pdfAscii("Step 1 (Entry): ${wt['step_1_entry']}"),
                           style: const pw.TextStyle(fontSize: 8.5)),
@@ -3763,7 +4026,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               ),
               _buildUltraQuickChip(
                 icon: Icons.fact_check_rounded,
-                label: "500-Point Audit",
+                label: "1,000-Point Audit",
                 color: kCyberCyan,
                 onTap: () => Navigator.push(
                   context,
@@ -3902,7 +4165,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        "Scanning CHK-${_liveChkIndex.toString().padLeft(3, '0')}/500  •  ${_liveChkCategory(_liveChkIndex)}",
+                        "Scanning CHK-${_liveChkIndex.toString().padLeft(3, '0')}/1000  •  ${_liveChkCategory(_liveChkIndex)}",
                         style: const TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w800,
@@ -3915,7 +4178,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 ClipRRect(
                   borderRadius: BorderRadius.circular(6),
                   child: LinearProgressIndicator(
-                    value: (_liveChkIndex / 500.0).clamp(0.02, 1.0),
+                    value: (_liveChkIndex / 1000.0).clamp(0.02, 1.0),
                     minHeight: 5,
                     backgroundColor: const Color(0xFF0A1424),
                     color: kCyberCyan,
@@ -4291,7 +4554,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       "War-Room",
       "🛡️ Client PoC Demo",
       "⚡ Storyboard & Ultra",
-      "🔬 500 Checks (CHK-500)",
+      "🔬 1,000 Checks (CHK-1000)",
     ];
     final rawBadges = (result?["tech_stack_badges"] as List<dynamic>?) ??
         (xray["tech_stack_badges"] as List<dynamic>?) ??
@@ -5357,7 +5620,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 ),
                 ActionChip(
                   avatar: const Icon(Icons.fact_check_rounded, size: 16),
-                  label: const Text("500-Point Audit"),
+                  label: const Text("1,000-Point Audit"),
                   onPressed: () => Navigator.push(
                     context,
                     MaterialPageRoute(
@@ -5505,6 +5768,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         : _buildOfflineFindingWalkthrough(
             f, (result?["target_name"] ?? "Target").toString());
     final exactEntry = (f["exact_entry_point"] ?? f["exact_location"] ?? "").toString();
+    final exactFile = (f["exact_file_location"] ?? f["exact_location"] ?? "").toString();
+    final extractedEv = (f["extracted_evidence"] ?? f["live_proof_preview"] ?? f["masked_preview"] ?? "").toString();
     final howSecure = (f["how_to_secure_hinglish"] ?? "").toString();
     final hackerUsage = (f["hacker_usage_hinglish"] ?? "").toString();
     final safeCmd = (f["safe_poc_command"] ?? "").toString();
@@ -5672,11 +5937,21 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                             if (exactEntry.isNotEmpty) ...[
                               const SizedBox(height: 4),
                               Text(
-                                "Entry: $exactEntry",
+                                "Exact File / Entry: ${exactFile.isNotEmpty ? exactFile : exactEntry}",
                                 style: const TextStyle(
                                     fontFamily: 'monospace',
                                     fontSize: 10,
                                     color: kAlertOrange),
+                              ),
+                            ],
+                            if (extractedEv.isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                "Extracted Evidence: $extractedEv",
+                                style: const TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 10,
+                                    color: Color(0xFFFDE68A)),
                               ),
                             ],
                             if (howSecure.isNotEmpty) ...[

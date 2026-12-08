@@ -18,7 +18,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from scanner.hacker_eye import analyze_jwt_xray, probe_idor_access_control
-from scanner.secrets_engine import scan_text_for_secrets
+from scanner.secrets_engine import is_ignored_framework_url, scan_text_for_secrets
 from scanner.web_auditor import is_public_target, normalize_url
 
 
@@ -246,7 +246,7 @@ def generate_certin_playbook(
     tech_badges: list[str],
     findings: list[dict],
 ) -> dict:
-    """Generate a tailored CERT-In 6-Hour Incident Response Playbook for India DPDP / CERT-In compliance."""
+    """Generate a tailored CERT-In 6-Hour Incident Response Playbook strictly grounded in actual extracted findings."""
     crit_titles = [
         str(f.get("title_en") or f.get("category") or "Security Issue")
         for f in findings
@@ -256,26 +256,57 @@ def generate_certin_playbook(
     affected_str = "; ".join(crit_titles) if crit_titles else "Proactive Security Baseline Audit"
     now_utc = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
 
+    hay_all = " | ".join(
+        f"{f.get('category', '')} {f.get('title_en', '')} {f.get('extracted_evidence', '')}"
+        for f in findings
+    ).lower()
+
+    has_payment_key = any(k in hay_all for k in ("rzp_live_", "rzp_test_", "sk_live_", "razorpay live key", "razorpay test key", "stripe live secret"))
+    has_google_aws_gh = any(k in hay_all for k in ("aiza", "akia", "ghp_", "aws access key", "google / gemini", "github personal"))
+    has_db_uri = any(k in hay_all for k in ("postgres://", "postgresql://", "mysql://", "mongodb://", "database connection string"))
+    has_web_exposed = any(k in hay_all for k in ("/.env", "/.git", "swagger", "graphql", "cors", "header", "hsts", "csp", "robots.txt", "sourcemap"))
+    is_mobile = str(target_name).lower().endswith((".apk", ".obb", ".aab", ".xapk")) or any(
+        k in hay_all for k in ("androidmanifest", "classes.dex", "network_security_config", "pinning", "cleartext", "debuggable", "allowbackup", "webview", "sqlite", "staging api", "aes/ecb")
+    )
+
+    step1_lines: list[str] = []
+    if has_payment_key:
+        step1_lines.append("   - Revoke & rotate the extracted Payment Gateway API credentials in the merchant dashboard and enforce server-side HMAC webhook validation.")
+    if has_google_aws_gh:
+        step1_lines.append("   - Revoke & rotate the extracted cloud/VCS API key(s) matched during scanning and apply strict IP/SHA-1/IAM restrictions.")
+    if has_db_uri:
+        step1_lines.append("   - Rotate exposed Database credentials immediately and lock database ingress behind private VPC/TLS.")
+    if has_web_exposed:
+        step1_lines.append("   - Block public access to /.env, /.git, Swagger, or GraphQL introspection and enforce HSTS/CSP/CORS headers at edge.")
+    if is_mobile:
+        step1_lines.append("   - Disable debuggable/cleartext flags, enforce network_security_config.xml Certificate Pinning, and strip non-prod staging URLs from APK builds.")
+    if not step1_lines:
+        step1_lines.append("   - Remediate the specific misconfigurations listed in Section 3 above and verify secret/config isolation before release.")
+
+    step5_hardening = (
+        "   - Deploy custom network_security_config.xml, OkHttp CertificatePinner, AndroidKeyStore AES/GCM encryption, and R8/ProGuard."
+        if is_mobile and not has_web_exposed
+        else "   - Deploy hardened security headers, gitleaks pre-commit hook, and RBAC authentication guards."
+    )
+
     playbook_text = (
-        f"CERT-IN 6-HOUR INCIDENT RESPONSE PLAYBOOK (v3.6.0)\n"
+        f"CERT-IN 6-HOUR INCIDENT RESPONSE PLAYBOOK (v4.1.0)\n"
         f"Target: {target_name} | Stack: {stack_str}\n"
         f"Generated: {now_utc}\n"
         f"Priority Scope: {affected_str}\n\n"
-        "1. [T + 00 min] Immediate Containment & Credential Rotation\n"
-        "   - Revoke & rotate any exposed API tokens, Razorpay/Stripe live keys, AWS keys, and DB passwords.\n"
-        "   - Restrict public /.env, /.git, /swagger.json, /docs, or open GraphQL introspection at Nginx/Cloudflare edge.\n"
-        "2. [T + 60 min] Session Invalidation & Authorization Lock\n"
-        "   - Rotate JWT signing secrets to invalidate hijacked sessions; enforce exp + HS256/RS256 verification.\n"
-        "   - Apply server-side ownership checks on ID routes to close IDOR exposure.\n"
+        "1. [T + 00 min] Immediate Containment Matched to Detected Findings\n"
+        + "\n".join(step1_lines)
+        + "\n2. [T + 60 min] Session Invalidation & Authorization Lock\n"
+        "   - Rotate JWT signing secrets if weak/unsigned tokens were flagged; enforce exp + HS256/RS256 verification and ownership RBAC.\n"
         "3. [T + 120 min] Forensic Evidence & 180-Day Log Preservation (CERT-In Directions 28.04.2022)\n"
-        "   - Snapshot reverse-proxy, WAF, CloudTrail, DB audit, and authentication logs into immutable read-only storage.\n"
+        "   - Snapshot reverse-proxy, API gateway, authentication, and crash/telemetry logs into immutable read-only storage.\n"
         "   - Preserve timestamps in NTP/IST synchronized format for >= 180 days as mandated in India.\n"
         "4. [T + 240 min] Mandatory 6-Hour CERT-In Notification Window\n"
         "   - If confirmed unauthorized access, data exfiltration, or credential compromise occurred:\n"
         "     Report within 6 hours to incident@cert-in.org.in (Helpdesk: +91-11-22902657 / https://www.cert-in.org.in).\n"
-        "   - Include: Incident category, affected asset/domain, detected IOC/timestamps, containment steps taken.\n"
+        "   - Include: Incident category, affected asset/domain, extracted evidence/IOCs, and containment actions taken.\n"
         "5. [T + 360 min] Verification & Clean Re-Scan\n"
-        "   - Deploy hardened headers, gitleaks pre-commit hook, and Android network_security_config.xml.\n"
+        f"{step5_hardening}\n"
         "   - Run KavachScan Re-Scan to confirm 100/100 score before public sign-off."
     )
     return {
@@ -887,7 +918,9 @@ AD_TRACKER_SDKS: list[tuple[str, str]] = [
 
 def _build_custom_android_nsc_and_proguard(api_urls: list[str], filename: str) -> str:
     hosts: list[str] = []
-    for u in api_urls[:10]:
+    for u in api_urls[:15]:
+        if is_ignored_framework_url(u):
+            continue
         h = urlparse(u).hostname
         if h and h not in hosts and not re.match(r"^\d+\.\d+\.\d+\.\d+$", h):
             hosts.append(h)
@@ -1213,6 +1246,17 @@ def build_tech_stack_walkthroughs(
                 "Firestore mein `request.auth != null && request.auth.uid == userId` aur Supabase par har table par strict RLS policies ON karo.",
             )
             fix = "// Firebase: allow read, write: if request.auth != null && request.auth.uid == userId;\n-- Supabase: ALTER TABLE records ENABLE ROW LEVEL SECURITY;"
+        elif any(k in bl for k in ("flutter", "android", "dex", "apk", "react native", "okhttp")):
+            obj, txt = _format_walkthrough(
+                f"Mobile component {badge} user device par bundle hota hai jahan APK/DEX strings aur TLS transport inspect ki ja sakti hain.",
+                "Agar custom `network_security_config.xml`, `OkHttp CertificatePinner`, ya R8/ProGuard missing ho toh MITM proxy aur static decompilation (jadx/strings) se API protection controls overpass ho sakte hain.",
+                "Client API keys extraction, staging URL discovery, aur MITM session token interception.",
+                "res/xml/network_security_config.xml + OkHttp CertificatePinner lagao, AndroidKeyStore AES/GCM use karo, aur `debuggable=false` + `allowBackup=false` enforce karo.",
+            )
+            fix = (
+                "<network-security-config><base-config cleartextTrafficPermitted=\"false\"/></network-security-config>\n"
+                "// Plus OkHttp CertificatePinner + AndroidKeyStore (AES/GCM/NoPadding)"
+            )
         else:
             obj, txt = _format_walkthrough(
                 f"{badge} component '{target_name}' ke runtime / transport stack ka hissa hai.",
@@ -1232,12 +1276,60 @@ def build_finding_attack_walkthrough(
     finding: dict,
     target_name: str,
     stack_badges: list[str] | None = None,
+    is_apk: bool = False,
 ) -> tuple[dict, str]:
-    """Attach conceptual Step 1 -> Step 2 (Bypass/Overpass) -> Step 3 -> Step 4 Hinglish walkthrough to a finding."""
+    """Attach strictly separated APK (Android/Flutter) vs Web attack/remediation walkthroughs."""
     cat_l = str(finding.get("category", "")).lower()
     title_l = str(finding.get("title_en", "")).lower()
-    loc = str(finding.get("exact_location") or target_name)
+    loc = str(finding.get("exact_file_location") or finding.get("exact_location") or target_name)
     hay = f"{cat_l} {title_l}"
+    loc_tgt_l = f"{loc} {target_name}".lower()
+
+    is_mobile = is_apk or any(
+        tok in loc_tgt_l or tok in hay
+        for tok in (
+            ".apk", ".obb", ".aab", ".xapk", "androidmanifest", "classes.dex",
+            "libapp.so", "webview", "pinning", "trustallcerts", "cleartext",
+            "debuggable", "allowbackup", "sqlite", "network_security_config",
+            "aes/ecb", "weak cryptography", "deep-link", "android ", "staging api",
+        )
+    )
+
+    if is_mobile:
+        if any(k in hay for k in ("aes/ecb", "weak crypto", "ecb", "des", "pin", "keystore")):
+            return _format_walkthrough(
+                f"Android binary module '{loc}' symmetric encryption ya credential handling perform karta hai.",
+                "Agar AES/ECB mode, legacy DES cipher ya client binary mein embedded PIN use ho toh ciphertext patterns leak ho jate hain aur reverse-engineering (jadx/Frida) se key/PIN nikal aati hai.",
+                "Local token storage decrypt ho sakta hai aur client authorization controls bypass ho sakte hain.",
+                "AndroidKeyStore backed `AES/GCM/NoPadding` Cipher use karo aur sensitive verification server-side move karo.",
+            )
+        if any(k in hay for k in ("pinning", "trustallcerts", "cleartext", "network security", "http")):
+            return _format_walkthrough(
+                f"Mobile transport layer '{loc}' backend APIs ke saath TLS/HTTPS communication karta hai.",
+                "Missing `network_security_config.xml`, missing `OkHttp CertificatePinner`, `TrustAllCerts`, ya `usesCleartextTraffic=true` hone par attacker proxy/MITM ke zariye user device ke API traffic ko intercept karke TLS validation overpass kar leta hai.",
+                "Bearer tokens, user session cookies aur API JSON payloads MITM interception se read/modify ho sakte hain.",
+                "res/xml/network_security_config.xml mein cleartextTrafficPermitted=\"false\" + <pin-set> lagao, aur OkHttp CertificatePinner configure karo.",
+            )
+        if any(k in hay for k in ("staging", "internal ip", "native binary", "apk x-ray", "sourcemap")):
+            return _format_walkthrough(
+                f"Decompiled APK artifact '{loc}' mein non-production URL, IP ya map metadata string mili hai.",
+                "APK unzip ya strings command se non-production staging APIs, LAN IPs ya `.map` files read karke attacker unprotected test infrastructure tak pahunch jata hai.",
+                "Internal staging backend enumeration aur weaker non-prod endpoints par direct probing.",
+                "Release build mein `--dart-define` / BuildConfig production URL use karo, `*.map` exclude karo aur R8/ProGuard obfuscation ON rakho.",
+            )
+        if any(k in hay for k in ("secret", "key", "password", "token", "firebase", "supabase")):
+            return _format_walkthrough(
+                f"APK resource / binary location '{loc}' par hardcoded client key ya cloud endpoint string nikli hai.",
+                "APK unzip karke attacker `classes.dex` ya `assets/` se direct extracted key padhkar backend/cloud APIs ko client login layer ke bahar call kar sakta hai.",
+                "Unauthorized API/cloud quota usage aur backend resource exposure.",
+                "Keys ko client APK se hata kar server proxy mein shift karo aur SHA-1/Android app restriction + AndroidKeyStore lagao.",
+            )
+        return _format_walkthrough(
+            f"Android binary / Manifest component '{loc}' client device par inspect kiya ja sakta hai.",
+            "Agar `android:debuggable=true`, `allowBackup=true`, unprotected `WebView` JS bridge, ya unencrypted SQLite `.db` present ho, toh ADB/Frida aur static unpacking se client protection controls overpass ho jate hain.",
+            "Runtime memory sniffing, backup data dump, ya local SQLite table extraction.",
+            "AndroidManifest mein `android:debuggable=\"false\"` aur `android:allowBackup=\"false\"` set karo, SQLCipher lagao aur WebView allowlist enforce karo.",
+        )
 
     if "cors" in hay:
         return _format_walkthrough(
@@ -1277,8 +1369,8 @@ def build_finding_attack_walkthrough(
     if any(k in hay for k in ("secret", "key", ".env", ".git", "password", "razorpay", "stripe", "aws", "database", "github")):
         return _format_walkthrough(
             f"Source code, bundle ya public config file '{loc}' par credential indicator mila hai.",
-            "Public `.env`, `.git` ya frontend JS/APK chunks mein embed key seedhe padhkar backend/cloud APIs ko direct call kiya ja sakta hai — isse app login aur rate-limit layer completely overpass ho jati hai.",
-            "Direct cloud bill drain, DB access, ya payment webhook/account takeover.",
+            "Public `.env`, `.git` ya frontend JS chunks mein embed key seedhe padhkar backend/cloud APIs ko direct call kiya ja sakta hai — isse app login aur rate-limit layer completely overpass ho jati hai.",
+            "Direct cloud bill drain, DB access, ya unauthorized service access.",
             "Exposed credential ko abhi provider console par revoke/rotate karo aur `.gitignore` + `gitleaks` pre-commit hook lagao.",
         )
     if any(k in hay for k in ("firebase", "firestore", "supabase", "s3", "bucket")):
@@ -1288,31 +1380,24 @@ def build_finding_attack_walkthrough(
             "Complete database dump ya user uploaded files unauthorized download ho sakti hain.",
             "Firestore/RTDB Security Rules, Supabase RLS aur S3 Block Public Access abhi enforce karo.",
         )
-    if any(k in hay for k in ("header", "hsts", "csp", "x-frame", "x-content", "banner", "http", "tls", "ssl")):
+    if any(k in hay for k in ("header", "hsts", "csp", "x-frame", "x-content", "banner", "http", "tls", "ssl", "etag", "cache-control", "permissions-policy")):
         stack_note = f" ({', '.join((stack_badges or [])[:2])})" if stack_badges else ""
         return _format_walkthrough(
-            f"Edge / web server response '{loc}'{stack_note} par transport ya browser security header missing hai.",
-            "Missing HSTS, CSP ya X-Frame-Options se browser protections weak rehti hain; unencrypted HTTP downgrade ya iframe clickjacking ke zariye security layer overpass ho sakti hai.",
-            "Network MITM downgrade, UI redress clickjacking ya inline XSS execution ka khatra.",
+            f"Edge / web server response '{loc}'{stack_note} par transport ya browser security header missing/weak hai.",
+            "Missing HSTS, CSP, X-Frame-Options ya weak Cache-Control se browser protections weak rehti hain; unencrypted HTTP downgrade ya iframe clickjacking ke zariye security layer overpass ho sakti hai.",
+            "Network MITM downgrade, UI redress clickjacking ya cache metadata leak ka khatra.",
             "Nginx, Apache ya Cloudflare Transform Rules mein HSTS, CSP, X-Frame-Options aur `server_tokens off` lagao.",
-        )
-    if any(k in hay for k in ("webview", "pinning", "trustallcerts", "cleartext", "debuggable", "backup", "apk", "native", "dex", "sqlite", "tracker", "ad /")):
-        return _format_walkthrough(
-            f"Android binary / APK component '{loc}' client device par inspect kiya ja sakta hai.",
-            "Agar SSL pinning missing ho, `TrustAllCerts` enable ho, `WebView` JS bridge open ho, ya `debuggable=true` ho, toh MITM proxy aur static decompilation ke zariye app ki API/TLS security overpass ho jati hai.",
-            "Hardcoded endpoints/keys leak, session token sniffing aur local data extraction.",
-            "Custom `network_security_config.xml` + OkHttp CertificatePinner lagao, `debuggable=false` rakho aur ProGuard/R8 ON karo.",
         )
     if "cert-in" in hay:
         return _format_walkthrough(
-            f"Target '{target_name}' mein Critical/High ya secret findings detect hui hain.",
-            "Incident hone ke baad agar logs/credentials turant contain na kiye jayein toh attacker persistent tokens ke zariye patches ko bhi overpass kar sakta hai.",
-            "CERT-In (28.04.2022) aur DPDP Act compliance violation + extended breach exposure.",
-            "T+0h key rotation, >=180 days immutable log backup aur 6 hours mein `incident@cert-in.org.in` readiness follow karo.",
+            f"Target '{target_name}' mein Critical/High findings detect hui hain.",
+            "Incident hone ke baad agar logs/credentials turant contain na kiye jayein toh persistent sessions ke zariye patches ko bhi overpass kiya ja sakta hai.",
+            "CERT-In (28.04.2022) aur DPDP Act compliance violation + extended exposure.",
+            "T+0h targeted containment, >=180 days immutable log backup aur 6 hours mein `incident@cert-in.org.in` readiness follow karo.",
         )
     return _format_walkthrough(
         f"'{loc}' par misconfiguration ya exposed surface detect hua hai.",
-        "Default/permissive settings ki wajah se unauthenticated ya malformed requests security boundary ko overpass kar sakti hain.",
+        "Permissive settings ki wajah se unauthenticated requests security boundary ko overpass kar sakti hain.",
         "Unauthorized metadata leakage ya service reliability impact.",
         "Neeche diya gaya exact fix patch apply karke KavachScan Re-Scan se verify karein.",
     )
@@ -1404,12 +1489,22 @@ def build_finding_poc_bundle(finding: dict, target_name: str, is_apk: bool = Fal
     else:
         how_secure = "Nginx/Cloudflare/Backend middleware par strict security headers, Cache-Control: no-store, aur internal routes par JWT/Auth lock lagayein."
 
+    exact_loc = str(finding.get("exact_file_location") or loc).strip()[:180]
+    extracted_ev = str(
+        finding.get("extracted_evidence")
+        or finding.get("live_proof_preview")
+        or finding.get("masked_preview")
+        or f"Observed at {exact_loc}"
+    ).strip()[:220]
+
     return {
+        "exact_file_location": exact_loc,
+        "extracted_evidence": extracted_ev,
         "exact_entry_point": str(finding.get("exact_entry_point") or loc).strip()[:180],
         "how_to_secure_hinglish": str(finding.get("how_to_secure_hinglish") or how_secure).strip(),
         "hacker_usage_hinglish": str(finding.get("hacker_usage_hinglish") or usage).strip(),
         "safe_poc_command": str(finding.get("safe_poc_command") or cmd).strip(),
-        "live_proof_preview": str(finding.get("live_proof_preview") or proof).strip()[:220],
+        "live_proof_preview": str(finding.get("live_proof_preview") or extracted_ev or proof).strip()[:220],
     }
 
 
@@ -1456,10 +1551,12 @@ def enrich_findings_and_report(
 
     for f in findings:
         if not f.get("attack_walkthrough"):
-            wt_obj, wt_txt = build_finding_attack_walkthrough(f, target_name, badges)
+            wt_obj, wt_txt = build_finding_attack_walkthrough(f, target_name, badges, is_apk=is_apk)
             f["attack_walkthrough"] = wt_obj
             f["attack_walkthrough_text"] = wt_txt
         poc = build_finding_poc_bundle(f, target_name, is_apk=is_apk)
+        f["exact_file_location"] = poc["exact_file_location"]
+        f["extracted_evidence"] = poc["extracted_evidence"]
         f["exact_entry_point"] = poc["exact_entry_point"]
         f["how_to_secure_hinglish"] = poc["how_to_secure_hinglish"]
         f["hacker_usage_hinglish"] = poc["hacker_usage_hinglish"]

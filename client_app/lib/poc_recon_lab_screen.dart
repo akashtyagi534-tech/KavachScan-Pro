@@ -452,11 +452,20 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
     final sev = (res["severity"] ?? "Info").toString();
     final sevClr = _sevColor(sev);
     final entryPt = (res["exact_entry_point"] ?? "").toString();
-    final howSecure = (res["how_to_secure_hinglish"] ?? "").toString();
-    final fixPatch = (res["fix_patch"] ?? "").toString();
     final pdfFinding = res["pdf_finding"] is Map
         ? Map<String, dynamic>.from(res["pdf_finding"] as Map)
         : null;
+    final extractedEv = (res["extracted_evidence"] ??
+            pdfFinding?["extracted_evidence"] ??
+            pdfFinding?["live_proof_preview"] ??
+            "")
+        .toString();
+    final exactFile = (res["exact_file_location"] ??
+            pdfFinding?["exact_file_location"] ??
+            entryPt)
+        .toString();
+    final howSecure = (res["how_to_secure_hinglish"] ?? "").toString();
+    final fixPatch = (res["fix_patch"] ?? "").toString();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -522,6 +531,20 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
                 entryPt,
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: Colors.white),
               ),
+              if (exactFile.isNotEmpty) ...[
+                const SizedBox(height: 5),
+                SelectableText(
+                  "Exact File / Location: $exactFile",
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: kCyberCyan),
+                ),
+              ],
+              if (extractedEv.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                SelectableText(
+                  "Extracted Evidence: $extractedEv",
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: Color(0xFFFDE68A)),
+                ),
+              ],
             ],
           ),
         ),

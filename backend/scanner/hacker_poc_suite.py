@@ -21,7 +21,11 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from scanner.secrets_engine import mask_secret, scan_text_for_secrets
+from scanner.secrets_engine import (
+    is_ignored_framework_url,
+    mask_secret,
+    scan_text_for_secrets,
+)
 from scanner.web_auditor import is_public_target, normalize_url
 
 _WEAK_JWT_SECRETS = (
@@ -775,7 +779,7 @@ def run_apk_xray_strings(file_bytes: bytes, filename: str = "target.apk") -> dic
                             exported_components.append(flag)
 
                 for u in re.findall(r"https?://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._/?=&%-]*)?", text):
-                    if any(skip in u for skip in ("schemas.android.com", "www.w3.org", "ns.adobe.com", "purl.org")):
+                    if is_ignored_framework_url(u):
                         continue
                     if any(ck in u.lower() for ck in ("firebase", "supabase", "amazonaws.com", "s3.", "appspot.com", "storage.googleapis.com")):
                         if u[:140] not in cloud_endpoints and len(cloud_endpoints) < 12:
@@ -790,6 +794,7 @@ def run_apk_xray_strings(file_bytes: bytes, filename: str = "target.apk") -> dic
                             "severity": sf.get("severity", "High"),
                             "location": sf.get("exact_location", name),
                             "masked": sf.get("masked_preview", "****"),
+                            "extracted_evidence": sf.get("extracted_evidence", sf.get("masked_preview", "")),
                         })
 
     sev = (
@@ -816,17 +821,22 @@ def run_apk_xray_strings(file_bytes: bytes, filename: str = "target.apk") -> dic
     )
     summary = f"Extracted {len(urls)} API URL(s), {len(cloud_endpoints)} cloud endpoint(s), {len(exported_components)} manifest flags, {len(masked_secrets)} secret hit(s)."
 
+    lit_ev = (
+        f"URLs={', '.join(urls[:3]) or 'none'} | Cloud={', '.join(cloud_endpoints[:2]) or 'none'} | Secrets={', '.join(s.get('extracted_evidence', s['masked']) for s in masked_secrets[:2]) or '0'}"
+    )
     pdf_finding = {
         "severity": "Info" if sev == "Safe" else sev,
         "category": "APK X-Ray String Map",
         "title_en": f"APK Endpoint & Secret X-Ray ({filename})",
         "title_hi": f"APK X-Ray Strings & Cloud Endpoint Map ({filename})",
         "exact_location": entry_pt,
+        "exact_file_location": f"{filename} -> AndroidManifest.xml / classes.dex",
         "exact_entry_point": entry_pt,
+        "extracted_evidence": lit_ev[:220],
         "how_to_secure_hinglish": how_sec,
         "hacker_usage_hinglish": "APK file ko unzip/strings karke hackers sabse pehle hardcoded API URLs, Firebase/Supabase endpoints aur client keys nikal kar backend APIs probe karte hain.",
         "safe_poc_command": f"unzip -l '{filename}' | head -n 25",
-        "live_proof_preview": summary[:200],
+        "live_proof_preview": lit_ev[:200],
         "attack_risk_en": summary,
         "attack_risk_hi": how_sec,
         "remediation_code": fix_patch,
@@ -843,6 +853,8 @@ def run_apk_xray_strings(file_bytes: bytes, filename: str = "target.apk") -> dic
         "cloud_endpoints": cloud_endpoints,
         "exported_components": exported_components,
         "masked_secrets": masked_secrets,
+        "extracted_evidence": lit_ev[:220],
+        "exact_file_location": f"{filename} -> AndroidManifest.xml / classes.dex",
         "summary": summary,
         "exact_entry_point": entry_pt,
         "how_to_secure_hinglish": how_sec,

@@ -1,18 +1,101 @@
+import math
 import re
+from urllib.parse import urlparse
+
+IGNORED_FRAMEWORK_DOMAINS = (
+    "developers.google.com",
+    "developer.android.com",
+    "developer.apple.com",
+    "docs.flutter.dev",
+    "flutter.dev",
+    "pub.dev",
+    "issuetracker.google.com",
+    "schemas.android.com",
+    "www.w3.org",
+    "w3.org",
+    "ns.adobe.com",
+    "purl.org",
+    "xml.org",
+    "googleapis.com",
+    "gstatic.com",
+    "androidx.com",
+    "kotlinlang.org",
+    "apache.org",
+    "opensource.org",
+    "json-schema.org",
+)
+
+
+def is_ignored_framework_url(url: str) -> bool:
+    """Return True if URL points to a benign Android/Flutter/W3C/SDK framework domain."""
+    u = (url or "").strip()
+    if not u:
+        return True
+    low = u.lower()
+    if "github.com/flutter" in low:
+        return True
+    try:
+        host = (urlparse(u).hostname or "").lower().rstrip(".")
+    except Exception:
+        return False
+    if not host:
+        return False
+    for dom in IGNORED_FRAMEWORK_DOMAINS:
+        if host == dom or host.endswith(f".{dom}"):
+            return True
+    return False
+
+
+def is_explicit_staging_url(url: str) -> bool:
+    """Only match real staging/dev/uat/qa/sandbox domains or custom dev ports, never framework URLs."""
+    if is_ignored_framework_url(url):
+        return False
+    try:
+        parsed = urlparse((url or "").strip())
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except Exception:
+        return False
+    if not host:
+        return False
+    if port in (3000, 4200, 5000, 8000, 8080, 8443, 8888):
+        return True
+    if re.search(r"(?:^|\.)(?:staging|stg|dev|uat|qa|sandbox|test-api|preprod)(?:\.|-)", host):
+        return True
+    if re.search(r"-(?:staging|stg|dev|uat|qa|sandbox|test-api)\.", host):
+        return True
+    return False
+
+
+def _shannon_entropy(s: str) -> float:
+    if not s:
+        return 0.0
+    freq: dict[str, int] = {}
+    for ch in s:
+        freq[ch] = freq.get(ch, 0) + 1
+    n = len(s)
+    return -sum((c / n) * math.log2(c / n) for c in freq.values())
+
 
 SECRET_PATTERNS = [
     ("Google / Gemini / Maps API Key", r"AIza[0-9A-Za-z\-_]{35}", "Critical"),
     ("Firebase Realtime DB URL", r"https://[a-z0-9-]+\.firebaseio\.com", "High"),
     ("AWS Access Key ID", r"AKIA[0-9A-Z]{16}", "Critical"),
     ("Razorpay Live Key", r"rzp_live_[0-9a-zA-Z]{14,}", "Critical"),
+    ("Razorpay Test Key", r"rzp_test_[0-9a-zA-Z]{14,}", "High"),
     ("Stripe Live Secret Key", r"sk_live_[0-9a-zA-Z]{24,}", "Critical"),
     ("Telegram Bot Token", r"\b[0-9]{8,10}:[0-9A-Za-z_-]{35}\b", "Critical"),
     ("GitHub Personal Access Token", r"ghp_[0-9a-zA-Z]{36}", "Critical"),
     ("Private RSA / SSH Key", r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", "Critical"),
     ("Database Connection String", r"(?:postgres|postgresql|mysql|mongodb(?:\+srv)?):\/\/[^\s\"'<>]{10,}", "Critical"),
-    ("Hardcoded Password / Secret", r"(?i)(?:password|passwd|db_pass|api_secret|jwt_secret|admin_pass)\s*[:=]\s*['\"]([^'\"]{4,64})['\"]", "Critical"),
+    ("Hardcoded Password / Secret", r"(?i)(?:password|passwd|db_pass|api_secret|jwt_secret|admin_pass)\s*[:=]\s*['\"]([^'\"]{8,64})['\"]", "Critical"),
     ("Exposed JWT Token", r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "High"),
 ]
+
+_PLACEHOLDER_PASSWORDS = {
+    "password", "your_password", "changeme", "secret123", "example",
+    "placeholder", "replace_me", "xxxxxxxx", "12345678", "test_secret",
+}
 
 def mask_secret(val: str) -> str:
     if len(val) <= 8:
@@ -28,23 +111,45 @@ def scan_text_for_secrets(text: str, source_name: str) -> list[dict]:
         for secret_type, pattern, severity in SECRET_PATTERNS:
             for match in re.finditer(pattern, line):
                 raw = match.group(0)
+                if secret_type == "Hardcoded Password / Secret":
+                    inner = (match.group(1) if match.groups() else raw).strip()
+                    low_in = inner.lower()
+                    if (
+                        low_in in _PLACEHOLDER_PASSWORDS
+                        or low_in.startswith(("com.", "org.", "androidx.", "javax.", "razorpay", "<", "{", "$"))
+                        or "*" in inner
+                        or _shannon_entropy(inner) < 2.6
+                    ):
+                        continue
                 key = (secret_type, raw, line_no)
                 if key in seen:
                     continue
                 seen.add(key)
                 masked = mask_secret(raw)
+                lit_evidence = raw[:80] if len(raw) <= 80 else f"{raw[:76]}..."
+                is_apk_src = any(ext in source_name.lower() for ext in (".apk", ".dex", ".so", "androidmanifest", ".xml", ".obb"))
+                rem_code = (
+                    "// Never bundle live secrets in APK assets, strings.xml, or Dart source.\n"
+                    "// Proxy authenticated API requests through your backend server & AndroidKeyStore."
+                    if is_apk_src
+                    else "# Never hardcode secrets in client/public files.\n# Load from backend environment variables:\nimport os\nSECRET_KEY = os.environ.get('SECURE_SECRET_KEY')"
+                )
                 findings.append({
                     "severity": severity,
                     "category": "Exposed Secret / Password",
                     "title_en": f"{secret_type} Exposed",
                     "title_hi": f"{secret_type} खुले में मिली",
                     "exact_location": f"{source_name} (Line {line_no})",
+                    "exact_file_location": f"{source_name} (Line {line_no})",
+                    "extracted_evidence": f"Extracted Key: {lit_evidence}",
+                    "live_proof_preview": f"{secret_type} @ Line {line_no}: {lit_evidence}",
                     "masked_preview": masked,
-                    "attack_risk_en": f"Anyone inspecting {source_name} at line {line_no} can extract this {secret_type} ({masked}) and gain unauthorized access to your backend, wallet, or database.",
-                    "attack_risk_hi": f"कोई भी व्यक्ति {source_name} की लाइन नंबर {line_no} से आपकी यह {secret_type} ({masked}) निकालकर आपके अकाउंट, डेटाबेस या API का गलत इस्तेमाल कर सकता है।",
-                    "voice_narration_en": f"Critical warning! A {secret_type} was found exposed in {source_name} at line {line_no}. Move it to server environment variables immediately.",
-                    "voice_narration_hi": f"गंभीर चेतावनी! {source_name} की लाइन नंबर {line_no} पर आपकी {secret_type} खुली पड़ी है। यहाँ से कोई भी जाकर आपका डेटा या पासवर्ड क्रैक कर सकता है। इसे तुरंत सर्वर के एनवायरनमेंट वेरिएबल में शिफ्ट करें।",
-                    "remediation_code": "# Never hardcode secrets in client/public files.\n# Load from backend environment variables:\nimport os\nSECRET_KEY = os.environ.get('SECURE_SECRET_KEY')"
+                    "attack_risk_en": f"Literal {secret_type} ({lit_evidence}) extracted at {source_name} line {line_no}.",
+                    "attack_risk_hi": f"{source_name} ki line {line_no} par literal {secret_type} ({masked}) extract hui hai.",
+                    "voice_narration_en": f"Critical warning! Literal {secret_type} extracted in {source_name} at line {line_no}. Rotate immediately.",
+                    "voice_narration_hi": f"गंभीर चेतावनी! {source_name} की लाइन नंबर {line_no} पर आपकी {secret_type} ({masked}) खुली मिली है। इसे तुरंत रोटेट करें।",
+                    "remediation_code": rem_code,
+                    "fix_code": rem_code,
                 })
     return findings
 
@@ -151,7 +256,4 @@ def build_rotation_playbook(findings: list[dict]) -> list[dict]:
             if key_label.split()[0].lower() in title.lower() and key_label not in seen_providers:
                 seen_providers.add(key_label)
                 matched.append({"secret_type": key_label, **info})
-    if not matched:
-        for key_label, info in list(ROTATION_PLAYBOOK.items())[:4]:
-            matched.append({"secret_type": key_label, **info})
     return matched

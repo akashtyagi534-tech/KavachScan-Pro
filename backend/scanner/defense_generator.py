@@ -1085,7 +1085,14 @@ def generate_full_audit_pdf(
             sev_hex = "#DC2626" if "CRIT" in sev else ("#D97706" if "HIGH" in sev else ("#0284C7" if "INFO" in sev else "#4B5563"))
             title_t = str(f.get("title_en") or f.get("title_hi") or "Security Finding")
             draw_wrapped(f"{idx}. [{sev}] {title_t}", font_name="Helvetica-Bold", size=9.5, color_hex=sev_hex)
-            draw_wrapped(f"Location: {str(f.get('exact_location', target_name))}", size=8.4, indent=8, color_hex="#374151")
+            exact_loc = str(f.get("exact_file_location") or f.get("exact_location") or target_name)
+            ext_ev = str(f.get("extracted_evidence") or f.get("live_proof_preview") or f.get("masked_preview") or "").strip()
+            live_pf = str(f.get("live_proof_preview") or "").strip()
+            draw_wrapped(f"Exact File / Location: {exact_loc}", size=8.4, indent=8, color_hex="#374151")
+            if ext_ev:
+                draw_wrapped(f"Extracted Evidence: {ext_ev[:220]}", size=8.4, indent=8, color_hex="#92400E")
+            if live_pf and live_pf != ext_ev:
+                draw_wrapped(f"Live Proof: {live_pf[:200]}", size=8.2, indent=8, color_hex="#1D4ED8")
             wt = f.get("attack_walkthrough") if isinstance(f.get("attack_walkthrough"), dict) else {}
             if wt:
                 draw_wrapped(f"Step 1 (Entry): {wt.get('step_1_entry', '')}", size=8.4, indent=8)
@@ -1106,13 +1113,24 @@ def generate_full_audit_pdf(
     if isinstance(certin_playbook, dict):
         pb_text = str(certin_playbook.get("playbook_text") or "")
     if not pb_text:
+        is_apk_tgt = str(target_name).lower().endswith((".apk", ".obb", ".aab", ".xapk"))
+        step1_str = (
+            "1. [T+00m] Disable debuggable/cleartext flags, strip non-prod URLs, and apply network_security_config.xml Certificate Pinning."
+            if is_apk_tgt
+            else "1. [T+00m] Remediate extracted exposures, block public config paths (/.env, /.git), and enforce strict headers/RBAC."
+        )
+        step5_str = (
+            "5. [T+360m] Enforce OkHttp CertificatePinner + AndroidKeyStore AES/GCM and re-scan APK to confirm resolution."
+            if is_apk_tgt
+            else "5. [T+360m] Enable gitleaks pre-commit hook and run verification re-scan."
+        )
         pb_text = (
             f"Target: {target_name}\n"
-            "1. [T+00m] Revoke & rotate leaked keys/JWT secrets; close /.env, /.git, open GraphQL/CORS.\n"
+            f"{step1_str}\n"
             "2. [T+60m] Enforce HS256 JWT + ownership RBAC locks across all API routes.\n"
-            "3. [T+120m] Archive reverse-proxy/WAF/auth logs into immutable storage (>=180 days per CERT-In).\n"
+            "3. [T+120m] Archive reverse-proxy/API/auth logs into immutable storage (>=180 days per CERT-In).\n"
             "4. [T+240m] Notify incident@cert-in.org.in within 6 hours if unauthorized access occurred.\n"
-            "5. [T+360m] Enable gitleaks pre-commit hook and run verification re-scan."
+            f"{step5_str}"
         )
     draw_wrapped(pb_text, size=8.5, indent=6, color_hex="#111827")
 

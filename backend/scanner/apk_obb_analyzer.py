@@ -1,7 +1,11 @@
 import io
 import re
 import zipfile
-from scanner.secrets_engine import scan_text_for_secrets
+from scanner.secrets_engine import (
+    is_explicit_staging_url,
+    is_ignored_framework_url,
+    scan_text_for_secrets,
+)
 from scanner.eof_analyzer import analyze_eof
 
 
@@ -30,10 +34,14 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
     obb_databases: list[str] = []
     signing_entries: list[str] = []
     internal_ips: list[str] = []
+    internal_ip_files: list[str] = []
     staging_urls: list[str] = []
+    staging_files: list[str] = []
     weak_crypto_hits: list[str] = []
+    weak_crypto_files: list[str] = []
     ssl_pinning_present = False
     has_trust_all_verifier = False
+    trust_all_source = f"{filename} -> classes.dex"
     package_name = "Unknown Package"
     secret_count = 0
 
@@ -103,6 +111,9 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                     "title_en": f"High-Risk Permissions in Manifest ({joined})",
                     "title_hi": f"खतरनाक Android परमिशन मांगी गई हैं ({joined})",
                     "exact_location": f"{filename} -> AndroidManifest.xml",
+                    "exact_file_location": f"{filename} -> AndroidManifest.xml",
+                    "extracted_evidence": f"Manifest Tags: {', '.join(f'android.permission.{p}' for p in high_risk_perms)}",
+                    "live_proof_preview": f"AndroidManifest.xml declares {', '.join(high_risk_perms)}",
                     "masked_preview": joined,
                     "attack_risk_en": "Sensitive permissions such as READ_SMS or SYSTEM_ALERT_WINDOW increase OTP/overlay abuse surface if unprotected.",
                     "attack_risk_hi": f"इस APK में {joined} जैसी संवेदनशील परमिशन मौजूद हैं, जिन्हें केवल ज़रूरी होने पर ही रखना चाहिए।",
@@ -119,6 +130,9 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                     "title_en": "App Debuggable Mode Enabled",
                     "title_hi": "ऐप में Debuggable मोड चालू है",
                     "exact_location": f"{filename} -> AndroidManifest.xml",
+                    "exact_file_location": f"{filename} -> AndroidManifest.xml",
+                    "extracted_evidence": 'Manifest Tag: <application android:debuggable="true">',
+                    "live_proof_preview": 'AndroidManifest.xml binary flag android:debuggable="true"',
                     "masked_preview": 'android:debuggable="true"',
                     "attack_risk_en": "Debuggable builds allow runtime memory inspection via ADB on physical devices.",
                     "attack_risk_hi": "Debuggable मोड चालू होने से USB/ADB के ज़रिए ऐप की मेमोरी और लोकल डेटा चेक किया जा सकता है।",
@@ -135,6 +149,9 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                     "title_en": "Cleartext HTTP Traffic Permitted",
                     "title_hi": "बिना एन्क्रिप्शन (HTTP) ट्रैफ़िक की अनुमति है",
                     "exact_location": f"{filename} -> AndroidManifest.xml",
+                    "exact_file_location": f"{filename} -> AndroidManifest.xml",
+                    "extracted_evidence": 'Manifest Attribute: android:usesCleartextTraffic="true"',
+                    "live_proof_preview": 'AndroidManifest.xml permits android:usesCleartextTraffic',
                     "masked_preview": 'android:usesCleartextTraffic="true"',
                     "attack_risk_en": "Passwords and tokens sent over unencrypted HTTP can be sniffed on public Wi-Fi.",
                     "attack_risk_hi": "पब्लिक वाई-फ़ाई पर कोई भी आपके ऐप के HTTP ट्रैफ़िक को बीच में पढ़ सकता है।",
@@ -151,6 +168,9 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                     "title_en": "Custom network_security_config.xml Not Configured",
                     "title_hi": "कस्टम network_security_config.xml कॉन्फ़िगर नहीं है",
                     "exact_location": f"{filename} -> AndroidManifest.xml",
+                    "exact_file_location": f"{filename} -> AndroidManifest.xml",
+                    "extracted_evidence": "Manifest check: android:allowBackup present; android:networkSecurityConfig attribute absent",
+                    "live_proof_preview": "AndroidManifest.xml omits android:networkSecurityConfig",
                     "masked_preview": "networkSecurityConfig missing",
                     "attack_risk_en": "Adding explicit cleartext-disable and certificate pinning XML strengthens API transport security.",
                     "attack_risk_hi": "network_security_config.xml लगाने से क्लियर-टेक्स्ट ट्रैफ़िक ब्लॉक होता है और API सुरक्षित रहती है।",
@@ -185,6 +205,9 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                     "title_en": f"Unencrypted SQLite Database Found ({member})",
                     "title_hi": f"बिना पासवर्ड का SQLite डेटाबेस मिला ({member})",
                     "exact_location": f"{filename} -> {member}",
+                    "exact_file_location": f"{filename} -> {member}",
+                    "extracted_evidence": f"Extracted DB File: {member}",
+                    "live_proof_preview": f"Unencrypted SQLite archive member: {member}",
                     "masked_preview": member,
                     "attack_risk_en": "Anyone extracting this APK/OBB archive can open this SQLite database directly and read all tables.",
                     "attack_risk_hi": "कोई भी इस APK या OBB फ़ाइल को अनज़िप करके सीधे इस डेटाबेस के अंदर का सारा डेटा पढ़ सकता है।",
@@ -222,19 +245,17 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                         ssl_pinning_present = True
                     if "TrustAllCerts" in decoded or "ALLOW_ALL_HOSTNAME_VERIFIER" in decoded:
                         has_trust_all_verifier = True
+                        trust_all_source = f"{filename} -> {member}"
 
-                    for u_match in re.findall(r"https?://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._/?=&-]*)?", decoded):
-                        if (
-                            "schemas.android.com" not in u_match
-                            and "w3.org" not in u_match
-                            and "apache.org" not in u_match
-                            and "android.com" not in u_match
-                            and u_match not in extracted_urls
-                        ):
+                    for u_match in re.findall(r"https?://[a-zA-Z0-9.-]+(?::\d{2,5})?(?:/[a-zA-Z0-9._/?=&-]*)?", decoded):
+                        if is_ignored_framework_url(u_match):
+                            continue
+                        if u_match not in extracted_urls:
                             extracted_urls.append(u_match[:140])
-                            if re.search(r"https?://(?:staging|dev|test|uat|internal|sandbox)[a-zA-Z0-9._-]*\.", u_match, re.I):
+                            if is_explicit_staging_url(u_match):
                                 if u_match[:120] not in staging_urls:
                                     staging_urls.append(u_match[:120])
+                                    staging_files.append(f"{filename} -> {member}")
                             if len(extracted_urls) >= 35:
                                 break
 
@@ -245,26 +266,34 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                         ):
                             if ip_m not in internal_ips and len(internal_ips) < 10:
                                 internal_ips.append(ip_m)
+                                internal_ip_files.append(f"{filename} -> {member}")
                         for pat_label, pat_re in (
-                            ("AES/ECB Weak Cipher Mode", r"AES/ECB"),
-                            ("Legacy DES Cipher", r"\bDES(?:ede)?/"),
+                            ("AES/ECB Weak Cipher", r"AES/ECB(?:/[A-Za-z0-9]+)?"),
+                            ("Legacy DES Cipher", r"\bDES(?:ede)?/[A-Za-z0-9]+"),
                             ("Hardcoded Admin PIN", r"(?i)admin_?pin['\"\s:=]{1,6}\d{4,8}"),
                         ):
-                            if re.search(pat_re, decoded) and len(weak_crypto_hits) < 8:
-                                tag = f"{pat_label} ({member.split('/')[-1]})"
+                            cm = re.search(pat_re, decoded)
+                            if cm and len(weak_crypto_hits) < 8:
+                                matched_call = cm.group(0)[:50]
+                                tag = f"{pat_label}: {matched_call} ({member.split('/')[-1]})"
                                 if tag not in weak_crypto_hits:
                                     weak_crypto_hits.append(tag)
+                                    weak_crypto_files.append(f"{filename} -> {member}")
                 except Exception:
                     continue
 
         if internal_ips:
             joined_ips = ", ".join(internal_ips[:4])
+            ip_loc = internal_ip_files[0] if internal_ip_files else f"{filename} -> classes.dex / .so"
             findings.append({
                 "severity": "Medium",
                 "category": "Native Binary / DEX Leak",
                 "title_en": f"Hardcoded Internal/LAN IP in Native Binary ({joined_ips})",
                 "title_hi": f"APK/Native .so ya .dex mein Internal IP ({joined_ips}) mila",
-                "exact_location": f"{filename} -> classes.dex / .so",
+                "exact_location": ip_loc,
+                "exact_file_location": ip_loc,
+                "extracted_evidence": f"Extracted IP(s): {joined_ips}",
+                "live_proof_preview": f"Binary string match in {ip_loc}: {joined_ips}",
                 "masked_preview": joined_ips,
                 "attack_risk_en": f"Internal private IP endpoints ({joined_ips}) reveal backend network architecture.",
                 "attack_risk_hi": f"APK ki .dex/.so strings mein internal server IP ({joined_ips}) likha mila hai.",
@@ -273,26 +302,34 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
 
         if staging_urls:
             joined_stg = ", ".join(staging_urls[:3])
+            stg_loc = staging_files[0] if staging_files else f"{filename} -> lib/arm64-v8a/libapp.so"
             findings.append({
                 "severity": "High",
                 "category": "Staging API Exposure",
-                "title_en": "Staging / Dev API Domain Embedded in APK Binary",
+                "title_en": f"Staging / Dev API Domain Embedded in APK ({staging_urls[0][:55]})",
                 "title_hi": f"Release APK mein Staging/Dev URL ({joined_stg}) chhoot gaya hai",
-                "exact_location": f"{filename} -> classes.dex / lib/arm64-v8a/*.so",
+                "exact_location": stg_loc,
+                "exact_file_location": stg_loc,
+                "extracted_evidence": f"Extracted URL: {staging_urls[0]}",
+                "live_proof_preview": f"Literal URL matched in {stg_loc}: {joined_stg}",
                 "masked_preview": joined_stg,
-                "attack_risk_en": "Embedded staging URLs often lack production WAF and strict authentication.",
-                "attack_risk_hi": "Production APK mein staging/dev URLs reh jaane se testing routes expose ho sakte hain.",
+                "attack_risk_en": f"Embedded non-production URL ({staging_urls[0]}) often lacks production WAF and strict authentication.",
+                "attack_risk_hi": f"Production APK mein non-prod URL ({staging_urls[0]}) reh jaane se testing routes expose ho sakte hain.",
                 "remediation_code": "// Switch BASE_URL via --dart-define / release BuildConfig before signing APK.",
             })
 
         if weak_crypto_hits:
             joined_wc = ", ".join(weak_crypto_hits[:4])
+            wc_loc = weak_crypto_files[0] if weak_crypto_files else f"{filename} -> classes.dex"
             findings.append({
                 "severity": "High",
                 "category": "Weak Cryptography / Embedded PIN",
-                "title_en": f"Weak Crypto or Embedded PIN Indicator ({joined_wc})",
-                "title_hi": f"Kamzor Encryption (ECB/DES) ya Admin PIN indicator mila ({joined_wc})",
-                "exact_location": f"{filename} -> Native .so / classes.dex",
+                "title_en": f"Weak Crypto or Embedded PIN Indicator ({joined_wc[:65]})",
+                "title_hi": f"Kamzor Encryption (ECB/DES) ya Admin PIN indicator mila ({joined_wc[:55]})",
+                "exact_location": wc_loc,
+                "exact_file_location": wc_loc,
+                "extracted_evidence": f"Extracted Cipher / PIN String: {weak_crypto_hits[0]}",
+                "live_proof_preview": f"Matched in {wc_loc}: {joined_wc[:100]}",
                 "masked_preview": joined_wc,
                 "attack_risk_en": "ECB mode encryption and hardcoded numeric PINs weaken data confidentiality.",
                 "attack_risk_hi": "AES/ECB ya hardcoded PIN ko reverse-engineering tools se aasani se decode kiya ja sakta hai.",
@@ -300,6 +337,12 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
             })
 
         if has_trust_all_verifier or (dex_files and not ssl_pinning_present):
+            pin_loc = trust_all_source if has_trust_all_verifier else f"{filename} -> AndroidManifest.xml / {', '.join(dex_files[:2])}"
+            pin_evidence = (
+                "Matched string: TrustAllCerts / ALLOW_ALL_HOSTNAME_VERIFIER"
+                if has_trust_all_verifier
+                else f"Scanned {len(dex_files)} DEX & XML manifest entries: 0 CertificatePinner or <pin-set> matches found"
+            )
             findings.append({
                 "severity": "High" if has_trust_all_verifier else "Medium",
                 "category": "SSL Pinning / TLS Validation",
@@ -313,7 +356,10 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                     if has_trust_all_verifier
                     else "APK mein Certificate Pinning (OkHttp/network_security_config) nahi dikha"
                 ),
-                "exact_location": f"{filename} -> classes.dex / .so",
+                "exact_location": pin_loc,
+                "exact_file_location": pin_loc,
+                "extracted_evidence": pin_evidence,
+                "live_proof_preview": pin_evidence,
                 "masked_preview": "TrustAllCerts" if has_trust_all_verifier else "No CertificatePinner / pin-set",
                 "attack_risk_en": "Missing SSL pinning or trusting all certs allows MITM proxies to inspect API tokens.",
                 "attack_risk_hi": "SSL pinning na hone se MITM proxy se app aur server ka API traffic intercept ho sakta hai.",

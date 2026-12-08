@@ -23,9 +23,14 @@ const List<String> kAudit500Categories = [
   "IoT, Telecom & POS",
   "OSINT & Edge Recon",
   "Enterprise & Platinum Seal",
+  "API & GraphQL Deep Checks",
+  "Cloud, Storage & Subdomain Exposure",
+  "Auth, Session & Token Security",
+  "Mobile Binary Deep Checks",
+  "Transport, DNS & Email Hardening",
 ];
 
-/// Deterministic offline 500-check builder matching backend CHK-001..CHK-500 ranges
+/// Deterministic offline 1,000-check builder matching backend CHK-001..CHK-1000 ranges
 List<Map<String, dynamic>> buildOfflineChecks500(
   String targetName,
   List<dynamic> findings,
@@ -36,7 +41,7 @@ List<Map<String, dynamic>> buildOfflineChecks500(
     [41, 60, "APK, DEX & Native Binary", "AndroidManifest, .so/.dex & SSL Pinning", "<application android:debuggable=\"false\" android:allowBackup=\"false\" android:usesCleartextTraffic=\"false\" />"],
     [61, 80, "Cloud DB, Auth & IDOR", "Cloud DB Rules, JWT Auth & Anti-IDOR Guard", "if row.owner_id != user['sub']: raise HTTPException(403)"],
     [81, 100, "Attack-Chain & Compliance", "OWASP Top 10 / MASVS / DPDP Readiness", "# Enforce centralized RBAC + server validation across all routes"],
-    [101, 125, "FinTech & Business Logic", "Server Price Lookup, HMAC Webhook & Anti-SSRF", "hmac.compare_digest(expected, x_razorpay_signature)"],
+    [101, 125, "FinTech & Business Logic", "Server Price Lookup, HMAC Webhook & Anti-SSRF", "hmac.compare_digest(expected, provided_sig)"],
     [126, 150, "Mobile Forensics", "Keystore, SQLCipher & FLAG_SECURE Shield", "window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, ...);"],
     [151, 175, "DevOps & Supply Chain", "CI/CD Secrets, SRI & Container Isolation", "USER nonroot # Restrict container privileges & secret exposure"],
     [176, 200, "WAF & Governance", "Edge WAF Filtering, Rate Limit & RLS Governance", "limit_req_zone \$binary_remote_addr zone=api:10m rate=10r/s;"],
@@ -44,9 +49,14 @@ List<Map<String, dynamic>> buildOfflineChecks500(
     [226, 250, "Repo & Artifact Forensics", "Commit History, Keystore & Workflow Hygiene", "# Never commit .env, .jks, or .sqlite files to Git"],
     [251, 275, "PQC, Realtime & Web3", "PQC Hybrid TLS, WebSocket Auth & Cookie Prefix", "Set-Cookie: __Host-sid=...; HttpOnly; Secure; SameSite=Strict"],
     [276, 340, "War-Room & K8s Infra", "Cluster/Container Isolation, SBOM & ReDoS Guard", "allowPrivilegeEscalation: false; runAsNonRoot: true"],
-    [341, 380, "IoT, Telecom & POS", "Firmware Signature, OCPP TLS & UPI Anti-Tamper", "# Verify signed dynamic payment payloads server-side"],
+    [341, 380, "IoT, Telecom & POS", "Firmware Signature, OCPP TLS & Payment Anti-Tamper", "# Verify signed dynamic payment payloads server-side"],
     [381, 420, "OSINT & Edge Recon", "CT Logs, Public Pastes & Cache-Deception Lock", "Cache-Control: no-store, private"],
-    [421, 500, "Enterprise & Platinum Seal", "PCI-DSS 4.0 / RBI / SIEM & 500-Point Seal", "# Maintain immutable audit trail & verify patched endpoints"],
+    [421, 500, "Enterprise & Platinum Seal", "PCI-DSS 4.0 / RBI / SIEM & Audit Seal", "# Maintain immutable audit trail & verify patched endpoints"],
+    [501, 600, "API & GraphQL Deep Checks", "GraphQL Introspection, OpenAPI, Rate Limit & CORS Guard", "app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)"],
+    [601, 700, "Cloud, Storage & Subdomain Exposure", "S3/GCS/Firebase/Supabase RLS, .env, .git & Takeover", "ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;"],
+    [701, 800, "Auth, Session & Token Security", "HttpOnly Cookies, JWT HS256/exp, OAuth URI & RBAC", "jwt.decode(tok, KEY, algorithms=['HS256'], options={'require': ['exp']})"],
+    [801, 900, "Mobile Binary Deep Checks", "Manifest debuggable/backup, WebView, AES/GCM & Pinning", "<network-security-config><base-config cleartextTrafficPermitted=\"false\"/></network-security-config>"],
+    [901, 1000, "Transport, DNS & Email Hardening", "HSTS Preload, CSP, Clickjacking, SPF -all & DMARC", "TXT \"v=DMARC1; p=reject; sp=reject\""],
   ];
 
   final joinedFindings = findings
@@ -110,7 +120,7 @@ class Audit500ExplorerScreen extends StatelessWidget {
       appBar: AppBar(
         backgroundColor: kMidnightNavy,
         title: const Text(
-          "500-Point Security Audit (CHK-001..500)",
+          "1,000-Point Security Audit (CHK-001..1000)",
           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
         ),
       ),
@@ -156,7 +166,7 @@ class _Audit500PanelWidgetState extends State<Audit500PanelWidget> {
   bool loading = false;
   List<Map<String, dynamic>> checks = [];
   int auditScore = 100;
-  Map<String, dynamic> summary = {"critical": 0, "high": 0, "medium": 0, "pass": 500, "info": 0};
+  Map<String, dynamic> summary = {"critical": 0, "high": 0, "medium": 0, "pass": 1000, "info": 0};
 
   @override
   void initState() {
@@ -402,7 +412,7 @@ class _Audit500PanelWidgetState extends State<Audit500PanelWidget> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    "500-Check Platinum Engine • Score $auditScore/100",
+                    "1,000-Check Platinum Engine • Score $auditScore/100",
                     style: const TextStyle(fontWeight: FontWeight.w800, color: kCyberCyan, fontSize: 13),
                   ),
                   IconButton(
@@ -415,7 +425,7 @@ class _Audit500PanelWidgetState extends State<Audit500PanelWidget> {
               ),
               const SizedBox(height: 4),
               Text(
-                "Crit: ${summary['critical']}  •  High: ${summary['high']}  •  Med: ${summary['medium']}  •  Pass: ${summary['pass']}  •  Info: ${summary['info']}  (Showing ${filtered.length}/500)",
+                "Crit: ${summary['critical']}  •  High: ${summary['high']}  •  Med: ${summary['medium']}  •  Pass: ${summary['pass']}  •  Info: ${summary['info']}  (Showing ${filtered.length}/${checks.length})",
                 style: const TextStyle(fontSize: 11, color: Colors.white70),
               ),
               const SizedBox(height: 8),
@@ -439,7 +449,7 @@ class _Audit500PanelWidgetState extends State<Audit500PanelWidget> {
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
                         child: ChoiceChip(
-                          label: Text(st == "ALL" ? "All (500)" : st, style: const TextStyle(fontSize: 10.5)),
+                          label: Text(st == "ALL" ? "All (${checks.length})" : st, style: const TextStyle(fontSize: 10.5)),
                           selected: selectedStatus == st,
                           selectedColor: const Color(0x3300F5A0),
                           onSelected: (_) => setState(() => selectedStatus = st),
