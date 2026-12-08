@@ -22,8 +22,11 @@ from pydantic import BaseModel
 
 from scanner.apk_obb_analyzer import analyze_archive_bundle_detailed
 from scanner.auto_deep_engine import (
+    assign_confidence_and_tier,
     build_finding_poc_bundle,
+    calculate_calibrated_score,
     enrich_findings_and_report,
+    probe_cloud_storage_urls,
     run_auto_apk_deep_audit,
     run_auto_web_deep_audit,
 )
@@ -82,7 +85,7 @@ from scanner.voice_ai import (
 )
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 
-APP_VERSION = "4.1.0"
+APP_VERSION = "4.2.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -838,13 +841,7 @@ def check_and_increment_quota(mobile: str):
 
 
 def calculate_score(findings: list[dict]) -> tuple[int, dict]:
-    crit = sum(1 for f in findings if f.get("severity") == "Critical")
-    high = sum(1 for f in findings if f.get("severity") == "High")
-    med = sum(1 for f in findings if f.get("severity") == "Medium")
-    low = sum(1 for f in findings if f.get("severity") == "Low")
-    total = crit + high + med + low
-    score = max(0, 100 - (crit * 30 + high * 20 + med * 10 + low * 5))
-    return score, {"critical": crit, "high": high, "medium": med, "low": low, "total": total}
+    return calculate_calibrated_score(findings)
 
 
 def evaluate_and_record(
@@ -858,6 +855,9 @@ def evaluate_and_record(
 ) -> dict:
     is_apk_tgt = "apk" in target_type.lower() or "obb" in target_type.lower() or target_name.lower().endswith((".apk", ".obb", ".zip", ".aab"))
     for f in findings:
+        conf, eff_sev = assign_confidence_and_tier(f, is_apk=is_apk_tgt)
+        f["confidence_level"] = conf
+        f["severity"] = eff_sev
         if (
             not f.get("safe_poc_command")
             or not f.get("hacker_usage_hinglish")
@@ -866,6 +866,7 @@ def evaluate_and_record(
             or not f.get("how_to_secure_hinglish")
             or not f.get("exact_file_location")
             or not f.get("extracted_evidence")
+            or not f.get("developer_ready_patch")
         ):
             poc = build_finding_poc_bundle(f, target_name, is_apk=is_apk_tgt)
             f["exact_file_location"] = poc["exact_file_location"]
@@ -875,6 +876,7 @@ def evaluate_and_record(
             f["hacker_usage_hinglish"] = poc["hacker_usage_hinglish"]
             f["safe_poc_command"] = poc["safe_poc_command"]
             f["live_proof_preview"] = poc["live_proof_preview"]
+            f["developer_ready_patch"] = poc["developer_ready_patch"]
     score, summary = calculate_score(findings)
     total_bugs = summary["total"]
     evidence_snapshots = build_evidence_snapshots(target_name, findings, xray_modules)
@@ -945,9 +947,10 @@ def evaluate_and_record(
         "target_type": target_type,
         "target_name": target_name,
         "security_score": score,
-        "is_100_percent_safe": total_bugs == 0 and score == 100,
+        "is_100_percent_safe": total_bugs == 0 and score >= 95,
         "red_alert_triggered": pushed_to_admin,
         "summary": summary,
+        "confidence_breakdown": summary.get("confidence_breakdown", {"confirmed_live": 0, "configuration_gap": 0, "advisory": 0}),
         "findings": findings,
         "evidence_snapshots": evidence_snapshots,
     }
@@ -1372,7 +1375,15 @@ async def scan_file_endpoint(
         apk_deep = {"findings": findings, "xray_modules": xray_modules, "stack_info": {"badges": ["EOF Binary"]}, "certin_playbook": {}, "extra_telemetry": {}}
     else:
         detailed = analyze_archive_bundle_detailed(content, fname)
-        apk_deep = run_auto_apk_deep_audit(content, fname, detailed["findings"], detailed["xray_modules"])
+        apk_urls = list(detailed.get("extracted_urls") or ((detailed.get("xray_modules") or {}).get("reverse_engineering") or {}).get("extracted_api_urls") or [])
+        base_findings = list(detailed["findings"])
+        try:
+            live_cloud_hits = await probe_cloud_storage_urls(apk_urls, source_label=fname)
+            if live_cloud_hits:
+                base_findings.extend(live_cloud_hits)
+        except Exception:
+            pass
+        apk_deep = run_auto_apk_deep_audit(content, fname, base_findings, detailed["xray_modules"])
         findings = apk_deep["findings"]
         xray_modules = apk_deep["xray_modules"]
 

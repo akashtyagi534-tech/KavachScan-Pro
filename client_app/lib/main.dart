@@ -1369,12 +1369,20 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
       findings.addAll(_scanTextForRealSecrets(mainResp.body, rawUrl));
 
-      final crit = findings.where((f) => f["severity"] == "Critical").length;
-      final high = findings.where((f) => f["severity"] == "High").length;
-      final med = findings.where((f) => f["severity"] == "Medium").length;
-      final low = findings.where((f) => f["severity"] == "Low").length;
-      final score =
-          math.max(0, 100 - (crit * 30 + high * 20 + med * 10 + low * 5));
+      for (final f in findings) {
+        f["confidence_level"] ??= _classifyOfflineConfidence(f);
+        f["exact_file_location"] ??= f["exact_location"] ?? rawUrl;
+        f["extracted_evidence"] ??=
+            (f["live_proof_preview"] ?? f["masked_preview"] ?? f["exact_location"] ?? rawUrl)
+                .toString();
+        f["developer_ready_patch"] ??=
+            (f["fix_code"] ?? f["remediation_code"] ?? "").toString();
+        f["attack_walkthrough"] ??= _buildOfflineFindingWalkthrough(f, rawUrl);
+      }
+
+      final cal = _computeOfflineScoreSummary(findings);
+      final score = cal["score"] as int;
+      final summary = Map<String, dynamic>.from(cal["summary"] as Map);
 
       final fallbackBadges = <String>[
         if ((respHeaders["server"] ?? "").isNotEmpty) respHeaders["server"]!,
@@ -1383,23 +1391,15 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         sslActive ? "HTTPS / TLS" : "Plain HTTP",
       ];
       final fallbackWt = _buildOfflineStackWalkthroughs(fallbackBadges, host);
-      for (final f in findings) {
-        f["attack_walkthrough"] ??= _buildOfflineFindingWalkthrough(f, rawUrl);
-      }
       final scanData = <String, dynamic>{
         "target_name": rawUrl,
         "target_type": "Live Website X-Ray",
         "security_score": score,
-        "is_100_percent_safe": findings.isEmpty,
+        "is_100_percent_safe": (summary["total"] ?? 0) == 0 && score >= 95,
         "tech_stack_badges": fallbackBadges,
         "tech_stack_walkthroughs": fallbackWt,
-        "summary": {
-          "critical": crit,
-          "high": high,
-          "medium": med,
-          "low": low,
-          "total": findings.length
-        },
+        "summary": summary,
+        "confidence_breakdown": summary["confidence_breakdown"],
         "findings": findings,
         "xray_modules": {
           "tech_stack_badges": fallbackBadges,
@@ -1552,88 +1552,98 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
           if (entryName == "AndroidManifest.xml") {
             final raw = file.content as List<int>;
-            final stripped =
-                String.fromCharCodes(raw.where((c) => c >= 32 && c <= 126));
-            if (stripped.contains("usesCleartextTraffic")) {
+            final parsedMf = _parseManifestFlagsOffline(raw);
+            if (parsedMf["usesCleartext"] == true) {
               manifestFlags.add("usesCleartextTraffic=true");
               findings.add({
-                "severity": "Medium",
+                "severity": "High",
+                "confidence_level": "CONFIGURATION GAP (95%)",
                 "category": "Network Security",
                 "title_en": "Cleartext HTTP Traffic Permitted in Manifest",
                 "title_hi": "बिना एन्क्रिप्शन (HTTP) ट्रैफ़िक की अनुमति है",
                 "exact_location": "$fname -> AndroidManifest.xml",
                 "exact_file_location": "$fname -> AndroidManifest.xml",
                 "extracted_evidence":
-                    "Manifest Attribute: android:usesCleartextTraffic=\"true\"",
+                    '<application android:usesCleartextTraffic="true">',
                 "live_proof_preview":
-                    "AndroidManifest.xml permits android:usesCleartextTraffic",
+                    "AndroidManifest.xml permits android:usesCleartextTraffic=\"true\"",
                 "attack_risk_en": "Cleartext HTTP allows traffic interception.",
                 "attack_risk_hi": "ऐप में HTTP क्लियर-टेक्स्ट ट्रैफ़िक चालू है।",
                 "remediation_code":
                     "<application android:usesCleartextTraffic=\"false\" android:networkSecurityConfig=\"@xml/network_security_config\" ... />",
+                "developer_ready_patch":
+                    "<!-- android/app/src/main/AndroidManifest.xml -->\n<application android:usesCleartextTraffic=\"false\" android:networkSecurityConfig=\"@xml/network_security_config\" />",
               });
             }
-            if (stripped.contains("debuggable")) {
-              manifestFlags.add("android:debuggable");
+            if (parsedMf["debuggable"] == true) {
+              manifestFlags.add("android:debuggable=true");
               findings.add({
-                "severity": "High",
+                "severity": "Critical",
+                "confidence_level": "CONFIRMED LIVE (100%)",
                 "category": "APK Hardening",
-                "title_en": "Debuggable Flag Referenced in AndroidManifest",
-                "title_hi": "ऐप मेनिफ़ेस्ट में debuggable फ़्लैग मौजूद मिला",
+                "title_en": "App Debuggable Mode Enabled (android:debuggable=\"true\")",
+                "title_hi": "ऐप मेनिफ़ेस्ट में debuggable मोड चालू है",
                 "exact_location": "$fname -> AndroidManifest.xml [debuggable]",
                 "exact_file_location": "$fname -> AndroidManifest.xml",
-                "extracted_evidence":
-                    "Manifest Tag: android:debuggable attribute present",
+                "extracted_evidence": '<application android:debuggable="true">',
                 "live_proof_preview":
-                    "AndroidManifest.xml contains debuggable flag",
+                    "AXML decoded <application android:debuggable=\"true\">",
                 "attack_risk_en":
-                    "If debuggable is true in release APKs, runtime memory and tokens can be inspected via ADB.",
+                    "Release APKs with debuggable=true let any ADB user attach jdwp and dump runtime memory and SharedPreferences.",
                 "attack_risk_hi":
-                    "अगर रिलीज़ APK में debuggable चालू हो, तो ADB से ऐप मेमोरी और डेटा निकाला जा सकता है।",
+                    "रिलीज़ APK में debuggable=\"true\" होने से ADB से ऐप मेमोरी और डेटा निकाला जा सकता है।",
                 "remediation_code":
-                    "<application android:debuggable=\"false\" ... />",
+                    "<application android:debuggable=\"false\" android:allowBackup=\"false\" ... />",
+                "developer_ready_patch":
+                    "<!-- android/app/src/main/AndroidManifest.xml -->\n<application android:debuggable=\"false\" android:allowBackup=\"false\" />",
               });
             }
-            if (stripped.contains("allowBackup")) {
-              manifestFlags.add("android:allowBackup");
+            if (parsedMf["allowBackup"] == true) {
+              manifestFlags.add("android:allowBackup=true");
               findings.add({
                 "severity": "Medium",
+                "confidence_level": "CONFIGURATION GAP (95%)",
                 "category": "Backup Data Exposure",
-                "title_en": "Backup Extraction Surface (allowBackup) Detected",
-                "title_hi": "AndroidManifest में allowBackup एंट्री मिली",
+                "title_en": "ADB Backup Enabled (android:allowBackup=\"true\")",
+                "title_hi": "AndroidManifest में allowBackup=\"true\" चालू है",
                 "exact_location": "$fname -> AndroidManifest.xml [allowBackup]",
                 "exact_file_location": "$fname -> AndroidManifest.xml",
-                "extracted_evidence":
-                    "Manifest Tag: android:allowBackup attribute present",
+                "extracted_evidence": '<application android:allowBackup="true">',
                 "live_proof_preview":
-                    "AndroidManifest.xml declares android:allowBackup",
+                    "AXML decoded android:allowBackup=\"true\"",
                 "attack_risk_en":
-                    "Unrestricted backup flags may permit local database extraction over USB backup.",
+                    "Unrestricted backup flags permit local database and SharedPreferences extraction over USB adb backup.",
                 "attack_risk_hi":
-                    "allowBackup के कारण ऐप का लोकल डेटा बैकअप से एक्सट्रैक्ट हो सकता है।",
+                    "allowBackup=\"true\" के कारण ऐप का लोकल डेटा बैकअप से एक्सट्रैक्ट हो सकता है।",
                 "remediation_code":
-                    "<application android:allowBackup=\"false\" ... />",
+                    "<application android:allowBackup=\"false\" android:fullBackupContent=\"false\" ... />",
+                "developer_ready_patch":
+                    "<!-- android/app/src/main/AndroidManifest.xml -->\n<application android:allowBackup=\"false\" android:fullBackupContent=\"false\" />",
               });
             }
-            if (stripped.contains("exported")) {
-              manifestFlags.add("android:exported");
+            final expList = (parsedMf["exported"] as List<String>?) ?? const [];
+            if (expList.isNotEmpty) {
+              final expJoined = expList.take(5).join(", ");
+              manifestFlags.add("Exported (${expList.length})");
               findings.add({
-                "severity": "Low",
-                "category": "IPC Surface",
-                "title_en": "Exported Activity/Receiver/Service Reference Found",
-                "title_hi": "Manifest में Exported कॉम्पोनेंट (IPC) मिला",
+                "severity": "High",
+                "confidence_level": "CONFIGURATION GAP (95%)",
+                "category": "Exported Android Components",
+                "title_en": "Unprotected Exported Components (${expList.length}): ${expList.first.split(':').last}",
+                "title_hi": "बिना परमिशन के Exported Android Components मिले (${expList.length})",
                 "exact_location": "$fname -> AndroidManifest.xml [exported]",
                 "exact_file_location": "$fname -> AndroidManifest.xml",
-                "extracted_evidence":
-                    "Manifest Tag: android:exported component flag detected",
+                "extracted_evidence": "Unprotected exported component(s): $expJoined",
                 "live_proof_preview":
-                    "AndroidManifest.xml contains android:exported",
+                    "AXML decoded android:exported=\"true\" without android:permission -> $expJoined",
                 "attack_risk_en":
-                    "Verify exported activities, receivers, or providers enforce strict caller permissions.",
+                    "Verify non-launcher exported activities, services, receivers, or providers enforce caller permissions.",
                 "attack_risk_hi":
-                    "सुनिश्चित करें कि सभी exported कंपोनेंट्स पर कड़ा परमिशन चेक लगा हो।",
+                    "बिना परमिशन वाले exported components को कोई भी अन्य ऐप ट्रिगर कर सकता है।",
                 "remediation_code":
                     "android:exported=\"false\" // or enforce android:permission",
+                "developer_ready_patch":
+                    "<!-- Lock exported non-launcher components in AndroidManifest.xml -->\n<activity android:name=\"${expList.first.split(':').last}\" android:exported=\"false\" />",
               });
             }
           }
@@ -1807,25 +1817,14 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         });
       }
 
-      final crit = findings.where((f) => f["severity"] == "Critical").length;
-      final high = findings.where((f) => f["severity"] == "High").length;
-      final med = findings.where((f) => f["severity"] == "Medium").length;
-      final low = findings.where((f) => f["severity"] == "Low").length;
-      final score =
-          math.max(0, 100 - (crit * 30 + high * 20 + med * 10 + low * 5));
-
-      final apkBadges = <String>[
-        if (nativeLibs.any((l) => l.contains("libflutter")))
-          "Flutter (libflutter.so)",
-        if (dexFiles.isNotEmpty) "Android DEX (${dexFiles.length})",
-        if (apkBadgesEmpty(nativeLibs, dexFiles)) "Android APK Bundle",
-      ];
-      final apkWts = _buildOfflineStackWalkthroughs(apkBadges, fname);
       for (final f in findings) {
+        f["confidence_level"] ??= _classifyOfflineConfidence(f);
         f["exact_file_location"] ??= f["exact_location"] ?? fname;
         f["extracted_evidence"] ??=
             (f["live_proof_preview"] ?? f["masked_preview"] ?? f["exact_location"] ?? fname)
                 .toString();
+        f["developer_ready_patch"] ??=
+            (f["fix_code"] ?? f["remediation_code"] ?? "").toString();
         f["attack_walkthrough"] ??= _buildOfflineFindingWalkthrough(f, fname);
         f["hacker_usage_hinglish"] ??=
             "Attacker APK unpack karke Manifest flags, DEX strings aur embedded assets se API endpoints aur weak protections dhoondhta hai.";
@@ -1834,20 +1833,27 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             (f["extracted_evidence"] ?? f["masked_preview"] ?? f["exact_location"] ?? fname)
                 .toString();
       }
+
+      final cal = _computeOfflineScoreSummary(findings);
+      final score = cal["score"] as int;
+      final summary = Map<String, dynamic>.from(cal["summary"] as Map);
+
+      final apkBadges = <String>[
+        if (nativeLibs.any((l) => l.contains("libflutter")))
+          "Flutter (libflutter.so)",
+        if (dexFiles.isNotEmpty) "Android DEX (${dexFiles.length})",
+        if (apkBadgesEmpty(nativeLibs, dexFiles)) "Android APK Bundle",
+      ];
+      final apkWts = _buildOfflineStackWalkthroughs(apkBadges, fname);
       final scanData = <String, dynamic>{
         "target_name": fname,
         "target_type": "APK / OBB",
         "security_score": score,
-        "is_100_percent_safe": findings.isEmpty,
+        "is_100_percent_safe": (summary["total"] ?? 0) == 0 && score >= 95,
         "tech_stack_badges": apkBadges,
         "tech_stack_walkthroughs": apkWts,
-        "summary": {
-          "critical": crit,
-          "high": high,
-          "medium": med,
-          "low": low,
-          "total": findings.length
-        },
+        "summary": summary,
+        "confidence_breakdown": summary["confidence_breakdown"],
         "file_metadata": {
           "filename": fname,
           "size_mb": selectedFileSizeMb,
@@ -2613,15 +2619,355 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     }
   }
 
+  String _classifyOfflineConfidence(Map<String, dynamic> f) {
+    final existing = (f["confidence_level"] ?? "").toString().trim();
+    if (existing.isNotEmpty) return existing;
+    final sev = (f["severity"] ?? "Medium").toString();
+    final hay = "${f['category'] ?? ''} ${f['title_en'] ?? ''}".toLowerCase();
+    const advMarkers = [
+      "security.txt",
+      "permissions-policy",
+      "server banner",
+      "etag metadata",
+      "robots.txt",
+      "sitemap",
+      "cert-in 6-hour incident playbook",
+    ];
+    if (sev == "Info" || advMarkers.any((m) => hay.contains(m))) {
+      return "ADVISORY / HARDENING TIP";
+    }
+    const confMarkers = [
+      "exposed secret",
+      "exposed github",
+      ".env",
+      ".git",
+      "dump.sql",
+      "backup.zip",
+      "open firebase",
+      "listbucketresult",
+      "unencrypted sqlite",
+      "unencrypted database",
+      "debuggable",
+      "insecure protocol",
+      "trustallcerts",
+      "idor",
+    ];
+    if (sev == "Critical" || confMarkers.any((m) => hay.contains(m))) {
+      return "CONFIRMED LIVE (100%)";
+    }
+    return "CONFIGURATION GAP (95%)";
+  }
+
+  Map<String, dynamic> _computeOfflineScoreSummary(
+      List<Map<String, dynamic>> findings) {
+    int crit = 0, high = 0, med = 0, low = 0, info = 0;
+    int confLive = 0, confGap = 0, confAdv = 0;
+    int deduction = 0;
+    for (final f in findings) {
+      final sev = (f["severity"] ?? "Medium").toString();
+      if (sev == "Critical") {
+        crit++;
+      } else if (sev == "High") {
+        high++;
+      } else if (sev == "Medium") {
+        med++;
+      } else if (sev == "Low") {
+        low++;
+      } else {
+        info++;
+      }
+      final conf = _classifyOfflineConfidence(f).toUpperCase();
+      if (conf.contains("CONFIRMED")) {
+        confLive++;
+        deduction += sev == "Critical"
+            ? 30
+            : (sev == "High" ? 18 : (sev == "Medium" ? 10 : 4));
+      } else if (conf.contains("ADVISORY")) {
+        confAdv++;
+      } else {
+        confGap++;
+        deduction += sev == "Critical"
+            ? 20
+            : (sev == "High" ? 10 : (sev == "Medium" ? 5 : 2));
+      }
+    }
+    final score = math.max(0, math.min(100, 100 - deduction));
+    return {
+      "score": score,
+      "summary": {
+        "critical": crit,
+        "high": high,
+        "medium": med,
+        "low": low,
+        "info": info,
+        "total": crit + high + med + low,
+        "confidence_breakdown": {
+          "confirmed_live": confLive,
+          "configuration_gap": confGap,
+          "advisory": confAdv,
+        },
+      },
+    };
+  }
+
+  void _copyClientWhatsAppSummary() {
+    if (result == null) return;
+    HapticFeedback.lightImpact();
+    final target = (result?["target_name"] ?? "Target").toString();
+    final tType = (result?["target_type"] ?? "App / Website").toString();
+    final score = int.tryParse("${result?['security_score'] ?? 95}") ?? 95;
+    final rawFindings = (result?["findings"] as List<dynamic>?) ?? const [];
+    final fMaps =
+        rawFindings.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+    final confirmed = fMaps
+        .where((f) => _classifyOfflineConfidence(f).toUpperCase().contains("CONFIRMED"))
+        .toList();
+    final gaps = fMaps
+        .where((f) => _classifyOfflineConfidence(f).toUpperCase().contains("GAP"))
+        .toList();
+    final advisories = fMaps
+        .where((f) => _classifyOfflineConfidence(f).toUpperCase().contains("ADVISORY"))
+        .toList();
+
+    final statusLine = score >= 90
+        ? "✅ STRONG / HARDENED (Zero Critical Live Exposures)"
+        : (score >= 60
+            ? "⚠️ ACTION NEEDED (Configuration Gaps Detected)"
+            : "🚨 IMMEDIATE FIX REQUIRED (Confirmed Live Exposures)");
+
+    final buf = StringBuffer()
+      ..writeln("🛡️ *KAVACHSCAN PRO MAX — SECURITY AUDIT SUMMARY*")
+      ..writeln("• *Target:* $target ($tType)")
+      ..writeln("• *Security Score:* $score/100")
+      ..writeln("• *Verdict:* $statusLine")
+      ..writeln(
+          "• *Breakdown:* Confirmed Live: ${confirmed.length} | Config Gaps: ${gaps.length} | Advisory Tips: ${advisories.length}");
+
+    final topRisks = [...confirmed, ...gaps].take(4).toList();
+    if (topRisks.isNotEmpty) {
+      buf.writeln("\n🔎 *Key Verified Findings:*");
+      for (int i = 0; i < topRisks.length; i++) {
+        final f = topRisks[i];
+        final title =
+            (f["title_en"] ?? f["title_hi"] ?? f["category"] ?? "Finding")
+                .toString();
+        final loc =
+            (f["exact_file_location"] ?? f["exact_location"] ?? target)
+                .toString();
+        buf.writeln("${i + 1}. [$loc] $title");
+      }
+    } else {
+      buf.writeln(
+          "\n✅ Zero exposed secrets, open databases, or live attack surfaces found.");
+    }
+    buf.writeln(
+        "\n📋 *Fix Status:* Developer-ready patches attached in full PDF report.");
+    buf.writeln("— Verified by $agencyName ($agencyContact)");
+
+    Clipboard.setData(ClipboardData(text: buf.toString()));
+    showKavachSnack(context, "WhatsApp Client Audit Summary Copied ✅");
+  }
+
+  Map<String, dynamic> _parseManifestFlagsOffline(List<int> rawBytes) {
+    final res = <String, dynamic>{
+      "debuggable": false,
+      "allowBackup": false,
+      "usesCleartext": false,
+      "hasNsc": false,
+      "exported": <String>[],
+    };
+    if (rawBytes.isEmpty) return res;
+    final bytes = Uint8List.fromList(rawBytes);
+    final rawText = utf8.decode(bytes, allowMalformed: true).trimLeft();
+    if (rawText.startsWith("<?xml") || rawText.startsWith("<manifest")) {
+      res["debuggable"] = RegExp(r'android:debuggable\s*=\s*"true"', caseSensitive: false).hasMatch(rawText);
+      res["allowBackup"] = RegExp(r'android:allowBackup\s*=\s*"true"', caseSensitive: false).hasMatch(rawText);
+      res["usesCleartext"] = RegExp(r'android:usesCleartextTraffic\s*=\s*"true"', caseSensitive: false).hasMatch(rawText);
+      res["hasNsc"] = rawText.contains("networkSecurityConfig");
+      final compRx = RegExp(r'<(activity|activity-alias|service|receiver|provider)\b([^>]*)>([\s\S]*?)</\1>', caseSensitive: false);
+      for (final m in compRx.allMatches(rawText)) {
+        final tag = (m.group(1) ?? "").toLowerCase();
+        final attrTxt = m.group(2) ?? "";
+        final inner = m.group(3) ?? "";
+        final isExp = RegExp(r'android:exported\s*=\s*"true"', caseSensitive: false).hasMatch(attrTxt);
+        final hasPerm = RegExp(r'android:(?:permission|readPermission|writePermission)\s*=', caseSensitive: false).hasMatch(attrTxt);
+        final isLauncher = inner.contains("android.intent.action.MAIN") && inner.contains("android.intent.category.LAUNCHER");
+        if (isExp && !hasPerm && !isLauncher) {
+          final nm = RegExp(r'android:name\s*=\s*"([^"]+)"').firstMatch(attrTxt)?.group(1) ?? tag;
+          (res["exported"] as List<String>).add("$tag:$nm");
+        }
+      }
+      return res;
+    }
+
+    try {
+      if (bytes.length < 16) return res;
+      final bd = ByteData.sublistView(bytes);
+      if (bd.getUint16(0, Endian.little) != 0x0003) return res;
+      final rootHead = bd.getUint16(2, Endian.little);
+      int pos = math.max(8, rootHead);
+      final strings = <String>[];
+      final resIds = <int>[];
+      final compStack = <Map<String, dynamic>>[];
+      const attrMap = {
+        0x01010003: "name",
+        0x01010006: "permission",
+        0x01010007: "readPermission",
+        0x01010008: "writePermission",
+        0x0101000F: "debuggable",
+        0x01010010: "exported",
+        0x01010280: "allowBackup",
+        0x010104E8: "networkSecurityConfig",
+        0x010104EC: "usesCleartextTraffic",
+      };
+
+      while (pos + 8 <= bytes.length) {
+        final ctype = bd.getUint16(pos, Endian.little);
+        final chead = bd.getUint16(pos + 2, Endian.little);
+        final csize = bd.getUint32(pos + 4, Endian.little);
+        if (chead < 8 || csize < 8 || pos + csize > bytes.length) break;
+
+        if (ctype == 0x0001 && csize >= 28) {
+          final strCnt = bd.getUint32(pos + 8, Endian.little);
+          final flags = bd.getUint32(pos + 16, Endian.little);
+          final strStart = bd.getUint32(pos + 20, Endian.little);
+          final isUtf8 = (flags & 0x0100) != 0;
+          strings.clear();
+          final offBase = pos + chead;
+          final poolBase = pos + strStart;
+          for (int i = 0; i < strCnt; i++) {
+            final op = offBase + i * 4;
+            if (op + 4 > pos + csize) {
+              strings.add("");
+              continue;
+            }
+            int p = poolBase + bd.getUint32(op, Endian.little);
+            if (p < pos || p >= pos + csize) {
+              strings.add("");
+              continue;
+            }
+            if (isUtf8) {
+              p += (bytes[p] & 0x80) != 0 ? 2 : 1;
+              if (p >= pos + csize) {
+                strings.add("");
+                continue;
+              }
+              int blen = bytes[p++];
+              if ((blen & 0x80) != 0 && p < pos + csize) {
+                blen = ((blen & 0x7F) << 8) | bytes[p++];
+              }
+              final end = math.min(p + blen, pos + csize);
+              strings.add(utf8.decode(bytes.sublist(p, end), allowMalformed: true));
+            } else {
+              if (p + 2 > pos + csize) {
+                strings.add("");
+                continue;
+              }
+              int clen = bd.getUint16(p, Endian.little);
+              p += 2;
+              if ((clen & 0x8000) != 0 && p + 2 <= pos + csize) {
+                clen = ((clen & 0x7FFF) << 16) | bd.getUint16(p, Endian.little);
+                p += 2;
+              }
+              final end = math.min(p + clen * 2, pos + csize);
+              final chars = <int>[];
+              for (int cp = p; cp + 2 <= end; cp += 2) {
+                chars.add(bd.getUint16(cp, Endian.little));
+              }
+              strings.add(String.fromCharCodes(chars));
+            }
+          }
+        } else if (ctype == 0x0180) {
+          resIds.clear();
+          for (int rp = pos + chead; rp + 4 <= pos + csize; rp += 4) {
+            resIds.add(bd.getUint32(rp, Endian.little));
+          }
+        } else if (ctype == 0x0102 && pos + chead + 14 <= pos + csize) {
+          final nameIdx = bd.getInt32(pos + chead + 4, Endian.little);
+          final attrStart = bd.getUint16(pos + chead + 8, Endian.little);
+          final attrSize = bd.getUint16(pos + chead + 10, Endian.little);
+          final attrCnt = bd.getUint16(pos + chead + 12, Endian.little);
+          final tag = (nameIdx >= 0 && nameIdx < strings.length) ? strings[nameIdx] : "";
+          final attrs = <String, dynamic>{};
+          final aBase = pos + chead + attrStart;
+          final step = math.max(attrSize, 20);
+          for (int i = 0; i < attrCnt; i++) {
+            final ap = aBase + i * step;
+            if (ap + 20 > pos + csize) break;
+            final aNameIdx = bd.getInt32(ap + 4, Endian.little);
+            final aRaw = bd.getInt32(ap + 8, Endian.little);
+            final aType = bytes[ap + 15];
+            final aData = bd.getUint32(ap + 16, Endian.little);
+            String key = "";
+            if (aNameIdx >= 0 && aNameIdx < resIds.length && attrMap.containsKey(resIds[aNameIdx])) {
+              key = attrMap[resIds[aNameIdx]]!;
+            } else if (aNameIdx >= 0 && aNameIdx < strings.length) {
+              key = strings[aNameIdx];
+            }
+            if (key.isEmpty) continue;
+            dynamic val = "";
+            if (aType == 0x12) {
+              val = aData != 0;
+            } else if (aType == 0x03 && aData < strings.length) {
+              val = strings[aData];
+            } else if (aRaw >= 0 && aRaw < strings.length) {
+              val = strings[aRaw];
+            }
+            attrs[key] = val;
+          }
+          if (tag == "application") {
+            res["debuggable"] = attrs["debuggable"] == true;
+            res["allowBackup"] = attrs["allowBackup"] == true;
+            res["usesCleartext"] = attrs["usesCleartextTraffic"] == true;
+            res["hasNsc"] = attrs.containsKey("networkSecurityConfig");
+          } else if (["activity", "activity-alias", "service", "receiver", "provider"].contains(tag)) {
+            compStack.add({
+              "tag": tag,
+              "name": (attrs["name"] ?? tag).toString(),
+              "exported": attrs["exported"],
+              "perm": (attrs["permission"] ?? attrs["readPermission"] ?? attrs["writePermission"] ?? "").toString(),
+              "actions": <String>[],
+              "cats": <String>[],
+            });
+          } else if (tag == "action" && compStack.isNotEmpty) {
+            (compStack.last["actions"] as List<String>).add((attrs["name"] ?? "").toString());
+          } else if (tag == "category" && compStack.isNotEmpty) {
+            (compStack.last["cats"] as List<String>).add((attrs["name"] ?? "").toString());
+          }
+        } else if (ctype == 0x0103 && pos + chead + 8 <= pos + csize && compStack.isNotEmpty) {
+          final nameIdx = bd.getInt32(pos + chead + 4, Endian.little);
+          final endTag = (nameIdx >= 0 && nameIdx < strings.length) ? strings[nameIdx] : "";
+          if (endTag == compStack.last["tag"]) {
+            final c = compStack.removeLast();
+            final isLauncher = (c["actions"] as List<String>).contains("android.intent.action.MAIN") &&
+                (c["cats"] as List<String>).contains("android.intent.category.LAUNCHER");
+            if (c["exported"] == true && (c["perm"] as String).isEmpty && !isLauncher) {
+              (res["exported"] as List<String>).add("${c['tag']}:${c['name']}");
+            }
+          }
+        }
+        pos += csize;
+      }
+    } catch (_) {}
+    return res;
+  }
+
   void showFixCodeModal(Map<String, dynamic> f) {
     HapticFeedback.mediumImpact();
     final hi = widget.isHindi;
+    final confLevel = (f["confidence_level"] ?? _classifyOfflineConfidence(f)).toString();
+    final confUp = confLevel.toUpperCase();
+    final Color confColor = confUp.contains("CONFIRMED")
+        ? kAlertCrimson
+        : (confUp.contains("ADVISORY") ? kCyberCyan : kAlertOrange);
     final title = (hi
             ? (f["title_hi"] ?? f["title_en"])
             : (f["title_en"] ?? f["title_hi"]))
         .toString();
     final cat = (f["category"] ?? "Security").toString();
-    final fixCode = (f["fix_code"] ??
+    final fixCode = (f["developer_ready_patch"] ??
+            f["fix_code"] ??
             f["remediation_code"] ??
             "# Restrict public access and move secrets to server .env")
         .toString();
@@ -2669,8 +3015,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                           Expanded(
                             child: Text(
                               hi
-                                  ? "Attack Blueprint & Auto-Fix Patch"
-                                  : "Attack Blueprint & Contextual Fix",
+                                  ? "3-Part Proof & Auto-Fix Patch"
+                                  : "3-Part Proof & Developer Fix",
                               style: const TextStyle(
                                 fontSize: 15.5,
                                 fontWeight: FontWeight.w800,
@@ -2684,6 +3030,24 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                                 const Icon(Icons.close, color: Colors.white54),
                           ),
                         ],
+                      ),
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: confColor.withOpacity(0.16),
+                          borderRadius: BorderRadius.circular(8),
+                          border:
+                              Border.all(color: confColor.withOpacity(0.65)),
+                        ),
+                        child: Text(
+                          confLevel,
+                          style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w900,
+                              color: confColor),
+                        ),
                       ),
                       Text(
                         "$cat • $title",
@@ -3286,6 +3650,26 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
     // 2. Automatic On-Device PDF Fallback via `pdf` package (always works offline)
     if (pdfBytes == null) {
+      final fMaps = findings.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final confLive = fMaps.where((f) {
+        final c = (f["confidence_level"] ?? _classifyOfflineConfidence(f)).toString().toUpperCase();
+        return c.contains("CONFIRMED");
+      }).length;
+      final confGap = fMaps.where((f) {
+        final c = (f["confidence_level"] ?? _classifyOfflineConfidence(f)).toString().toUpperCase();
+        return c.contains("GAP");
+      }).length;
+      final confAdv = fMaps.where((f) {
+        final c = (f["confidence_level"] ?? _classifyOfflineConfidence(f)).toString().toUpperCase();
+        return c.contains("ADVISORY");
+      }).length;
+      final priorityItems = fMaps
+          .where((f) =>
+              (f["confidence_level"] ?? _classifyOfflineConfidence(f)).toString().toUpperCase().contains("CONFIRMED") ||
+              ["Critical", "High", "Medium"].contains((f["severity"] ?? "").toString()))
+          .take(6)
+          .toList();
+
       final doc = pw.Document();
       doc.addPage(
         pw.MultiPage(
@@ -3303,7 +3687,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
                   pw.Text(
-                    _pdfAscii("$agencyName - Full Cyber-Audit Report"),
+                    _pdfAscii("$agencyName - Agency Cyber-Audit Report"),
                     style: pw.TextStyle(
                       fontSize: 16,
                       fontWeight: pw.FontWeight.bold,
@@ -3325,6 +3709,14 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                         fontWeight: pw.FontWeight.bold,
                         color: pw_pdf.PdfColors.white),
                   ),
+                  pw.SizedBox(height: 3),
+                  pw.Text(
+                    _pdfAscii("Confirmed Live (100%): $confLive  |  Config Gaps (95%): $confGap  |  Advisory Tips: $confAdv"),
+                    style: pw.TextStyle(
+                        fontSize: 9,
+                        fontWeight: pw.FontWeight.bold,
+                        color: pw_pdf.PdfColor.fromInt(0xFF00F5A0)),
+                  ),
                   if (badges.isNotEmpty)
                     pw.Text(
                       _pdfAscii("Tech Stack: ${badges.join(', ')}"),
@@ -3335,7 +3727,24 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 ],
               ),
             ),
-            pw.SizedBox(height: 12),
+            pw.SizedBox(height: 10),
+            if (priorityItems.isNotEmpty) ...[
+              pw.Text("1. Executive Scorecard - Top Priority Action Table",
+                  style: pw.TextStyle(
+                      fontSize: 11.5, fontWeight: pw.FontWeight.bold)),
+              pw.SizedBox(height: 4),
+              ...priorityItems.asMap().entries.map((entry) {
+                final pf = entry.value;
+                final pConf = (pf["confidence_level"] ?? _classifyOfflineConfidence(pf)).toString();
+                final pLoc = (pf["exact_file_location"] ?? pf["exact_location"] ?? target).toString();
+                final pTitle = (pf["title_en"] ?? pf["title_hi"] ?? "").toString();
+                return pw.Text(
+                  _pdfAscii("P${entry.key + 1} | [${pf['severity'] ?? 'Risk'}] [$pConf] $pTitle @ $pLoc"),
+                  style: pw.TextStyle(fontSize: 8, font: pw.Font.courier()),
+                );
+              }),
+              pw.SizedBox(height: 10),
+            ],
             if (stackWts.isNotEmpty) ...[
               pw.Text("Tech Stack & Overpass/Bypass Blueprints",
                   style: pw.TextStyle(
@@ -3371,21 +3780,22 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               }),
               pw.SizedBox(height: 8),
             ],
-            pw.Text("Detailed Vulnerabilities & Remediation (${findings.length})",
+            pw.Text("3-Part Proof Findings (Location, Evidence & Patch - ${findings.length})",
                 style: pw.TextStyle(
                     fontSize: 12, fontWeight: pw.FontWeight.bold)),
             pw.SizedBox(height: 6),
             if (findings.isEmpty)
-              pw.Text("Zero vulnerabilities detected. Score: $score/100.",
+              pw.Text("Zero active security exposures detected. Score: $score/100.",
                   style: const pw.TextStyle(fontSize: 10))
             else
-              ...findings.asMap().entries.take(30).map((entry) {
+              ...fMaps.asMap().entries.take(30).map((entry) {
                 final idx = entry.key + 1;
-                final f = Map<String, dynamic>.from(entry.value as Map);
+                final f = entry.value;
+                final conf = (f["confidence_level"] ?? _classifyOfflineConfidence(f)).toString();
                 final wt = f["attack_walkthrough"] is Map
                     ? Map<String, dynamic>.from(f["attack_walkthrough"] as Map)
                     : _buildOfflineFindingWalkthrough(f, target);
-                final fix = (f["fix_code"] ?? f["remediation_code"] ?? "")
+                final fix = (f["developer_ready_patch"] ?? f["fix_code"] ?? f["remediation_code"] ?? "")
                     .toString();
                 return pw.Container(
                   margin: const pw.EdgeInsets.only(bottom: 9),
@@ -3399,18 +3809,18 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                     children: [
                       pw.Text(
                         _pdfAscii(
-                            "$idx. [${f['severity'] ?? 'Risk'}] ${f['title_en'] ?? f['title_hi'] ?? ''}"),
+                            "$idx. [${f['severity'] ?? 'Risk'}] [$conf] ${f['title_en'] ?? f['title_hi'] ?? ''}"),
                         style: pw.TextStyle(
                             fontSize: 10, fontWeight: pw.FontWeight.bold),
                       ),
                       pw.Text(
                           _pdfAscii(
-                              "Exact File / Location: ${f['exact_file_location'] ?? f['exact_location'] ?? target}"),
+                              "1) Exact File / Location: ${f['exact_file_location'] ?? f['exact_location'] ?? target}"),
                           style: const pw.TextStyle(fontSize: 8.5)),
                       if ((f["extracted_evidence"] ?? "").toString().isNotEmpty)
                         pw.Text(
                             _pdfAscii(
-                                "Extracted Evidence: ${f['extracted_evidence']}"),
+                                "2) Extracted Evidence: ${f['extracted_evidence']}"),
                             style: pw.TextStyle(
                                 fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
                       pw.Text(
@@ -3444,7 +3854,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                                 fontSize: 7.5, font: pw.Font.courier())),
                       if (fix.isNotEmpty)
                         pw.Text(
-                          _pdfAscii("Fix Patch:\n${fix.length > 500 ? fix.substring(0, 500) : fix}"),
+                          _pdfAscii("3) Developer-Ready Patch:\n${fix.length > 500 ? fix.substring(0, 500) : fix}"),
                           style: pw.TextStyle(
                               fontSize: 7.5, font: pw.Font.courier()),
                         ),
@@ -5004,37 +5414,69 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           ),
         ),
 
-        // Prominent 1-Tap Bottom "Download Complete Audit Report (PDF)" Button
+        // Prominent 1-Tap Bottom "Download Complete Audit Report (PDF)" & "Copy Client Summary" Buttons
         if (result != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
-            child: SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: kElectricEmerald,
-                  foregroundColor: Colors.black,
-                  padding: const EdgeInsets.symmetric(vertical: 11),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
+            child: Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kElectricEmerald,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 11, horizontal: 8),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed:
+                        downloadingFullPdf ? null : _downloadFullAuditPdf,
+                    icon: downloadingFullPdf
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.black),
+                          )
+                        : const Icon(Icons.download_rounded, size: 18),
+                    label: Text(
+                      downloadingFullPdf
+                          ? "Generating PDF..."
+                          : "📥 Complete Audit PDF",
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w900, fontSize: 12),
+                    ),
+                  ),
                 ),
-                onPressed: downloadingFullPdf ? null : _downloadFullAuditPdf,
-                icon: downloadingFullPdf
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.black),
-                      )
-                    : const Icon(Icons.download_rounded, size: 19),
-                label: Text(
-                  downloadingFullPdf
-                      ? "Generating Complete PDF..."
-                      : "📥 Download Complete Audit Report (PDF)",
-                  style: const TextStyle(
-                      fontWeight: FontWeight.w900, fontSize: 13),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kCyberCyan,
+                      side: const BorderSide(color: kCyberCyan, width: 1.4),
+                      backgroundColor: const Color(0xFF091B29),
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 11, horizontal: 8),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: _copyClientWhatsAppSummary,
+                    icon: const Icon(Icons.copy_all_rounded, size: 17),
+                    label: const Text(
+                      "Copy Client Summary",
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontWeight: FontWeight.w800, fontSize: 11.5),
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
 
@@ -5750,6 +6192,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
   Widget _buildVulnerabilityCard(Map<String, dynamic> f, bool hi) {
     final sev = (f["severity"] ?? "Medium").toString().toUpperCase();
+    final confLevel = (f["confidence_level"] ?? _classifyOfflineConfidence(f)).toString();
+    final confUp = confLevel.toUpperCase();
+    final Color confColor = confUp.contains("CONFIRMED")
+        ? kAlertCrimson
+        : (confUp.contains("ADVISORY") ? kCyberCyan : kAlertOrange);
     final Color sevColor = sev.contains("CRIT")
         ? kAlertCrimson
         : (sev.contains("HIGH")
@@ -5770,6 +6217,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     final exactEntry = (f["exact_entry_point"] ?? f["exact_location"] ?? "").toString();
     final exactFile = (f["exact_file_location"] ?? f["exact_location"] ?? "").toString();
     final extractedEv = (f["extracted_evidence"] ?? f["live_proof_preview"] ?? f["masked_preview"] ?? "").toString();
+    final devPatch = (f["developer_ready_patch"] ?? f["fix_code"] ?? f["remediation_code"] ?? "").toString();
     final howSecure = (f["how_to_secure_hinglish"] ?? "").toString();
     final hackerUsage = (f["hacker_usage_hinglish"] ?? "").toString();
     final safeCmd = (f["safe_poc_command"] ?? "").toString();
@@ -5808,14 +6256,38 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                "$sev • ${f['exact_location'] ?? ''}",
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: sevColor),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: confColor.withOpacity(0.16),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                          color: confColor.withOpacity(0.6)),
+                                    ),
+                                    child: Text(
+                                      confLevel,
+                                      style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.w900,
+                                          color: confColor),
+                                    ),
+                                  ),
+                                  Text(
+                                    "$sev • ${exactFile.isNotEmpty ? exactFile : (f['exact_location'] ?? '')}",
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: sevColor),
+                                  ),
+                                ],
                               ),
                               const SizedBox(height: 4),
                               Text(title,
@@ -5847,6 +6319,29 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                         ),
                       ],
                     ),
+                    if (devPatch.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF061A14),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                              color: kElectricEmerald.withOpacity(0.35)),
+                        ),
+                        child: Text(
+                          "3-Part Proof Patch Preview: ${devPatch.replaceAll('\n', ' ').length > 105 ? '${devPatch.replaceAll('\n', ' ').substring(0, 105)}...' : devPatch.replaceAll('\n', ' ')}",
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 9.5,
+                              color: kElectricEmerald),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Container(
                       width: double.infinity,

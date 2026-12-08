@@ -1017,7 +1017,10 @@ def evaluate_audit_500(target_name: str, telemetry: dict[str, Any] | None = None
         if rk == "always_pass":
             status = "INFO" if sev == "INFO" else "PASS"
         elif rk in flags:
-            status = sev if sev in ("CRITICAL", "HIGH", "MEDIUM") else "MEDIUM"
+            if rk in ("server_leak", "etag_leak", "robots_hint"):
+                status = "INFO"
+            else:
+                status = sev if sev in ("CRITICAL", "HIGH", "MEDIUM") else "MEDIUM"
         elif rk.startswith("apk_") and not is_apk:
             status = "INFO"
         elif sev == "INFO":

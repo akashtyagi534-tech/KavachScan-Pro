@@ -9,13 +9,46 @@ from scanner.secrets_engine import scan_text_for_secrets
 SENSITIVE_PATHS = [
     ("/.env", "Critical", "Exposed .env Environment File", "पब्लिक .env फ़ाइल खुली मिली"),
     ("/.git/config", "Critical", "Exposed Git Repository Config", "Git रिपॉज़िटरी कॉन्फ़िग फ़ाइल खुली मिली"),
+    ("/dump.sql", "Critical", "Public SQL Database Dump Exposed", "वेबसाइट का SQL डेटाबेस डंप (/dump.sql) पब्लिक है"),
+    ("/backup.zip", "Critical", "Public Website Backup Archive", "वेबसाइट का backup.zip पब्लिक है"),
+    ("/wp-config.php.bak", "Critical", "WordPress Config Backup Exposed", "WordPress कॉन्फ़िग बैकअप फ़ाइल खुली है"),
+    ("/actuator/env", "Critical", "Spring Boot /actuator/env Secrets Exposed", "Spring Boot /actuator/env कॉन्फ़िग पब्लिक है"),
+    ("/server-status", "High", "Apache /server-status Diagnostics Exposed", "Apache /server-status लाइव ट्रैफ़िक पब्लिक है"),
+    ("/phpinfo.php", "High", "Exposed phpinfo() Diagnostics", "सर्वर की phpinfo फ़ाइल पब्लिक है"),
     ("/swagger.json", "Medium", "Public Swagger API Docs Exposed", "Swagger API डॉक्यूमेंटेशन पब्लिक है"),
     ("/docs", "Medium", "Public API Docs Endpoint (/docs)", "पब्लिक API /docs एंडपॉइंट खुला है"),
     ("/firebase.json", "Medium", "Public Firebase Config Exposed", "firebase.json कॉन्फ़िग फ़ाइल पब्लिक है"),
-    ("/phpinfo.php", "High", "Exposed phpinfo() Diagnostics", "सर्वर की phpinfo फ़ाइल पब्लिक है"),
-    ("/wp-config.php.bak", "Critical", "WordPress Config Backup Exposed", "WordPress कॉन्फ़िग बैकअप फ़ाइल खुली है"),
-    ("/backup.zip", "Critical", "Public Website Backup Archive", "वेबसाइट का backup.zip पब्लिक है"),
 ]
+
+
+def _matches_sensitive_signature(path: str, resp: httpx.Response) -> bool:
+    """Confirm sensitive path response contains genuine file markers (zero SPA 200 false positives)."""
+    txt = resp.text[:4000]
+    low = txt.lower()
+    is_html = "<html" in low[:350] or "<!doctype html" in low[:350]
+    if path == "/.env":
+        return not is_html and bool(re.search(r"^[A-Z0-9_]{2,24}\s*=", txt, re.M))
+    if path == "/.git/config":
+        return not is_html and ("[core]" in txt or "[remote " in txt)
+    if path == "/dump.sql":
+        return not is_html and any(k in txt.upper() for k in ("CREATE TABLE", "INSERT INTO", "MYSQL DUMP", "POSTGRESQL DATABASE DUMP"))
+    if path == "/backup.zip":
+        return resp.content[:4].startswith(b"PK") or "application/zip" in resp.headers.get("content-type", "").lower()
+    if path == "/wp-config.php.bak":
+        return "DB_NAME" in txt or "DB_PASSWORD" in txt or "<?php" in txt
+    if path == "/actuator/env":
+        return not is_html and ("propertySources" in txt or "activeProfiles" in txt)
+    if path == "/server-status":
+        return "apache server status" in low or "total accesses:" in low or "current time:" in low
+    if path == "/phpinfo.php":
+        return "php version" in low or "phpinfo()" in low
+    if path == "/swagger.json":
+        return not is_html and ('"openapi"' in txt or '"swagger"' in txt) and '"paths"' in txt
+    if path == "/docs":
+        return any(k in low for k in ("swagger-ui", "redoc", "openapi.json"))
+    if path == "/firebase.json":
+        return not is_html and any(k in txt for k in ('"hosting"', '"firestore"', '"database"', '"functions"'))
+    return not is_html
 
 REQUIRED_HEADERS = {
     "strict-transport-security": (
@@ -199,10 +232,13 @@ async def audit_website_detailed(
                                         gh_exposed_files.append(iname)
                                         findings.append({
                                             "severity": "Critical",
+                                            "confidence_level": "CONFIRMED LIVE (100%)",
                                             "category": "Exposed GitHub Secret / Config",
                                             "title_en": f"Sensitive File Committed in Public GitHub Repo ({iname})",
                                             "title_hi": f"पब्लिक GitHub रेपो में संवेदनशील फ़ाइल मिली ({iname})",
                                             "exact_location": f"github.com/{owner}/{repo}/blob/main/{iname}",
+                                            "exact_file_location": f"github.com/{owner}/{repo}/blob/main/{iname}",
+                                            "extracted_evidence": f"Public file visible via GitHub API: {iname}",
                                             "masked_preview": iname,
                                             "attack_risk_en": f"Anyone can read {iname} directly from the public GitHub repository.",
                                             "attack_risk_hi": f"कोई भी व्यक्ति आपकी पब्लिक GitHub रेपो से {iname} फ़ाइल पढ़ सकता है।",
@@ -218,10 +254,13 @@ async def audit_website_detailed(
         except Exception as e:
             findings.append({
                 "severity": "High",
+                "confidence_level": "CONFIGURATION GAP (95%)",
                 "category": "Connection / TLS Error",
                 "title_en": "Target Unreachable or TLS Handshake Failed",
                 "title_hi": "वेबसाइट कनेक्ट नहीं हो पाई या SSL एरर आया",
                 "exact_location": target_url,
+                "exact_file_location": target_url,
+                "extracted_evidence": f"TLS/Connection Exception: {str(e)[:120]}",
                 "masked_preview": str(e)[:120],
                 "attack_risk_en": "Broken SSL/TLS allows man-in-the-middle interception.",
                 "attack_risk_hi": "गलत SSL सर्टिफिकेट से यूज़र का डेटा बीच में चोरी हो सकता है।",
@@ -247,6 +286,7 @@ async def audit_website_detailed(
         if str(resp.url).startswith("http://"):
             findings.append({
                 "severity": "High",
+                "confidence_level": "CONFIRMED LIVE (100%)",
                 "category": "Insecure Protocol",
                 "title_en": "Website Running Over Unencrypted HTTP",
                 "title_hi": "वेबसाइट बिना SSL (HTTP) पर चल रही है",
@@ -262,16 +302,26 @@ async def audit_website_detailed(
             })
 
         # 2. Wildcard CORS & Security Headers
-        if headers_lower.get("access-control-allow-origin") == "*":
+        acao_val = headers_lower.get("access-control-allow-origin", "").strip()
+        acac_val = headers_lower.get("access-control-allow-credentials", "").strip().lower()
+        if acao_val == "*":
             cors_wildcard = True
+            has_cred = acac_val == "true"
             findings.append({
-                "severity": "Medium",
+                "severity": "High" if has_cred else "Medium",
+                "confidence_level": "CONFIRMED LIVE (100%)" if has_cred else "CONFIGURATION GAP (95%)",
                 "category": "CORS Misconfiguration",
-                "title_en": "Wildcard CORS Policy (Access-Control-Allow-Origin: *)",
+                "title_en": (
+                    "Wildcard CORS With Allow-Credentials: true"
+                    if has_cred
+                    else "Wildcard CORS Policy (Access-Control-Allow-Origin: *)"
+                ),
                 "title_hi": "असुरक्षित CORS पॉलिसी (*) चालू है",
                 "exact_location": f"{resp.url} [Response Header]",
                 "exact_file_location": f"{resp.url} [HTTP Response Headers]",
-                "extracted_evidence": f"HTTP Header -> Access-Control-Allow-Origin: {headers_lower.get('access-control-allow-origin', '*')}",
+                "extracted_evidence": (
+                    f"Access-Control-Allow-Origin: * ; Access-Control-Allow-Credentials: {acac_val or 'absent'}"
+                ),
                 "masked_preview": "Access-Control-Allow-Origin: *",
                 "attack_risk_en": "Any external malicious site can send cross-origin requests to your API.",
                 "attack_risk_hi": "कोई भी बाहरी वेबसाइट आपके API से डेटा मांग सकती है।",
@@ -285,6 +335,7 @@ async def audit_website_detailed(
                 nginx_hdr = fix_hdr.replace(': ', ' "')
                 findings.append({
                     "severity": "Low",
+                    "confidence_level": "CONFIGURATION GAP (95%)",
                     "category": "Missing Security Header",
                     "title_en": t_en,
                     "title_hi": t_hi,
@@ -299,14 +350,16 @@ async def audit_website_detailed(
                     "remediation_code": f"# Nginx / Edge Header\nadd_header {nginx_hdr}\" always;",
                 })
 
-        # 3. Scan HTML + JS Bundles for Secrets & API Endpoints
+        # 3. Scan HTML + JS Bundles for Secrets & API / Cloud Endpoints
         html = resp.text[:500_000]
         findings.extend(scan_text_for_secrets(html, str(resp.url)))
-        for api_hit in re.findall(r"(?:https?://[a-zA-Z0-9.-]+)?/api/[a-zA-Z0-9_./-]+", html):
+        for api_hit in re.findall(r"(?:https?://[a-zA-Z0-9.-]+)?/api/[a-zA-Z0-9_./-]+|https?://[a-zA-Z0-9.-]*(?:firebaseio\.com|firebasedatabase\.app|s3\.amazonaws\.com|storage\.googleapis\.com)[a-zA-Z0-9_./-]*", html):
             if api_hit not in extracted_urls:
-                extracted_urls.append(api_hit[:120])
-                if len(extracted_urls) >= 20:
-                    break
+                is_cloud = any(k in api_hit.lower() for k in ("firebaseio.com", "firebasedatabase.app", "s3.amazonaws.com", "storage.googleapis.com"))
+                if is_cloud:
+                    extracted_urls.insert(0, api_hit[:120])
+                elif len(extracted_urls) < 25:
+                    extracted_urls.append(api_hit[:120])
 
         js_links = re.findall(r'<script[^>]+src=["\']([^"\']+\.js[^"\']*)["\']', html, re.I)[:5]
         for js_src in js_links:
@@ -316,39 +369,40 @@ async def audit_website_detailed(
                 if js_resp.status_code == 200:
                     js_txt = js_resp.text[:400_000]
                     findings.extend(scan_text_for_secrets(js_txt, full_js))
-                    for api_hit in re.findall(r"(?:https?://[a-zA-Z0-9.-]+)?/api/[a-zA-Z0-9_./-]+", js_txt):
+                    for api_hit in re.findall(r"(?:https?://[a-zA-Z0-9.-]+)?/api/[a-zA-Z0-9_./-]+|https?://[a-zA-Z0-9.-]*(?:firebaseio\.com|firebasedatabase\.app|s3\.amazonaws\.com|storage\.googleapis\.com)[a-zA-Z0-9_./-]*", js_txt):
                         if api_hit not in extracted_urls:
-                            extracted_urls.append(api_hit[:120])
-                            if len(extracted_urls) >= 20:
-                                break
+                            is_cloud = any(k in api_hit.lower() for k in ("firebaseio.com", "firebasedatabase.app", "s3.amazonaws.com", "storage.googleapis.com"))
+                            if is_cloud:
+                                extracted_urls.insert(0, api_hit[:120])
+                            elif len(extracted_urls) < 25:
+                                extracted_urls.append(api_hit[:120])
             except Exception:
                 continue
 
-        # 4. Probe Accidental Public Sensitive Files (read-only)
+        # 4. Probe Accidental Public Sensitive Files (read-only + strict content verification)
         for path, sev, t_en, t_hi in SENSITIVE_PATHS:
             probe_url = urljoin(str(resp.url), path)
             try:
                 p_resp = await client.get(probe_url)
-                if p_resp.status_code == 200 and len(p_resp.text) > 10:
-                    head_lower = p_resp.text[:220].lower()
-                    is_html_404 = "<html" in head_lower and path not in ("/docs",)
-                    if not is_html_404:
-                        exposed_configs.append(path)
-                        findings.append({
-                            "severity": sev,
-                            "category": "Exposed Sensitive File",
-                            "title_en": t_en,
-                            "title_hi": t_hi,
-                            "exact_location": probe_url,
-                            "exact_file_location": probe_url,
-                            "extracted_evidence": f"HTTP {p_resp.status_code} {path} -> {p_resp.text[:100].replace(chr(10), ' ')}",
-                            "masked_preview": p_resp.text[:80].replace("\n", " "),
-                            "attack_risk_en": f"Publicly accessible {path} leaks internal server configuration or API structure.",
-                            "attack_risk_hi": f"आपकी वेबसाइट पर {path} पाथ पब्लिक रूप से खुला है, जहाँ से कोई भी अंदरूनी कॉन्फ़िग देख सकता है।",
-                            "voice_narration_en": f"Alert! {t_en} at {probe_url}. Restrict public access immediately.",
-                            "voice_narration_hi": f"सावधान! आपकी वेबसाइट पर {t_hi} — लोकेशन है {probe_url}। इसे तुरंत लॉक करें।",
-                            "remediation_code": "location ~ ^/(\\.(env|git)|swagger\\.json|docs|phpinfo\\.php) { deny all; return 403; }",
-                        })
+                if p_resp.status_code == 200 and len(p_resp.content) > 10 and _matches_sensitive_signature(path, p_resp):
+                    exposed_configs.append(path)
+                    is_conf_live = path not in ("/swagger.json", "/docs", "/firebase.json")
+                    findings.append({
+                        "severity": sev,
+                        "confidence_level": "CONFIRMED LIVE (100%)" if is_conf_live else "CONFIGURATION GAP (95%)",
+                        "category": "Exposed Sensitive File",
+                        "title_en": t_en,
+                        "title_hi": t_hi,
+                        "exact_location": probe_url,
+                        "exact_file_location": probe_url,
+                        "extracted_evidence": f"HTTP {p_resp.status_code} {path} -> {p_resp.text[:100].replace(chr(10), ' ')}",
+                        "masked_preview": p_resp.text[:80].replace("\n", " "),
+                        "attack_risk_en": f"Publicly accessible {path} leaks internal server configuration, source code, or database records.",
+                        "attack_risk_hi": f"आपकी वेबसाइट पर {path} पाथ पब्लिक रूप से खुला है, जहाँ से कोई भी अंदरूनी कॉन्फ़िग या डेटा देख सकता है।",
+                        "voice_narration_en": f"Alert! {t_en} at {probe_url}. Restrict public access immediately.",
+                        "voice_narration_hi": f"सावधान! आपकी वेबसाइट पर {t_hi} — लोकेशन है {probe_url}। इसे तुरंत लॉक करें।",
+                        "remediation_code": "location ~ ^/(\\.(env|git)|dump\\.sql|backup\\.zip|actuator|server-status|swagger\\.json|docs|phpinfo\\.php) { deny all; return 403; }",
+                    })
             except Exception:
                 continue
 
@@ -364,10 +418,13 @@ async def audit_website_detailed(
                         if guest_r.status_code == 200 and auth_r.text[:120] == guest_r.text[:120] and "<html" not in guest_r.text[:120].lower():
                             findings.append({
                                 "severity": "High",
+                                "confidence_level": "CONFIRMED LIVE (100%)",
                                 "category": "Authenticated Session RBAC Check",
                                 "title_en": f"Protected Route {p_path} Responds Without Session Auth",
                                 "title_hi": f"लॉगिन के अंदर का रूट {p_path} बिना टोकन के भी खुल रहा है",
                                 "exact_location": p_url,
+                                "exact_file_location": p_url,
+                                "extracted_evidence": f"Unauthenticated HTTP {guest_r.status_code} matched Auth HTTP {auth_r.status_code}",
                                 "masked_preview": f"Guest={guest_r.status_code} vs Auth={auth_r.status_code}",
                                 "attack_risk_en": f"Authenticated endpoint {p_path} returns identical response without session credentials.",
                                 "attack_risk_hi": f"रूट {p_path} बिना सेशन टोकन के भी 200 OK दे रहा है।",

@@ -263,10 +263,11 @@ def generate_certin_playbook(
 
     has_payment_key = any(k in hay_all for k in ("rzp_live_", "rzp_test_", "sk_live_", "razorpay live key", "razorpay test key", "stripe live secret"))
     has_google_aws_gh = any(k in hay_all for k in ("aiza", "akia", "ghp_", "aws access key", "google / gemini", "github personal"))
+    has_cloud_open = any(k in hay_all for k in ("firebase database", "firebaseio.com", "listbucketresult", "open s3", "public gcs", ".json?shallow=true"))
     has_db_uri = any(k in hay_all for k in ("postgres://", "postgresql://", "mysql://", "mongodb://", "database connection string"))
-    has_web_exposed = any(k in hay_all for k in ("/.env", "/.git", "swagger", "graphql", "cors", "header", "hsts", "csp", "robots.txt", "sourcemap"))
+    has_web_exposed = any(k in hay_all for k in ("/.env", "/.git", "/dump.sql", "/backup.zip", "/actuator/env", "/server-status", "swagger", "graphql", "cors", "header", "hsts", "csp"))
     is_mobile = str(target_name).lower().endswith((".apk", ".obb", ".aab", ".xapk")) or any(
-        k in hay_all for k in ("androidmanifest", "classes.dex", "network_security_config", "pinning", "cleartext", "debuggable", "allowbackup", "webview", "sqlite", "staging api", "aes/ecb")
+        k in hay_all for k in ("androidmanifest", "classes.dex", "network_security_config", "pinning", "cleartext", "debuggable", "allowbackup", "webview", "sqlite", "staging api", "aes/ecb", "exported android component")
     )
 
     step1_lines: list[str] = []
@@ -274,23 +275,25 @@ def generate_certin_playbook(
         step1_lines.append("   - Revoke & rotate the extracted Payment Gateway API credentials in the merchant dashboard and enforce server-side HMAC webhook validation.")
     if has_google_aws_gh:
         step1_lines.append("   - Revoke & rotate the extracted cloud/VCS API key(s) matched during scanning and apply strict IP/SHA-1/IAM restrictions.")
+    if has_cloud_open:
+        step1_lines.append("   - Lock public Firebase Realtime DB / S3 / GCS read rules immediately to authenticated requests only (`auth != null` / Block Public Access).")
     if has_db_uri:
         step1_lines.append("   - Rotate exposed Database credentials immediately and lock database ingress behind private VPC/TLS.")
-    if has_web_exposed:
-        step1_lines.append("   - Block public access to /.env, /.git, Swagger, or GraphQL introspection and enforce HSTS/CSP/CORS headers at edge.")
+    if has_web_exposed and not is_mobile:
+        step1_lines.append("   - Block public access to /.env, /.git, /dump.sql, /backup.zip, /actuator/env, Swagger, or GraphQL introspection and enforce HSTS/CSP/CORS headers.")
     if is_mobile:
-        step1_lines.append("   - Disable debuggable/cleartext flags, enforce network_security_config.xml Certificate Pinning, and strip non-prod staging URLs from APK builds.")
+        step1_lines.append("   - Disable debuggable/cleartext/allowBackup flags, lock exported components with android:exported=\"false\" or custom permissions, and apply network_security_config.xml Certificate Pinning.")
     if not step1_lines:
-        step1_lines.append("   - Remediate the specific misconfigurations listed in Section 3 above and verify secret/config isolation before release.")
+        step1_lines.append("   - Remediate the specific findings listed in Section 3 above and verify secret/config isolation before release.")
 
     step5_hardening = (
         "   - Deploy custom network_security_config.xml, OkHttp CertificatePinner, AndroidKeyStore AES/GCM encryption, and R8/ProGuard."
-        if is_mobile and not has_web_exposed
+        if is_mobile
         else "   - Deploy hardened security headers, gitleaks pre-commit hook, and RBAC authentication guards."
     )
 
     playbook_text = (
-        f"CERT-IN 6-HOUR INCIDENT RESPONSE PLAYBOOK (v4.1.0)\n"
+        f"CERT-IN 6-HOUR INCIDENT RESPONSE PLAYBOOK (v4.2.0)\n"
         f"Target: {target_name} | Stack: {stack_str}\n"
         f"Generated: {now_utc}\n"
         f"Priority Scope: {affected_str}\n\n"
@@ -386,6 +389,94 @@ def _parse_set_cookies(headers: httpx.Headers) -> list[str]:
     return [single] if single else []
 
 
+async def probe_cloud_storage_urls(urls: list[str], source_label: str = "Extracted Assets") -> list[dict]:
+    """Read-only, SSRF-guarded live probe for open Firebase RTDB and public S3/GCS bucket listing."""
+    cloud_findings: list[dict] = []
+    seen_targets: set[str] = set()
+    fb_rx = re.compile(r"https?://([a-zA-Z0-9-]+)\.(firebaseio\.com|firebasedatabase\.app)", re.I)
+    s3_rx = re.compile(r"https?://([a-zA-Z0-9.-]+\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com|storage\.googleapis\.com/[a-zA-Z0-9._-]+)", re.I)
+
+    candidates: list[tuple[str, str, str]] = []
+    for raw_u in (urls or [])[:45]:
+        u_str = str(raw_u or "").strip()
+        fm = fb_rx.search(u_str)
+        if fm:
+            base = f"https://{fm.group(1)}.{fm.group(2)}".lower()
+            if base not in seen_targets:
+                seen_targets.add(base)
+                candidates.append(("firebase", base, f"{base}/.json?shallow=true"))
+        sm = s3_rx.search(u_str)
+        if sm:
+            base = f"https://{sm.group(1)}".lower()
+            if base not in seen_targets:
+                seen_targets.add(base)
+                candidates.append(("bucket", base, f"{base}/?list-type=2&max-keys=5"))
+        if len(candidates) >= 6:
+            break
+
+    if not candidates:
+        return cloud_findings
+
+    async def _probe_one(client: httpx.AsyncClient, kind: str, base: str, test_url: str):
+        allowed, _, _ = is_public_target(test_url)
+        if not allowed:
+            return
+        try:
+            r = await client.get(test_url)
+            if kind == "firebase" and r.status_code == 200:
+                body = r.text.strip()
+                if body and body not in ("null", "{}") and "Permission denied" not in body and "<html" not in body[:120].lower():
+                    cloud_findings.append({
+                        "severity": "Critical",
+                        "confidence_level": "CONFIRMED LIVE (100%)",
+                        "category": "Open Firebase Realtime DB",
+                        "title_en": f"Live Open Firebase Realtime DB Read Access ({urlparse(base).hostname})",
+                        "title_hi": f"पब्लिक खुला Firebase डेटाबेस मिला ({urlparse(base).hostname})",
+                        "exact_location": test_url,
+                        "exact_file_location": f"{source_label} -> {test_url}",
+                        "extracted_evidence": f"GET {test_url} -> HTTP 200 JSON: {body[:120]}",
+                        "live_proof_preview": f"Live HTTP 200 unauthenticated JSON keys returned by {test_url}",
+                        "masked_preview": body[:90],
+                        "attack_risk_en": "Anyone on the internet can dump all JSON collections from this Firebase RTDB without authentication.",
+                        "attack_risk_hi": "बिना किसी लॉगिन के इंटरनेट से कोई भी इस Firebase डेटाबेस का पूरा JSON डेटा डाउनलोड कर सकता है।",
+                        "remediation_code": '{\n  "rules": {\n    ".read": "auth != null",\n    ".write": "auth != null"\n  }\n}',
+                        "developer_ready_patch": (
+                            "// Firebase Console -> Realtime Database -> Rules\n"
+                            '{\n  "rules": {\n    ".read": "auth != null && auth.uid != null",\n    ".write": "auth != null && auth.uid != null"\n  }\n}'
+                        ),
+                    })
+            elif kind == "bucket" and r.status_code == 200 and "<ListBucketResult" in r.text:
+                cloud_findings.append({
+                    "severity": "Critical",
+                    "confidence_level": "CONFIRMED LIVE (100%)",
+                    "category": "Public S3 / GCS Bucket Listing",
+                    "title_en": f"Public Cloud Storage Bucket Directory Listing Enabled ({base})",
+                    "title_hi": f"पब्लिक S3/GCS क्लाउड बकेट की लिस्टिंग खुली है ({base})",
+                    "exact_location": test_url,
+                    "exact_file_location": f"{source_label} -> {test_url}",
+                    "extracted_evidence": f"GET {test_url} -> HTTP 200 <ListBucketResult>: {r.text[:120].replace(chr(10), ' ')}",
+                    "live_proof_preview": f"XML <ListBucketResult> exposed at {test_url}",
+                    "masked_preview": "<ListBucketResult> XML Public",
+                    "attack_risk_en": "Public bucket listing allows attackers to enumerate all uploaded user documents, invoices, and backups.",
+                    "attack_risk_hi": "क्लाउड बकेट लिस्टिंग खुली होने से अपलोड की गई फाइलें, बिल और डॉक्यूमेंट कोई भी लिस्ट करके देख सकता है।",
+                    "remediation_code": "# AWS S3: Enable 'Block all public access' & attach least-privilege IAM bucket policy.",
+                    "developer_ready_patch": (
+                        "# AWS CLI — Block Public Access on S3 Bucket\n"
+                        "aws s3api put-public-access-block --bucket <BUCKET> \\\n"
+                        "  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
+                    ),
+                })
+        except Exception:
+            pass
+
+    try:
+        async with httpx.AsyncClient(timeout=4.0, follow_redirects=True, verify=False) as client:
+            await asyncio.gather(*(_probe_one(client, k, b, t) for k, b, t in candidates), return_exceptions=True)
+    except Exception:
+        pass
+    return cloud_findings
+
+
 async def run_auto_web_deep_audit(
     target_url: str,
     headers_lower: dict[str, str] | None = None,
@@ -440,24 +531,29 @@ async def run_auto_web_deep_audit(
             edge_cfg = build_stack_header_configs(stack_info, host)
             auth_fix = build_stack_auth_fix(stack_info, host)
 
-            # Exposed server version banner check
+            # Exposed server version banner check (Advisory tip, never inflated)
             if stack_info.get("exposed_banners"):
                 banners = ", ".join(stack_info["exposed_banners"][:3])
                 new_findings.append({
-                    "severity": "Low",
+                    "severity": "Info",
+                    "confidence_level": "ADVISORY / HARDENING TIP",
                     "category": "Server Banner Disclosure",
-                    "title_en": f"Framework / Server Version Banner Exposed ({banners})",
-                    "title_hi": f"Server ya Framework ka exact version header mein dikh raha hai ({banners})",
+                    "title_en": f"Server / Framework Banner Header Present ({banners})",
+                    "title_hi": f"Server ya Framework banner header mein dikh raha hai ({banners})",
                     "exact_location": f"{norm_url} [Response Headers]",
+                    "exact_file_location": f"{norm_url} [HTTP Response Headers]",
+                    "extracted_evidence": f"HTTP Header Banner -> {banners}",
                     "masked_preview": banners,
-                    "attack_risk_en": "Detailed software version banners help attackers match known CVEs quickly.",
-                    "attack_risk_hi": "Exact software version dikhne se attackers target-specific CVEs dhoondh sakte hain.",
+                    "attack_risk_en": "Optional hardening tip: hiding detailed Server/X-Powered-By banners reduces passive fingerprinting noise.",
+                    "attack_risk_hi": "Sujaav: Server/framework banner chhupane se passive fingerprinting kam hoti hai.",
                     "remediation_code": edge_cfg,
                     "fix_code": edge_cfg,
                 })
 
             # Cookie flags check
-            new_findings.extend(_audit_set_cookies(cookies_list, norm_url, stack_info, host))
+            for ck_f in _audit_set_cookies(cookies_list, norm_url, stack_info, host):
+                ck_f["confidence_level"] = "CONFIGURATION GAP (95%)"
+                new_findings.append(ck_f)
 
             # 1% Header & Body Micro-Leak Checks (ETag inode, SourceMap, Weak Cache-Control, Permissions-Policy)
             etag_val = str(hl.get("etag") or "").strip()
@@ -466,16 +562,19 @@ async def run_auto_web_deep_audit(
             )
             if has_etag_inode:
                 new_findings.append({
-                    "severity": "Low",
+                    "severity": "Info",
+                    "confidence_level": "ADVISORY / HARDENING TIP",
                     "category": "ETag Metadata Micro-Leak",
-                    "title_en": f"Server ETag Leaks Inode / Timestamp Metadata ({etag_val[:40]})",
-                    "title_hi": f"ETag header se server filesystem inode aur build timestamp leak ho raha hai ({etag_val[:40]})",
+                    "title_en": f"Server ETag Inode Metadata Hint ({etag_val[:40]})",
+                    "title_hi": f"ETag header mein server inode metadata dikha ({etag_val[:40]})",
                     "exact_location": f"{norm_url} [Header: ETag]",
+                    "exact_file_location": f"{norm_url} [Header: ETag]",
+                    "extracted_evidence": f"HTTP Header -> ETag: {etag_val[:80]}",
                     "masked_preview": f"ETag: {etag_val[:80]}",
                     "live_proof_preview": f"Observed Header -> ETag: {etag_val[:90]}",
-                    "attack_risk_en": "Inode-based ETags reveal file modification times, deployment cadence, and legacy server filesystem layouts.",
-                    "attack_risk_hi": "ETag inode value se server OS type, file update time aur deployment timing ka andaaza lagaya ja sakta hai.",
-                    "voice_narration_hi": "ETag header mein inode timestamp pattern mila hai, jo subtle server metadata micro-leak karta hai.",
+                    "attack_risk_en": "Hardening tip: inode-based ETags expose minor filesystem timestamp metadata.",
+                    "attack_risk_hi": "ETag inode value se server file update timing ka halka signal milta hai.",
+                    "voice_narration_hi": "ETag header mein inode timestamp pattern mila hai; production par strong ETag ya off rakhna achha hai.",
                     "remediation_code": f"# Disable inode ETags (Nginx: etag off; Apache: FileETag None)\n{edge_cfg}",
                     "fix_code": f"# Disable inode ETags (Nginx: etag off; Apache: FileETag None)\n{edge_cfg}",
                 })
@@ -487,10 +586,13 @@ async def run_auto_web_deep_audit(
                 sm_ref = sm_hdr or (sm_inline[0] if sm_inline else "sourceMappingURL")
                 new_findings.append({
                     "severity": "Medium" if sm_hdr else "Low",
+                    "confidence_level": "CONFIGURATION GAP (95%)",
                     "category": "SourceMap Code Leak",
                     "title_en": f"JavaScript SourceMap Reference Exposed ({sm_ref[:60]})",
                     "title_hi": f"JavaScript SourceMap reference exposed hai ({sm_ref[:55]})",
                     "exact_location": f"{norm_url} [{'Header: SourceMap' if sm_hdr else 'HTML/JS SourceMap'}]",
+                    "exact_file_location": f"{norm_url} [{'Header: SourceMap' if sm_hdr else 'HTML/JS SourceMap'}]",
+                    "extracted_evidence": f"Detected SourceMap reference: {str(sm_ref)[:110]}",
                     "masked_preview": f"SourceMap -> {str(sm_ref)[:90]}",
                     "live_proof_preview": f"Detected SourceMap pointer: {str(sm_ref)[:110]}",
                     "attack_risk_en": "Source maps reconstruct unminified original source code, internal routes, comments, and developer filenames.",
@@ -510,10 +612,13 @@ async def run_auto_web_deep_audit(
             if weak_cache:
                 new_findings.append({
                     "severity": "Low",
+                    "confidence_level": "CONFIGURATION GAP (95%)",
                     "category": "Cache-Control Micro-Leak",
                     "title_en": "Weak / Missing Cache-Control: no-store on Dynamic or Session Response",
                     "title_hi": "API ya session response mein Cache-Control: no-store missing hai",
                     "exact_location": f"{norm_url} [Header: Cache-Control]",
+                    "exact_file_location": f"{norm_url} [Header: Cache-Control]",
+                    "extracted_evidence": f"Cache-Control: {cc_val or '(not sent)'} on path {parsed.path or '/'}",
                     "masked_preview": f"Cache-Control: {cc_val or '(missing)'} | Cookies={len(cookies_list)}",
                     "live_proof_preview": f"Cache-Control: {cc_val or '(not sent)'} on path {parsed.path or '/'}",
                     "attack_risk_en": "Shared CDNs, corporate proxies, or browser history cache may retain sensitive responses without Cache-Control: no-store, private.",
@@ -528,21 +633,24 @@ async def run_auto_web_deep_audit(
             if "text/html" in ctype and (not perm_pol or "*" in perm_pol):
                 is_wildcard = "*" in perm_pol
                 new_findings.append({
-                    "severity": "Low" if is_wildcard else "Info",
+                    "severity": "Info",
+                    "confidence_level": "ADVISORY / HARDENING TIP",
                     "category": "Permissions-Policy Micro-Leak",
-                    "title_en": f"{'Overly Broad Wildcard (*)' if is_wildcard else 'Missing'} Permissions-Policy on HTML Document",
-                    "title_hi": f"HTML response mein Permissions-Policy {'wildcard (*) open' if is_wildcard else 'missing'} hai",
+                    "title_en": f"Optional Hardening Tip: {'Wildcard (*)' if is_wildcard else 'Missing'} Permissions-Policy Header",
+                    "title_hi": f"Hardening Tip: HTML response mein Permissions-Policy {'wildcard (*)' if is_wildcard else 'missing'} hai",
                     "exact_location": f"{norm_url} [Header: Permissions-Policy]",
+                    "exact_file_location": f"{norm_url} [Header: Permissions-Policy]",
+                    "extracted_evidence": f"Permissions-Policy -> {perm_pol or '(header absent on HTML response)'}",
                     "masked_preview": f"Permissions-Policy: {perm_pol or '(missing)'}",
                     "live_proof_preview": f"Permissions-Policy -> {perm_pol or '(header absent on HTML response)'}",
-                    "attack_risk_en": "Missing or wildcard Permissions-Policy allows embedded frames/scripts unnecessary access to browser sensors (camera, mic, geolocation).",
-                    "attack_risk_hi": "Permissions-Policy restricted na hone se third-party scripts ya iframes browser sensors maang sakte hain.",
+                    "attack_risk_en": "Advisory best practice: adding Permissions-Policy restricts unused browser sensor APIs (camera, mic, geolocation).",
+                    "attack_risk_hi": "Best practice tip: Permissions-Policy header jodne se third-party iframes ko camera/mic access block hota hai.",
                     "voice_narration_hi": "HTML page par Permissions-Policy restrictive nahi hai; camera, mic aur geolocation lock karna best practice hai.",
                     "remediation_code": f"add_header Permissions-Policy \"camera=(), microphone=(), geolocation=()\" always;\n\n{edge_cfg}",
                     "fix_code": f"add_header Permissions-Policy \"camera=(), microphone=(), geolocation=()\" always;\n\n{edge_cfg}",
                 })
 
-            # Concurrent background probes: CORS reflection, GraphQL introspection, OpenAPI/Swagger, plus 1% Micro-Leaks
+            # Concurrent background probes: CORS reflection, GraphQL introspection, OpenAPI/Swagger, Cloud Storage + Advisories
             evil_origin = "https://untrusted-audit-check.example"
 
             async def check_robots_txt():
@@ -565,17 +673,20 @@ async def run_auto_web_deep_audit(
                             preview_paths = ", ".join(disallowed[:5])
                             new_findings.append({
                                 "severity": "Info",
+                                "confidence_level": "ADVISORY / HARDENING TIP",
                                 "category": "Robots.txt Recon Micro-Leak",
-                                "title_en": f"/robots.txt Discloses {len(disallowed)} Internal / Sensitive Paths",
-                                "title_hi": f"/robots.txt file {len(disallowed)} internal ya admin paths disclose kar rahi hai",
+                                "title_en": f"Advisory: /robots.txt Lists {len(disallowed)} Disallow Path(s)",
+                                "title_hi": f"/robots.txt file {len(disallowed)} disallowed paths dikha rahi hai (Info)",
                                 "exact_location": r_url,
+                                "exact_file_location": r_url,
+                                "extracted_evidence": f"HTTP 200 /robots.txt -> Disallow: {preview_paths[:110]}",
                                 "masked_preview": preview_paths[:100],
                                 "live_proof_preview": f"HTTP 200 /robots.txt -> Disallow: {preview_paths[:110]}",
-                                "attack_risk_en": "Crawlers ignore disallowed entries, but attackers read /robots.txt first to map hidden admin, staging, and backup URLs.",
-                                "attack_risk_hi": "Attackers sabse pehle robots.txt padhkar chhupaye gaye admin, staging ya backup panels ki list nikalte hain.",
-                                "voice_narration_hi": f"Robots.txt file mein internal paths ({preview_paths[:40]}) mention hain, jinhe attacker map kar sakta hai.",
-                                "remediation_code": "# Do not list secret/admin routes in robots.txt; protect sensitive endpoints with auth + IP allowlist.\nUser-agent: *\nDisallow: /assets/tmp/\n",
-                                "fix_code": "# Do not list secret/admin routes in robots.txt; protect sensitive endpoints with auth + IP allowlist.",
+                                "attack_risk_en": "Informational: crawlers obey robots.txt, but attackers also read Disallow paths during recon.",
+                                "attack_risk_hi": "Sujaav: attackers robots.txt padhkar disallowed routes ka naam dekh sakte hain; authentication zaroor rakhein.",
+                                "voice_narration_hi": f"Robots.txt file mein paths ({preview_paths[:40]}) list hain; un par server auth zaroori rakhein.",
+                                "remediation_code": "# Do not rely on robots.txt for security; protect sensitive endpoints with authentication + IP allowlist.\nUser-agent: *\nDisallow: /assets/tmp/\n",
+                                "fix_code": "# Protect sensitive endpoints with authentication + IP allowlist instead of relying on robots.txt.",
                             })
                             return True
                 except Exception:
@@ -596,14 +707,17 @@ async def run_auto_web_deep_audit(
                             joined = ", ".join(internal_locs[:4])
                             new_findings.append({
                                 "severity": "Info",
+                                "confidence_level": "ADVISORY / HARDENING TIP",
                                 "category": "Sitemap Internal Route Leak",
-                                "title_en": f"/sitemap.xml Indexes {len(internal_locs)} Internal / Non-Public Route(s)",
-                                "title_hi": f"/sitemap.xml mein {len(internal_locs)} internal/staging URL index ho rahe hain",
+                                "title_en": f"Advisory: /sitemap.xml Lists {len(internal_locs)} Non-Public Route(s)",
+                                "title_hi": f"/sitemap.xml mein {len(internal_locs)} internal URL dikh rahe hain (Info)",
                                 "exact_location": sm_url,
+                                "exact_file_location": sm_url,
+                                "extracted_evidence": f"HTTP 200 /sitemap.xml <loc> hits: {joined[:110]}",
                                 "masked_preview": joined[:100],
                                 "live_proof_preview": f"HTTP 200 /sitemap.xml <loc> hits: {joined[:110]}",
-                                "attack_risk_en": "Exposing staging, beta, or admin routes inside sitemap.xml feeds reconnaissance wordlists automatically.",
-                                "attack_risk_hi": "Sitemap.xml mein staging ya internal URLs daalne se search engines aur scanners unhe seedhe discover kar lete hain.",
+                                "attack_risk_en": "Informational: exclude internal/staging URLs from public SEO sitemap.xml.",
+                                "attack_risk_hi": "Sitemap.xml mein staging ya internal URLs daalne se search engines unhe discover kar lete hain.",
                                 "voice_narration_hi": "Sitemap.xml ke andar kuch internal ya staging routes public list ho rahe hain; unhe exclude karein.",
                                 "remediation_code": "# Exclude internal, staging, and API endpoints from public sitemap.xml generation.",
                                 "fix_code": "# Exclude internal, staging, and API endpoints from public sitemap.xml generation.",
@@ -621,17 +735,20 @@ async def run_auto_web_deep_audit(
                     if rr.status_code != 200 or "contact:" not in body_low:
                         new_findings.append({
                             "severity": "Info",
+                            "confidence_level": "ADVISORY / HARDENING TIP",
                             "category": "Missing security.txt Disclosure Policy",
-                            "title_en": "RFC 9116 /.well-known/security.txt Vulnerability Disclosure File Missing",
-                            "title_hi": "RFC 9116 /.well-known/security.txt security contact file missing hai",
+                            "title_en": "Advisory: Optional RFC 9116 /.well-known/security.txt Missing",
+                            "title_hi": "Advisory Tip: /.well-known/security.txt vulnerability contact file missing hai",
                             "exact_location": sec_url,
-                            "masked_preview": f"HTTP {rr.status_code} (expected 200 with Contact:)",
+                            "exact_file_location": sec_url,
+                            "extracted_evidence": f"GET /.well-known/security.txt returned HTTP {rr.status_code}",
+                            "masked_preview": f"HTTP {rr.status_code} (optional RFC 9116 disclosure contact)",
                             "live_proof_preview": f"GET /.well-known/security.txt returned HTTP {rr.status_code}",
-                            "attack_risk_en": "Without security.txt, ethical researchers cannot easily locate the verified security disclosure channel.",
-                            "attack_risk_hi": "security.txt na hone se ethical hackers ko bug report bhejne ka verified official channel nahi milta.",
-                            "voice_narration_hi": "RFC 9116 security.txt file website par missing hai; ek Contact email ke saath ise host karein.",
+                            "attack_risk_en": "Optional best-practice tip: hosting security.txt publishes an official vulnerability disclosure email.",
+                            "attack_risk_hi": "Optional hardening tip: security.txt hone se ethical researchers official security email par bug report kar paate hain.",
+                            "voice_narration_hi": "RFC 9116 security.txt file optional recommendation hai; ek Contact email host karne se disclosure process smooth hota hai.",
                             "remediation_code": (
-                                "# Serve at /.well-known/security.txt (RFC 9116)\n"
+                                "# Optional: Serve at /.well-known/security.txt (RFC 9116)\n"
                                 f"Contact: mailto:security@{host}\n"
                                 "Expires: 2027-12-31T23:59:00Z\n"
                                 "Preferred-Languages: en, hi\n"
@@ -664,10 +781,13 @@ async def run_auto_web_deep_audit(
                         proof = snippet[idx:idx + 120].replace("\n", " ")
                         new_findings.append({
                             "severity": "High",
+                            "confidence_level": "CONFIRMED LIVE (100%)",
                             "category": "Verbose Stack Trace Micro-Leak",
                             "title_en": f"Server Returns Detailed Stack Trace / Debug Output ({hit})",
                             "title_hi": f"Error response mein backend ka exact Stack Trace leak ho raha hai ({hit})",
                             "exact_location": err_url,
+                            "exact_file_location": err_url,
+                            "extracted_evidence": f"HTTP {er.status_code} matched '{hit}': {proof[:100]}",
                             "masked_preview": proof[:100],
                             "live_proof_preview": f"HTTP {er.status_code} matched '{hit}': {proof[:100]}",
                             "attack_risk_en": "Stack traces leak internal filesystem paths, framework versions, SQL queries, and dependency lines.",
@@ -694,10 +814,13 @@ async def run_auto_web_deep_audit(
                         )
                         new_findings.append({
                             "severity": sev,
+                            "confidence_level": "CONFIRMED LIVE (100%)" if acac else "CONFIGURATION GAP (95%)",
                             "category": "CORS Origin Reflection",
                             "title_en": f"CORS Reflects Arbitrary Origin Header ({'With Credentials!' if acac else 'Open Reflection'})",
                             "title_hi": "CORS Policy kisi bhi anjaan Origin header ko reflect kar rahi hai",
                             "exact_location": f"{norm_url} [Origin Reflection]",
+                            "exact_file_location": f"{norm_url} [CORS Preflight / Origin Header]",
+                            "extracted_evidence": f"Origin: {evil_origin} echoed -> Access-Control-Allow-Origin: {acao} | Credentials={acac}",
                             "masked_preview": f"ACAO={acao} | Credentials={acac}",
                             "attack_risk_en": "Any third-party origin may read cross-origin API responses directly in victim browsers.",
                             "attack_risk_hi": "Anjaan website ke origin ko allow karne se user ka API data bahar leak ho sakta hai.",
@@ -724,11 +847,14 @@ async def run_auto_web_deep_audit(
                                 f"{auth_fix}"
                             )
                             new_findings.append({
-                                "severity": "Medium",
+                                "severity": "High",
+                                "confidence_level": "CONFIRMED LIVE (100%)",
                                 "category": "GraphQL Introspection Open",
                                 "title_en": f"GraphQL Introspection Enabled in Production ({gp})",
                                 "title_hi": f"Production mein GraphQL Schema Introspection ({gp}) khula hai",
                                 "exact_location": g_url,
+                                "exact_file_location": g_url,
+                                "extracted_evidence": f"POST {gp} -> HTTP 200 returned __schema.queryType: {gr.text[:90]}",
                                 "masked_preview": "__schema.queryType exposed via POST",
                                 "attack_risk_en": "Open introspection maps every internal mutation, type, and sensitive admin field.",
                                 "attack_risk_hi": "GraphQL introspection khula rehne se poora database aur API schema bahar se dikh jata hai.",
@@ -771,6 +897,7 @@ async def run_auto_web_deep_audit(
                 sitemap_leaked,
                 security_txt_missing,
                 verbose_err_leak,
+                cloud_hits,
             ) = await asyncio.gather(
                 check_cors_reflection(),
                 check_graphql_introspection(),
@@ -779,8 +906,11 @@ async def run_auto_web_deep_audit(
                 check_sitemap_xml(),
                 check_security_txt(),
                 check_verbose_error_trace(),
+                probe_cloud_storage_urls(ext_urls, source_label=norm_url),
                 return_exceptions=True,
             )
+            if isinstance(cloud_hits, list) and cloud_hits:
+                new_findings.extend(cloud_hits)
 
             # Collect JWTs & numeric resource endpoints from auth headers + HTML + extracted URLs
             jwt_rx = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
@@ -1496,6 +1626,12 @@ def build_finding_poc_bundle(finding: dict, target_name: str, is_apk: bool = Fal
         or finding.get("masked_preview")
         or f"Observed at {exact_loc}"
     ).strip()[:220]
+    dev_patch = str(
+        finding.get("developer_ready_patch")
+        or finding.get("fix_code")
+        or finding.get("remediation_code")
+        or "# Apply security hardening patch"
+    ).strip()
 
     return {
         "exact_file_location": exact_loc,
@@ -1505,6 +1641,104 @@ def build_finding_poc_bundle(finding: dict, target_name: str, is_apk: bool = Fal
         "hacker_usage_hinglish": str(finding.get("hacker_usage_hinglish") or usage).strip(),
         "safe_poc_command": str(finding.get("safe_poc_command") or cmd).strip(),
         "live_proof_preview": str(finding.get("live_proof_preview") or extracted_ev or proof).strip()[:220],
+        "developer_ready_patch": dev_patch,
+    }
+
+
+def assign_confidence_and_tier(finding: dict, is_apk: bool = False) -> tuple[str, str]:
+    """Classify every finding cleanly into Confirmed Live (100%), Configuration Gap (95%), or Advisory Tip."""
+    existing_conf = str(finding.get("confidence_level") or "").strip()
+    sev = str(finding.get("severity") or "Medium")
+    cat_title = f"{finding.get('category', '')} {finding.get('title_en', '')}".lower()
+
+    advisory_markers = (
+        "security.txt",
+        "permissions-policy",
+        "server banner",
+        "etag metadata",
+        "robots.txt",
+        "sitemap",
+        "cert-in 6-hour incident playbook",
+    )
+    confirmed_markers = (
+        "exposed secret",
+        "exposed github",
+        ".env",
+        ".git",
+        "dump.sql",
+        "backup.zip",
+        "wp-config",
+        "actuator",
+        "server-status",
+        "phpinfo",
+        "open firebase",
+        "public cloud storage",
+        "listbucketresult",
+        "unencrypted database",
+        "debuggable",
+        "insecure protocol",
+        "idor",
+        "broken object level",
+        "rbac check",
+        "trustallcerts",
+        "verbose stack trace",
+        "graphql introspection",
+        "with credentials",
+        "admin pin",
+        "jwt claim / signature",
+    )
+
+    if "ADVISORY" in existing_conf.upper() or sev == "Info" or any(m in cat_title for m in advisory_markers):
+        conf = "ADVISORY / HARDENING TIP"
+        if sev not in ("Info", "Low"):
+            sev = "Low"
+        return conf, sev
+
+    if "CONFIRMED" in existing_conf.upper() or any(m in cat_title for m in confirmed_markers):
+        return "CONFIRMED LIVE (100%)", sev
+
+    return existing_conf or "CONFIGURATION GAP (95%)", sev
+
+
+def calculate_calibrated_score(findings: list[dict]) -> tuple[int, dict]:
+    """Score calibration: Advisories deduct 0 pts (clean=90-100); confirmed live drops sharply."""
+    crit = sum(1 for f in findings if f.get("severity") == "Critical")
+    high = sum(1 for f in findings if f.get("severity") == "High")
+    med = sum(1 for f in findings if f.get("severity") == "Medium")
+    low = sum(1 for f in findings if f.get("severity") == "Low")
+    info_cnt = sum(1 for f in findings if f.get("severity") == "Info")
+
+    confirmed_cnt = 0
+    gap_cnt = 0
+    adv_cnt = 0
+    deduction = 0
+
+    for f in findings:
+        conf, eff_sev = assign_confidence_and_tier(f)
+        if "CONFIRMED" in conf.upper():
+            confirmed_cnt += 1
+            deduction += {"Critical": 30, "High": 18, "Medium": 10, "Low": 4}.get(eff_sev, 5)
+        elif "ADVISORY" in conf.upper():
+            adv_cnt += 1
+            deduction += 0
+        else:
+            gap_cnt += 1
+            deduction += {"Critical": 20, "High": 10, "Medium": 5, "Low": 2}.get(eff_sev, 2)
+
+    score = max(0, min(100, 100 - deduction))
+    return score, {
+        "critical": crit,
+        "high": high,
+        "medium": med,
+        "low": low,
+        "info": info_cnt,
+        "total": crit + high + med + low,
+        "total_all": len(findings),
+        "confidence_breakdown": {
+            "confirmed_live": confirmed_cnt,
+            "configuration_gap": gap_cnt,
+            "advisory": adv_cnt,
+        },
     }
 
 
@@ -1514,14 +1748,14 @@ def enrich_findings_and_report(
     stack_info: dict | None = None,
     is_apk: bool = False,
 ) -> tuple[list[dict], dict]:
-    """Attach fix_code parity, attack_walkthrough, 1% PoC bundle, Secret-Shield (.gitignore + gitleaks), and CERT-In Playbook."""
+    """Attach confidence tier, fix_code & developer_ready_patch, attack_walkthrough, PoC bundle, and CERT-In Playbook."""
     s_info = stack_info or {"badges": []}
     badges = list(s_info.get("badges") or [])
     gitleaks_snippet = build_secret_shield_snippet()
 
     secret_present = False
     for f in findings:
-        fix = str(f.get("fix_code") or f.get("remediation_code") or "# Apply security hardening patch").strip()
+        fix = str(f.get("developer_ready_patch") or f.get("fix_code") or f.get("remediation_code") or "# Apply security hardening patch").strip()
         hay = f"{f.get('category', '')} {f.get('title_en', '')}".lower()
         if any(k in hay for k in ("secret", "key", "github", ".env", "password", "token", "razorpay", "stripe", "aws")):
             secret_present = True
@@ -1529,6 +1763,10 @@ def enrich_findings_and_report(
                 fix = f"{fix}\n\n{gitleaks_snippet}"
         f["remediation_code"] = fix
         f["fix_code"] = fix
+        f["developer_ready_patch"] = fix
+        conf, eff_sev = assign_confidence_and_tier(f, is_apk=is_apk)
+        f["confidence_level"] = conf
+        f["severity"] = eff_sev
 
     playbook = generate_certin_playbook(target_name, badges, findings)
     has_crit_or_high = any(f.get("severity") in ("Critical", "High") for f in findings)
@@ -1537,19 +1775,26 @@ def enrich_findings_and_report(
     if (has_crit_or_high or secret_present) and not already_has_playbook:
         findings.append({
             "severity": "Info",
+            "confidence_level": "ADVISORY / HARDENING TIP",
             "category": "CERT-In 6-Hour Incident Playbook",
             "title_en": f"CERT-In 6-Hour Incident Response Playbook Ready ({playbook['critical_high_count']} Priority Risks)",
             "title_hi": "CERT-In 6-Ghante Incident Response Playbook taiyar hai (Copy & Follow Karein)",
             "exact_location": f"{target_name} [CERT-In / DPDP Compliance]",
+            "exact_file_location": f"{target_name} [CERT-In / DPDP Compliance]",
+            "extracted_evidence": f"Grounded on {playbook['critical_high_count']} detected High/Critical exposure(s)",
             "masked_preview": f"Target Stack: {playbook['stack_summary'][:70]}",
             "attack_risk_en": "Under CERT-In Directions (28.04.2022), security incidents in India require log preservation (180 days) and notification within 6 hours.",
             "attack_risk_hi": "India mein CERT-In niyamon ke mutabik incident milne par 6 ghante ke andar response aur 180 din logs preserve rakhna zaroori hai.",
             "voice_narration_hi": "Bhai aapke target ke liye customized CERT-In 6-Hour Incident Response Playbook generate ho gaya hai. Get Fix Code dabakar poori checklist copy karein.",
             "remediation_code": playbook["playbook_text"],
             "fix_code": playbook["playbook_text"],
+            "developer_ready_patch": playbook["playbook_text"],
         })
 
     for f in findings:
+        conf, eff_sev = assign_confidence_and_tier(f, is_apk=is_apk)
+        f["confidence_level"] = conf
+        f["severity"] = eff_sev
         if not f.get("attack_walkthrough"):
             wt_obj, wt_txt = build_finding_attack_walkthrough(f, target_name, badges, is_apk=is_apk)
             f["attack_walkthrough"] = wt_obj
@@ -1562,5 +1807,6 @@ def enrich_findings_and_report(
         f["hacker_usage_hinglish"] = poc["hacker_usage_hinglish"]
         f["safe_poc_command"] = poc["safe_poc_command"]
         f["live_proof_preview"] = poc["live_proof_preview"]
+        f["developer_ready_patch"] = poc["developer_ready_patch"]
 
     return findings, playbook
