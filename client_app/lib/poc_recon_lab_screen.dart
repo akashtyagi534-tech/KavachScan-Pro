@@ -223,7 +223,7 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: kBgObsidian,
+      backgroundColor: kObsidianBg,
       appBar: AppBar(
         backgroundColor: const Color(0xFF0A1424),
         title: const Column(
