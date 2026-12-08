@@ -196,6 +196,22 @@ async def crawl_deep_hacker_xray(
                             if p not in robots_hidden_paths:
                                 robots_hidden_paths.append(p[:80])
 
+        if robots_hidden_paths:
+            preview_paths = ", ".join(robots_hidden_paths[:6])
+            findings.append({
+                "severity": "Info",
+                "category": "Robots.txt / Sitemap Recon Micro-Leak",
+                "title_en": f"Robots.txt / Sitemap Exposes {len(robots_hidden_paths)} Hidden Route Hint(s)",
+                "title_hi": f"Robots.txt / Sitemap mein {len(robots_hidden_paths)} chhupe/internal paths ke hints mile",
+                "exact_location": urljoin(norm, "/robots.txt"),
+                "masked_preview": preview_paths[:100],
+                "live_proof_preview": f"Disallowed/Hidden paths -> {preview_paths[:110]}",
+                "attack_risk_en": "Attackers check /robots.txt and /sitemap.xml first to map non-indexed admin, staging, and API routes.",
+                "attack_risk_hi": "Hackers sabse pehle robots.txt padhkar chhupaye gaye admin ya internal routes ki list nikalte hain.",
+                "remediation_code": "# Do not list secret admin/internal paths in robots.txt; lock sensitive endpoints with server auth & IP rules.",
+                "fix_code": "# Protect sensitive routes with auth instead of hiding them in robots.txt.",
+            })
+
         # 3. Crawl JS bundles + probe .js.map Source Maps
         for js_url in js_urls:
             js_ok, _, _ = is_public_target(js_url)
@@ -415,6 +431,12 @@ async def crawl_deep_hacker_xray(
                     "remediation_code": "# Enable S3 'Block all public access' & remove anonymous s3:ListBucket policy",
                 })
 
+    # Lazy import avoids circular dependency with auto_deep_engine top-level import
+    from scanner.auto_deep_engine import enrich_findings_and_report, fingerprint_tech_stack
+
+    stack_info = fingerprint_tech_stack(main_hdrs, main_html, norm, [])
+    findings, _ = enrich_findings_and_report(norm, findings, stack_info, is_apk=False)
+
     # 6. Build Interactive Hinglish Step-by-Step Attack Path Cards (Safe Read-Only PoC Proof)
     for idx, f in enumerate(findings[:12], start=1):
         loc = f.get("exact_location", norm)
@@ -427,7 +449,10 @@ async def crawl_deep_hacker_xray(
             "title_en": f.get("title_en", ""),
             "exact_mistake_hi": f"Developer ne {loc} par security lock / environment isolation miss kar diya hai.",
             "file_location": loc,
-            "read_only_poc_request": f"GET {loc if loc.startswith('http') else norm} (Read-Only Status & Header Check)",
+            "read_only_poc_request": f.get("safe_poc_command") or f"GET {loc if loc.startswith('http') else norm} (Read-Only Status & Header Check)",
+            "safe_poc_command": f.get("safe_poc_command", ""),
+            "live_proof_preview": f.get("live_proof_preview", ""),
+            "hacker_usage_hinglish": f.get("hacker_usage_hinglish", ""),
             "live_proof_status": "Verified Exposed (Read-Only Check)" if any(d["url"] in str(loc) for d in open_doors) else "Confirmed in Scanned Artifact/Response",
             "walkthrough_steps_hi": [
                 f"1. Exact Jagah: {loc}",
@@ -437,8 +462,9 @@ async def crawl_deep_hacker_xray(
             "fix_patch": f.get("remediation_code") or "# Apply server JWT middleware + remove public exposure.",
         })
 
-    # Scoring aligned with calculate_score weights
-    penalty = sum({"Critical": 25, "High": 15, "Medium": 8, "Low": 3}.get(f.get("severity", "Low"), 3) for f in findings)
+    # Scoring aligned with calculate_score weights (Info = 0 penalty)
+    weights = {"Critical": 25, "High": 15, "Medium": 8, "Low": 3, "Info": 0}
+    penalty = sum(weights.get(str(f.get("severity", "Low")), 3) for f in findings)
     score = max(0, min(100, 100 - penalty))
 
     door_names = ", ".join(d["path"] for d in open_doors[:3]) if open_doors else "koi sensitive admin/backup file open nahi"

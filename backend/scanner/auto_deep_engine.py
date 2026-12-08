@@ -1,4 +1,4 @@
-"""KavachScan Pro Max v3.6.0 — Autonomous Background Deep-Audit & Contextual Auto-Fix Engine.
+"""KavachScan Pro Max v3.8.0 — Autonomous Background Deep-Audit, 1% Micro-Leak & PoC Engine.
 
 Runs automatically inside website, APK/OBB, deep-hacker-xray, and 500-check audits
 using concurrent httpx + asyncio.gather under strict SSRF (is_public_target) guards.
@@ -10,6 +10,7 @@ import asyncio
 import io
 import json
 import re
+import shlex
 import zipfile
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
@@ -427,8 +428,227 @@ async def run_auto_web_deep_audit(
             # Cookie flags check
             new_findings.extend(_audit_set_cookies(cookies_list, norm_url, stack_info, host))
 
-            # Concurrent background probes: CORS reflection, GraphQL introspection, OpenAPI/Swagger numeric routes
+            # 1% Header & Body Micro-Leak Checks (ETag inode, SourceMap, Weak Cache-Control, Permissions-Policy)
+            etag_val = str(hl.get("etag") or "").strip()
+            has_etag_inode = bool(
+                re.search(r'(?:^|\")([0-9a-f]{4,}-[0-9a-f]{1,}(?:-[0-9a-f]{4,})?)\"?$', etag_val, re.I)
+            )
+            if has_etag_inode:
+                new_findings.append({
+                    "severity": "Low",
+                    "category": "ETag Metadata Micro-Leak",
+                    "title_en": f"Server ETag Leaks Inode / Timestamp Metadata ({etag_val[:40]})",
+                    "title_hi": f"ETag header se server filesystem inode aur build timestamp leak ho raha hai ({etag_val[:40]})",
+                    "exact_location": f"{norm_url} [Header: ETag]",
+                    "masked_preview": f"ETag: {etag_val[:80]}",
+                    "live_proof_preview": f"Observed Header -> ETag: {etag_val[:90]}",
+                    "attack_risk_en": "Inode-based ETags reveal file modification times, deployment cadence, and legacy server filesystem layouts.",
+                    "attack_risk_hi": "ETag inode value se server OS type, file update time aur deployment timing ka andaaza lagaya ja sakta hai.",
+                    "voice_narration_hi": "ETag header mein inode timestamp pattern mila hai, jo subtle server metadata micro-leak karta hai.",
+                    "remediation_code": f"# Disable inode ETags (Nginx: etag off; Apache: FileETag None)\n{edge_cfg}",
+                    "fix_code": f"# Disable inode ETags (Nginx: etag off; Apache: FileETag None)\n{edge_cfg}",
+                })
+
+            sm_hdr = str(hl.get("sourcemap") or hl.get("x-sourcemap") or "").strip()
+            sm_inline = re.findall(r"(?://# sourceMappingURL=|['\"](/[^'\" >]+\.js\.map))", html[:120_000], re.I)
+            has_sourcemap = bool(sm_hdr or sm_inline)
+            if has_sourcemap:
+                sm_ref = sm_hdr or (sm_inline[0] if sm_inline else "sourceMappingURL")
+                new_findings.append({
+                    "severity": "Medium" if sm_hdr else "Low",
+                    "category": "SourceMap Code Leak",
+                    "title_en": f"JavaScript SourceMap Reference Exposed ({sm_ref[:60]})",
+                    "title_hi": f"JavaScript SourceMap reference exposed hai ({sm_ref[:55]})",
+                    "exact_location": f"{norm_url} [{'Header: SourceMap' if sm_hdr else 'HTML/JS SourceMap'}]",
+                    "masked_preview": f"SourceMap -> {str(sm_ref)[:90]}",
+                    "live_proof_preview": f"Detected SourceMap pointer: {str(sm_ref)[:110]}",
+                    "attack_risk_en": "Source maps reconstruct unminified original source code, internal routes, comments, and developer filenames.",
+                    "attack_risk_hi": "SourceMap file download karke attacker poora original frontend code aur internal API paths padh sakta hai.",
+                    "voice_narration_hi": "Savdhaan! Frontend SourceMap (.map) reference public dikh raha hai, jisse original code reconstruct ho sakta hai.",
+                    "remediation_code": f"# Strip SourceMap headers & block *.map in production\nlocation ~* \\.map$ {{ return 404; }}\n\n{edge_cfg}",
+                    "fix_code": f"# Strip SourceMap headers & block *.map in production\nlocation ~* \\.map$ {{ return 404; }}\n\n{edge_cfg}",
+                })
+
+            cc_val = str(hl.get("cache-control") or "").lower()
+            is_dynamic_or_auth = (
+                "/api/" in (parsed.path or "").lower()
+                or bool(cookies_list)
+                or any(k in (parsed.path or "").lower() for k in ("/auth", "/user", "/account", "/admin"))
+            )
+            weak_cache = is_dynamic_or_auth and ("no-store" not in cc_val and "private" not in cc_val)
+            if weak_cache:
+                new_findings.append({
+                    "severity": "Low",
+                    "category": "Cache-Control Micro-Leak",
+                    "title_en": "Weak / Missing Cache-Control: no-store on Dynamic or Session Response",
+                    "title_hi": "API ya session response mein Cache-Control: no-store missing hai",
+                    "exact_location": f"{norm_url} [Header: Cache-Control]",
+                    "masked_preview": f"Cache-Control: {cc_val or '(missing)'} | Cookies={len(cookies_list)}",
+                    "live_proof_preview": f"Cache-Control: {cc_val or '(not sent)'} on path {parsed.path or '/'}",
+                    "attack_risk_en": "Shared CDNs, corporate proxies, or browser history cache may retain sensitive responses without Cache-Control: no-store, private.",
+                    "attack_risk_hi": "Shared proxy ya browser cache mein sensitive API/user response store hokar baad mein read ho sakta hai.",
+                    "voice_narration_hi": "Dynamic ya session route par Cache-Control no-store private missing hai. Proxy caching se data leak ho sakta hai.",
+                    "remediation_code": f"# Enforce strict non-cacheable headers on dynamic/API routes\nadd_header Cache-Control \"no-store, private, max-age=0\" always;\n\n{edge_cfg}",
+                    "fix_code": f"# Enforce strict non-cacheable headers on dynamic/API routes\nadd_header Cache-Control \"no-store, private, max-age=0\" always;\n\n{edge_cfg}",
+                })
+
+            perm_pol = str(hl.get("permissions-policy") or "").strip()
+            ctype = str(hl.get("content-type") or "").lower()
+            if "text/html" in ctype and (not perm_pol or "*" in perm_pol):
+                is_wildcard = "*" in perm_pol
+                new_findings.append({
+                    "severity": "Low" if is_wildcard else "Info",
+                    "category": "Permissions-Policy Micro-Leak",
+                    "title_en": f"{'Overly Broad Wildcard (*)' if is_wildcard else 'Missing'} Permissions-Policy on HTML Document",
+                    "title_hi": f"HTML response mein Permissions-Policy {'wildcard (*) open' if is_wildcard else 'missing'} hai",
+                    "exact_location": f"{norm_url} [Header: Permissions-Policy]",
+                    "masked_preview": f"Permissions-Policy: {perm_pol or '(missing)'}",
+                    "live_proof_preview": f"Permissions-Policy -> {perm_pol or '(header absent on HTML response)'}",
+                    "attack_risk_en": "Missing or wildcard Permissions-Policy allows embedded frames/scripts unnecessary access to browser sensors (camera, mic, geolocation).",
+                    "attack_risk_hi": "Permissions-Policy restricted na hone se third-party scripts ya iframes browser sensors maang sakte hain.",
+                    "voice_narration_hi": "HTML page par Permissions-Policy restrictive nahi hai; camera, mic aur geolocation lock karna best practice hai.",
+                    "remediation_code": f"add_header Permissions-Policy \"camera=(), microphone=(), geolocation=()\" always;\n\n{edge_cfg}",
+                    "fix_code": f"add_header Permissions-Policy \"camera=(), microphone=(), geolocation=()\" always;\n\n{edge_cfg}",
+                })
+
+            # Concurrent background probes: CORS reflection, GraphQL introspection, OpenAPI/Swagger, plus 1% Micro-Leaks
             evil_origin = "https://untrusted-audit-check.example"
+
+            async def check_robots_txt():
+                r_url = urljoin(norm_url, "/robots.txt")
+                try:
+                    rr = await client.get(r_url, headers=req_hdrs)
+                    if rr.status_code == 200 and "disallow:" in rr.text.lower():
+                        interesting_rx = re.compile(
+                            r"/(?:admin|internal|staging|backup|private|api|debug|config|dashboard|graphql|swagger|docs|\.env|\.git|cgi-bin|console)",
+                            re.I,
+                        )
+                        disallowed = []
+                        for ln in rr.text.splitlines()[:120]:
+                            s = ln.strip()
+                            if s.lower().startswith("disallow:"):
+                                val = s.split(":", 1)[1].strip()
+                                if val and val != "/" and interesting_rx.search(val):
+                                    disallowed.append(val)
+                        if disallowed:
+                            preview_paths = ", ".join(disallowed[:5])
+                            new_findings.append({
+                                "severity": "Info",
+                                "category": "Robots.txt Recon Micro-Leak",
+                                "title_en": f"/robots.txt Discloses {len(disallowed)} Internal / Sensitive Paths",
+                                "title_hi": f"/robots.txt file {len(disallowed)} internal ya admin paths disclose kar rahi hai",
+                                "exact_location": r_url,
+                                "masked_preview": preview_paths[:100],
+                                "live_proof_preview": f"HTTP 200 /robots.txt -> Disallow: {preview_paths[:110]}",
+                                "attack_risk_en": "Crawlers ignore disallowed entries, but attackers read /robots.txt first to map hidden admin, staging, and backup URLs.",
+                                "attack_risk_hi": "Attackers sabse pehle robots.txt padhkar chhupaye gaye admin, staging ya backup panels ki list nikalte hain.",
+                                "voice_narration_hi": f"Robots.txt file mein internal paths ({preview_paths[:40]}) mention hain, jinhe attacker map kar sakta hai.",
+                                "remediation_code": "# Do not list secret/admin routes in robots.txt; protect sensitive endpoints with auth + IP allowlist.\nUser-agent: *\nDisallow: /assets/tmp/\n",
+                                "fix_code": "# Do not list secret/admin routes in robots.txt; protect sensitive endpoints with auth + IP allowlist.",
+                            })
+                            return True
+                except Exception:
+                    pass
+                return False
+
+            async def check_sitemap_xml():
+                sm_url = urljoin(norm_url, "/sitemap.xml")
+                try:
+                    sr = await client.get(sm_url, headers=req_hdrs)
+                    if sr.status_code == 200 and "<urlset" in sr.text.lower():
+                        locs = re.findall(r"<loc>\s*(https?://[^<\s]+)\s*</loc>", sr.text[:120_000], re.I)
+                        internal_locs = [
+                            u for u in locs
+                            if any(k in u.lower() for k in ("/admin", "/staging", "/dev", "/internal", "/beta", "/test", "/api/", "/private"))
+                        ]
+                        if internal_locs:
+                            joined = ", ".join(internal_locs[:4])
+                            new_findings.append({
+                                "severity": "Info",
+                                "category": "Sitemap Internal Route Leak",
+                                "title_en": f"/sitemap.xml Indexes {len(internal_locs)} Internal / Non-Public Route(s)",
+                                "title_hi": f"/sitemap.xml mein {len(internal_locs)} internal/staging URL index ho rahe hain",
+                                "exact_location": sm_url,
+                                "masked_preview": joined[:100],
+                                "live_proof_preview": f"HTTP 200 /sitemap.xml <loc> hits: {joined[:110]}",
+                                "attack_risk_en": "Exposing staging, beta, or admin routes inside sitemap.xml feeds reconnaissance wordlists automatically.",
+                                "attack_risk_hi": "Sitemap.xml mein staging ya internal URLs daalne se search engines aur scanners unhe seedhe discover kar lete hain.",
+                                "voice_narration_hi": "Sitemap.xml ke andar kuch internal ya staging routes public list ho rahe hain; unhe exclude karein.",
+                                "remediation_code": "# Exclude internal, staging, and API endpoints from public sitemap.xml generation.",
+                                "fix_code": "# Exclude internal, staging, and API endpoints from public sitemap.xml generation.",
+                            })
+                            return True
+                except Exception:
+                    pass
+                return False
+
+            async def check_security_txt():
+                sec_url = urljoin(norm_url, "/.well-known/security.txt")
+                try:
+                    rr = await client.get(sec_url, headers=req_hdrs)
+                    body_low = rr.text.lower() if rr.status_code == 200 else ""
+                    if rr.status_code != 200 or "contact:" not in body_low:
+                        new_findings.append({
+                            "severity": "Info",
+                            "category": "Missing security.txt Disclosure Policy",
+                            "title_en": "RFC 9116 /.well-known/security.txt Vulnerability Disclosure File Missing",
+                            "title_hi": "RFC 9116 /.well-known/security.txt security contact file missing hai",
+                            "exact_location": sec_url,
+                            "masked_preview": f"HTTP {rr.status_code} (expected 200 with Contact:)",
+                            "live_proof_preview": f"GET /.well-known/security.txt returned HTTP {rr.status_code}",
+                            "attack_risk_en": "Without security.txt, ethical researchers cannot easily locate the verified security disclosure channel.",
+                            "attack_risk_hi": "security.txt na hone se ethical hackers ko bug report bhejne ka verified official channel nahi milta.",
+                            "voice_narration_hi": "RFC 9116 security.txt file website par missing hai; ek Contact email ke saath ise host karein.",
+                            "remediation_code": (
+                                "# Serve at /.well-known/security.txt (RFC 9116)\n"
+                                f"Contact: mailto:security@{host}\n"
+                                "Expires: 2027-12-31T23:59:00Z\n"
+                                "Preferred-Languages: en, hi\n"
+                            ),
+                            "fix_code": f"Contact: mailto:security@{host}\nExpires: 2027-12-31T23:59:00Z\n",
+                        })
+                        return True
+                except Exception:
+                    pass
+                return False
+
+            async def check_verbose_error_trace():
+                err_url = urljoin(norm_url, "/__kavach_404_probe_8f3a")
+                try:
+                    er = await client.get(err_url, headers=req_hdrs)
+                    snippet = er.text[:40_000]
+                    markers = (
+                        "Traceback (most recent call last)",
+                        "at Object.<anonymous>",
+                        "NullPointerException",
+                        "Fatal error:",
+                        "SQLSTATE[",
+                        "Exception Details:",
+                        "Werkzeug Debugger",
+                        "Application Trace",
+                    )
+                    hit = next((m for m in markers if m in snippet), None)
+                    if hit:
+                        idx = max(0, snippet.find(hit) - 20)
+                        proof = snippet[idx:idx + 120].replace("\n", " ")
+                        new_findings.append({
+                            "severity": "High",
+                            "category": "Verbose Stack Trace Micro-Leak",
+                            "title_en": f"Server Returns Detailed Stack Trace / Debug Output ({hit})",
+                            "title_hi": f"Error response mein backend ka exact Stack Trace leak ho raha hai ({hit})",
+                            "exact_location": err_url,
+                            "masked_preview": proof[:100],
+                            "live_proof_preview": f"HTTP {er.status_code} matched '{hit}': {proof[:100]}",
+                            "attack_risk_en": "Stack traces leak internal filesystem paths, framework versions, SQL queries, and dependency lines.",
+                            "attack_risk_hi": "Stack trace dekhkar hacker backend file paths, framework aur code lines easily padh leta hai.",
+                            "voice_narration_hi": "High risk! 404 ya error page par backend stack trace leak ho raha hai. Production debug mode turant band karein.",
+                            "remediation_code": f"# Disable framework debug mode (DEBUG=False / NODE_ENV=production) and return generic error JSON/HTML.\n{auth_fix}",
+                            "fix_code": f"# Disable framework debug mode (DEBUG=False / NODE_ENV=production).\n{auth_fix}",
+                        })
+                        return True
+                except Exception:
+                    pass
+                return False
 
             async def check_cors_reflection():
                 try:
@@ -512,10 +732,22 @@ async def run_auto_web_deep_audit(
                         continue
                 return False
 
-            cors_refl, gql_open, swagger_open = await asyncio.gather(
+            (
+                cors_refl,
+                gql_open,
+                swagger_open,
+                robots_leaked,
+                sitemap_leaked,
+                security_txt_missing,
+                verbose_err_leak,
+            ) = await asyncio.gather(
                 check_cors_reflection(),
                 check_graphql_introspection(),
                 check_swagger_routes(),
+                check_robots_txt(),
+                check_sitemap_xml(),
+                check_security_txt(),
+                check_verbose_error_trace(),
                 return_exceptions=True,
             )
 
@@ -592,6 +824,13 @@ async def run_auto_web_deep_audit(
                     "idor_open": idor_vuln_count > 0,
                     "jwt_detected": len(discovered_jwts) > 0,
                     "server_banner": bool(stack_info.get("exposed_banners")),
+                    "etag_leak": has_etag_inode,
+                    "sourcemap_leak": has_sourcemap,
+                    "weak_cache_control": weak_cache,
+                    "robots_internal": robots_leaked is True,
+                    "sitemap_internal": sitemap_leaked is True,
+                    "missing_security_txt": security_txt_missing is True,
+                    "verbose_error": verbose_err_leak is True,
                 },
             }
 
@@ -695,18 +934,36 @@ def run_auto_apk_deep_audit(
     custom_nsc_proguard = _build_custom_android_nsc_and_proguard(ext_urls, filename)
     tracker_sdks: list[str] = []
     webview_issues: list[str] = []
+    apk_sourcemap_hits: list[str] = []
+    apk_micro_flags: list[str] = []
 
     if zipfile.is_zipfile(io.BytesIO(file_bytes)):
         try:
             with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as zf:
                 sample_blobs: list[str] = []
+                manifest_ascii = ""
+                js_asset_checked = 0
                 for m in zf.namelist():
                     lm = m.lower()
+                    if lm.endswith(".map"):
+                        apk_sourcemap_hits.append(m)
+                    if (lm.startswith("assets/") or lm.endswith(".js")) and js_asset_checked < 25:
+                        if lm.endswith(".js") or lm.endswith(".html"):
+                            js_asset_checked += 1
+                            try:
+                                raw_js = zf.read(m)[:250_000]
+                                if b"sourceMappingURL=" in raw_js:
+                                    apk_sourcemap_hits.append(m)
+                            except Exception:
+                                pass
                     if lm == "androidmanifest.xml" or lm.endswith(".dex") or "libapp.so" in lm:
                         try:
                             raw = zf.read(m)[:2_500_000]
                             ascii_runs = re.findall(rb"[ -~]{5,180}", raw)
-                            sample_blobs.append("\n".join(r.decode("ascii", errors="ignore") for r in ascii_runs))
+                            decoded_chunk = "\n".join(r.decode("ascii", errors="ignore") for r in ascii_runs)
+                            sample_blobs.append(decoded_chunk)
+                            if lm == "androidmanifest.xml":
+                                manifest_ascii = decoded_chunk
                         except Exception:
                             continue
                 combined = "\n".join(sample_blobs)
@@ -719,12 +976,58 @@ def run_auto_apk_deep_audit(
                 if "setJavaScriptEnabled" in combined and "shouldOverrideUrlLoading" not in combined:
                     webview_issues.append("WebView JavaScript Enabled without URL Allowlist Guard")
 
+                # Subtle Manifest deep-link scheme / allowBackup micro-leak check
+                man_low = manifest_ascii.lower()
+                if "allowbackup" in man_low and "fullbackupcontent" not in man_low and "dataextractionrules" not in man_low:
+                    apk_micro_flags.append("allowBackup without explicit dataExtractionRules")
+                if "scheme" in man_low and "autoverify" not in man_low:
+                    apk_micro_flags.append("Custom android:scheme deep-link without autoVerify=true")
+
                 # Third-party Ad / Tracker SDK detection
                 for sig, label in AD_TRACKER_SDKS:
                     if sig in combined and label not in tracker_sdks:
                         tracker_sdks.append(label)
         except Exception:
             pass
+
+    if apk_sourcemap_hits:
+        sm_sample = ", ".join(apk_sourcemap_hits[:4])
+        findings.append({
+            "severity": "Low",
+            "category": "SourceMap Code Leak",
+            "title_en": f"Bundled JS SourceMap Exposed Inside APK ({len(apk_sourcemap_hits)} file(s))",
+            "title_hi": f"APK assets mein JavaScript SourceMap / sourceMappingURL leak mila ({len(apk_sourcemap_hits)} file)",
+            "exact_location": f"{filename} -> {apk_sourcemap_hits[0]}",
+            "masked_preview": sm_sample[:100],
+            "live_proof_preview": f"ZIP entry matched SourceMap: {sm_sample[:110]}",
+            "attack_risk_en": "Embedded .map or sourceMappingURL artifacts inside Hybrid/ReactNative/WebView assets expose readable original source code.",
+            "attack_risk_hi": "APK ke assets folder se original JS source aur internal API logic asaani se recover ho jata hai.",
+            "voice_narration_hi": f"{filename} ke assets mein JS SourceMap leak mila hai; release build mein source maps exclude karein.",
+            "remediation_code": f"# Strip *.map files from Gradle release packagingOptions / metro build\n{custom_nsc_proguard}",
+            "fix_code": f"# Strip *.map files from Gradle release packagingOptions / metro build\n{custom_nsc_proguard}",
+        })
+
+    if apk_micro_flags:
+        micro_joined = "; ".join(apk_micro_flags[:3])
+        findings.append({
+            "severity": "Info",
+            "category": "APK Deep-Link & Backup Micro-Leak",
+            "title_en": f"Manifest Deep-Link / Backup Metadata Advisory ({micro_joined[:60]})",
+            "title_hi": "Manifest mein Deep-Link scheme verification ya Backup exclusion strict nahi hai",
+            "exact_location": f"{filename} -> AndroidManifest.xml",
+            "masked_preview": micro_joined[:100],
+            "live_proof_preview": f"Manifest metadata indicators: {micro_joined[:110]}",
+            "attack_risk_en": "Unverified custom URI schemes and default cloud/adb backups can expose session tokens on rooted or shared devices.",
+            "attack_risk_hi": "Bina autoVerify wale custom deep links ya backup rules se token interception/extraction risk badh jata hai.",
+            "voice_narration_hi": f"{filename} ke Manifest mein deep-link autoVerify ya backup exclusion rules audit karne ki zaroorat hai.",
+            "remediation_code": (
+                "<application android:allowBackup=\"false\" android:dataExtractionRules=\"@xml/data_extraction_rules\">\n"
+                "  <intent-filter android:autoVerify=\"true\">...</intent-filter>\n"
+                "</application>\n\n"
+                f"{custom_nsc_proguard}"
+            ),
+            "fix_code": "<application android:allowBackup=\"false\" android:dataExtractionRules=\"@xml/data_extraction_rules\" />",
+        })
 
     if webview_issues:
         wv_text = ", ".join(webview_issues[:3])
@@ -1015,13 +1318,97 @@ def build_finding_attack_walkthrough(
     )
 
 
+def build_finding_poc_bundle(finding: dict, target_name: str, is_apk: bool = False) -> dict:
+    """Attach strictly non-destructive, read-only PoC command, live_proof_preview, and hacker_usage_hinglish."""
+    cat = str(finding.get("category") or "").strip()
+    title = str(finding.get("title_en") or "").strip()
+    loc = str(finding.get("exact_location") or target_name).strip()
+    preview = str(finding.get("live_proof_preview") or finding.get("masked_preview") or "").strip()
+    hay = f"{cat} {title} {loc}".lower()
+
+    # Extract clean HTTP(S) URL if present for safe read-only curl verification
+    url_match = re.search(r"https?://[^\s\[\]'\"><]+", loc) or re.search(r"https?://[^\s\[\]'\"><]+", str(target_name))
+    target_url = url_match.group(0) if url_match else ""
+    quoted_url = shlex.quote(target_url) if target_url else ""
+    safe_target_file = shlex.quote(str(target_name or "app.apk"))
+
+    is_binary_target = is_apk or any(ext in str(target_name).lower() for ext in (".apk", ".obb", ".aab", ".xapk")) or "classes.dex" in hay or "androidmanifest" in hay
+
+    # 1. Default live_proof_preview
+    proof = preview or f"Verified at location: {loc[:120]}"
+
+    # 2. Tailored hacker_usage_hinglish & strictly read-only safe_poc_command
+    if "etag" in hay:
+        usage = "Attacker ETag hex segments (inode-size-mtime) padhkar server OS type, internal build timestamps aur legacy filesystem layout guess kar sakta hai."
+        cmd = f"curl -sI --max-time 10 {quoted_url} | grep -i etag" if quoted_url else "# Check ETag response header with curl -sI <TARGET_URL>"
+    elif "sourcemap" in hay or ".map" in hay:
+        usage = "Hacker exposed .map URL ya sourceMappingURL download karke minified JS se poora original unencrypted source code, developer comments aur hidden API routes reconstruct kar sakta hai."
+        if is_binary_target:
+            cmd = f"unzip -l {safe_target_file} | grep -iE '\\.map$|sourceMappingURL'"
+        else:
+            base_probe = urljoin(target_url, "/") if target_url else ""
+            cmd = f"curl -sI --max-time 10 {shlex.quote(base_probe)} && curl -s --max-time 10 {quoted_url} | grep -i sourceMappingURL | head -n 5" if quoted_url else "# Verify SourceMap header passively with curl -sI"
+    elif "cache-control" in hay:
+        usage = "Cache-Control: no-store private missing hone se shared Wi-Fi proxy, CDN edge node ya browser disk cache mein user ka personal API/session data save reh sakta hai."
+        cmd = f"curl -sI --max-time 10 {quoted_url} | grep -i cache-control" if quoted_url else "# Inspect Cache-Control header via curl -sI"
+    elif "permissions-policy" in hay:
+        usage = "Permissions-Policy wildcard (*) ya absent hone par embedded third-party widgets ya scripts browser ke camera, mic aur geolocation permission surface ko abuse kar sakti hain."
+        cmd = f"curl -sI --max-time 10 {quoted_url} | grep -i permissions-policy" if quoted_url else "# Inspect Permissions-Policy header via curl -sI"
+    elif "robots.txt" in hay:
+        usage = "Hacker sabse pehle /robots.txt padhkar Disallow list mein likhe admin panels, staging APIs, debug dashboards aur backup folders ko apni recon list mein jodta hai."
+        probe = urljoin(target_url, "/robots.txt") if target_url else ""
+        cmd = f"curl -s -L --max-time 10 {shlex.quote(probe)} | head -n 30" if probe else "# Read-only check: curl -s <URL>/robots.txt"
+    elif "sitemap" in hay:
+        usage = "Sitemap.xml mein internal, dev, beta ya staging routes aane se attackers ko bina brute-force kiye poori hidden application map mil jati hai."
+        probe = urljoin(target_url, "/sitemap.xml") if target_url else ""
+        cmd = f"curl -s -L --max-time 10 {shlex.quote(probe)} | head -n 30" if probe else "# Read-only check: curl -s <URL>/sitemap.xml"
+    elif "security.txt" in hay:
+        usage = "Verified /.well-known/security.txt na hone se researchers ko genuine security contact nahi milta aur critical bugs silently report hone mein deri hoti hai."
+        probe = urljoin(target_url, "/.well-known/security.txt") if target_url else ""
+        cmd = f"curl -sI --max-time 10 {shlex.quote(probe)}" if probe else "# Read-only check: curl -sI <URL>/.well-known/security.txt"
+    elif "stack trace" in hay or "verbose" in hay or "404" in hay:
+        usage = "Error page par stack trace leak hone se attacker backend language version, exact server file path (/app/...), library versions aur query structure padh leta hai."
+        probe = urljoin(target_url, "/__kavach_404_probe_8f3a") if target_url else ""
+        cmd = f"curl -s -i --max-time 10 {shlex.quote(probe)} | head -n 25" if probe else "# Read-only error check: curl -s -i <URL>/nonexistent-probe"
+    elif "cors" in hay:
+        usage = "Arbitrary Origin reflection hone par attacker apni phishing website se victim ke logged-in session ka sensitive JSON data cross-origin read kar sakta hai."
+        cmd = f"curl -sI -H 'Origin: https://untrusted-audit-check.example' --max-time 10 {quoted_url} | grep -i access-control" if quoted_url else "# Passive Origin header check via curl -sI"
+    elif "cookie" in hay:
+        usage = "HttpOnly/Secure/SameSite missing hone par koi chhota sa third-party script session cookie padh sakta hai ya plain HTTP par network sniff kar sakta hai."
+        cmd = f"curl -sI --max-time 10 {quoted_url} | grep -i set-cookie" if quoted_url else "# Passive Set-Cookie flag inspection via curl -sI"
+    elif "banner" in hay or "server" in hay and not is_binary_target:
+        usage = "Exact Server/X-Powered-By version banner dekhkar attacker turant CVE databases mein us build ke known bugs aur default paths search karta hai."
+        cmd = f"curl -sI --max-time 10 {quoted_url} | grep -iE 'server:|x-powered-by:|via:'" if quoted_url else "# Read-only banner inspection via curl -sI"
+    elif any(k in hay for k in ("header", "hsts", "csp", "x-frame", "x-content")):
+        usage = "Security headers missing hone par browser downgrade, iframe clickjacking, MIME-sniffing ya inline script injection ke khilaf edge shield kamzor pad jati hai."
+        cmd = f"curl -sI --max-time 10 {quoted_url} | grep -iE 'strict-transport|content-security|x-frame|x-content|referrer-policy|permissions-policy'" if quoted_url else "# Inspect security headers via curl -sI"
+    elif is_binary_target or any(k in hay for k in ("apk", "manifest", "backup", "deep-link", "scheme", "webview", "pinning", "tracker")):
+        usage = "Attacker device se APK pull karke static decompilation aur Manifest/DEX strings inspection se hardcoded URLs, deep-link handlers ya backup data surface nikalta hai."
+        cmd = f"unzip -l {safe_target_file} | head -n 25"
+    elif "idor" in hay or "jwt" in hay or "auth" in hay:
+        usage = "Weak token validation ya missing object ownership checks ke zariye authenticated request mein ID/role parameter badal kar unauthorized data access kiya ja sakta hai."
+        cmd = f"curl -sI --max-time 10 {quoted_url}" if quoted_url else "# Read-only endpoint authentication header verification via curl -sI"
+    elif any(k in hay for k in ("secret", "key", ".env", ".git", "password", "token", "cloud", "s3", "firebase", "supabase")):
+        usage = "Public source/config/bundle mein bacha credential indicator dekhkar attacker unauthenticated API ya storage endpoint par access check karta hai."
+        cmd = f"curl -sI --max-time 10 {quoted_url}" if quoted_url else f"unzip -l {safe_target_file} | head -n 20" if is_binary_target else "# Verify asset exposure passively without downloading credentials"
+    else:
+        usage = "Chhota configuration ya metadata signal attacker ko initial recon blueprint deta hai jisse woh aage weak endpoints aur headers prioritize karta hai."
+        cmd = f"curl -sI --max-time 10 {quoted_url}" if quoted_url else (f"unzip -l {safe_target_file} | head -n 20" if is_binary_target else "# Verify endpoint headers passively via curl -sI")
+
+    return {
+        "hacker_usage_hinglish": str(finding.get("hacker_usage_hinglish") or usage).strip(),
+        "safe_poc_command": str(finding.get("safe_poc_command") or cmd).strip(),
+        "live_proof_preview": str(finding.get("live_proof_preview") or proof).strip()[:220],
+    }
+
+
 def enrich_findings_and_report(
     target_name: str,
     findings: list[dict],
     stack_info: dict | None = None,
     is_apk: bool = False,
 ) -> tuple[list[dict], dict]:
-    """Attach fix_code parity, attack_walkthrough, Secret-Shield (.gitignore + gitleaks), and CERT-In 6-Hour Playbook."""
+    """Attach fix_code parity, attack_walkthrough, 1% PoC bundle, Secret-Shield (.gitignore + gitleaks), and CERT-In Playbook."""
     s_info = stack_info or {"badges": []}
     badges = list(s_info.get("badges") or [])
     gitleaks_snippet = build_secret_shield_snippet()
@@ -1061,5 +1448,9 @@ def enrich_findings_and_report(
             wt_obj, wt_txt = build_finding_attack_walkthrough(f, target_name, badges)
             f["attack_walkthrough"] = wt_obj
             f["attack_walkthrough_text"] = wt_txt
+        poc = build_finding_poc_bundle(f, target_name, is_apk=is_apk)
+        f["hacker_usage_hinglish"] = poc["hacker_usage_hinglish"]
+        f["safe_poc_command"] = poc["safe_poc_command"]
+        f["live_proof_preview"] = poc["live_proof_preview"]
 
     return findings, playbook

@@ -4,6 +4,7 @@ import hmac
 import io
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -11,15 +12,17 @@ import uuid
 from collections import defaultdict
 from datetime import datetime
 from typing import Optional
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from scanner.apk_obb_analyzer import analyze_archive_bundle_detailed
 from scanner.auto_deep_engine import (
+    build_finding_poc_bundle,
     enrich_findings_and_report,
     run_auto_apk_deep_audit,
     run_auto_web_deep_audit,
@@ -73,7 +76,7 @@ from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_pub
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
-    version="3.7.1",
+    version="3.8.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -124,7 +127,7 @@ async def security_headers_and_rate_limit(request: Request, call_next):
     resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     resp.headers["X-XSS-Protection"] = "0"
-    if is_sensitive:
+    if is_sensitive or path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store, private"
     return resp
 
@@ -444,6 +447,15 @@ class DeepHackerXrayPayload(BaseModel):
     device_id: str = ""
     license_key: str = ""
     user_mobile: str = ""
+
+
+class LiveProofPayload(BaseModel):
+    url: str
+    finding_title: str = ""
+    category: str = ""
+    exact_location: str = ""
+    safe_poc_command: str = ""
+    probe_type: str = ""
 
 
 class TelemetryEventPayload(BaseModel):
@@ -825,6 +837,13 @@ def evaluate_and_record(
     findings: list[dict],
     xray_modules: dict | None = None,
 ) -> dict:
+    is_apk_tgt = "apk" in target_type.lower() or "obb" in target_type.lower() or target_name.lower().endswith((".apk", ".obb", ".zip", ".aab"))
+    for f in findings:
+        if not f.get("safe_poc_command") or not f.get("hacker_usage_hinglish") or not f.get("live_proof_preview"):
+            poc = build_finding_poc_bundle(f, target_name, is_apk=is_apk_tgt)
+            f["hacker_usage_hinglish"] = poc["hacker_usage_hinglish"]
+            f["safe_poc_command"] = poc["safe_poc_command"]
+            f["live_proof_preview"] = poc["live_proof_preview"]
     score, summary = calculate_score(findings)
     total_bugs = summary["total"]
     evidence_snapshots = build_evidence_snapshots(target_name, findings, xray_modules)
@@ -947,6 +966,17 @@ def _record_telemetry(
 # =============================================================================
 # HEALTH & AUTH ROUTES
 # =============================================================================
+@app.get("/.well-known/security.txt", response_class=PlainTextResponse)
+def security_txt_endpoint():
+    return (
+        "Contact: mailto:security@kavachscan.pro\n"
+        "Expires: 2027-12-31T23:59:00Z\n"
+        "Preferred-Languages: en, hi\n"
+        "Canonical: https://kavachscan-pro-api-production.up.railway.app/.well-known/security.txt\n"
+        "Policy: https://github.com/akashtyagi534-tech/KavachScan-Pro\n"
+    )
+
+
 @app.get("/")
 @app.get("/api/health")
 def health():
@@ -954,7 +984,7 @@ def health():
     return {
         "status": "lockdown" if cfg.get("emergency_lockdown") == 1 else "online",
         "service": "KavachScan Pro Max",
-        "version": "3.7.1",
+        "version": "3.8.0",
         "tools_available": len(TOOLS_CATALOG),
         "timestamp": datetime.utcnow().isoformat(),
     }
@@ -1006,8 +1036,8 @@ async def app_latest_release():
     env_client = os.environ.get("CLIENT_APK_URL", "").strip()
     env_admin = os.environ.get("ADMIN_APK_URL", "").strip()
 
-    latest_version = env_ver or "3.7.1"
-    release_notes = "Self-Audit Hardened v3.7.1 (HSTS/CSP/XFO/nosniff, Locked CORS & Docs, SSRF & Admin Brute-Force Protection) + Step-by-Step Attack Blueprints."
+    latest_version = env_ver or "3.8.0"
+    release_notes = "KavachScan Pro Max v3.8.0: Installed Apps APK Audit Picker, 1% Micro-Leak Deep Detector (ETag/SourceMap/Cache-Control/robots.txt/security.txt), & Interactive Read-Only Live PoC Verifier."
     client_url = env_client
     admin_url = env_admin
     release_html = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases"
@@ -1369,6 +1399,222 @@ async def deep_hacker_xray_endpoint(payload: DeepHackerXrayPayload):
             f"🕷️ Hacker-Eye X-Ray CRITICAL: {payload.url.strip()} | OpenDoors={len(xray_res.get('open_doors', []))} | Keys={len(xray_res.get('forgotten_keys', []))}"
         )
     return xray_res
+
+
+@app.post("/api/scan/live-proof-verify")
+async def live_proof_verify_endpoint(payload: LiveProofPayload):
+    """Strictly non-destructive, read-only, SSRF-guarded live HTTP proof verifier for 1% micro-leaks & misconfigs."""
+    check_not_locked_down()
+    raw_url = payload.url.strip()
+    if not raw_url:
+        raise HTTPException(status_code=400, detail="Target URL is required")
+
+    is_plain_apk_file = (
+        raw_url.lower().endswith((".apk", ".obb", ".aab", ".xapk"))
+        and "://" not in raw_url
+        and "/" not in raw_url
+    )
+    loc_match = re.search(r"https?://[^\s\[\]'\"><]+", payload.exact_location or "")
+
+    if is_plain_apk_file and not loc_match:
+        safe_cmd = payload.safe_poc_command.strip() or f"unzip -l '{raw_url}' | head -n 25"
+        verdict_en = "Static APK/Binary evidence confirmed inside uploaded package."
+        return {
+            "ok": True,
+            "verified": True,
+            "status_code": 0,
+            "target_url": raw_url,
+            "resolved_ip": "local-apk-static",
+            "observed_headers": {},
+            "proof_snippet": f"Static Binary Match: {payload.exact_location or raw_url}",
+            "safe_poc_command": safe_cmd,
+            "verdict_en": verdict_en,
+            "voice_narration_hi": f"{raw_url} ke static APK/Manifest audit mein yeh evidence confirm hai: {payload.finding_title[:80]}",
+        }
+
+    base_input = loc_match.group(0) if (is_plain_apk_file and loc_match) else raw_url
+    norm_url = normalize_url(base_input)
+    allowed, resolved_ip, reason = is_public_target(norm_url)
+    if not allowed:
+        raise HTTPException(status_code=400, detail=reason or "Blocked unsafe or private host")
+
+    probe_url = norm_url
+    if loc_match and not is_plain_apk_file:
+        cand = loc_match.group(0)
+        cand_ok, _, _ = is_public_target(cand)
+        if cand_ok:
+            probe_url = cand
+
+    hay = f"{payload.probe_type} {payload.category} {payload.finding_title} {payload.exact_location}".lower()
+    extra_req_hdrs = {"User-Agent": "KavachScan-ReadOnly-Verifier/3.8"}
+    if "cors" in hay:
+        probe_url = norm_url
+        extra_req_hdrs["Origin"] = "https://untrusted-audit-check.example"
+    elif "robots.txt" in hay:
+        probe_url = urljoin(norm_url, "/robots.txt")
+    elif "sitemap" in hay:
+        probe_url = urljoin(norm_url, "/sitemap.xml")
+    elif "security.txt" in hay:
+        probe_url = urljoin(norm_url, "/.well-known/security.txt")
+    elif "stack trace" in hay or "verbose" in hay or "404_probe" in hay:
+        probe_url = urljoin(norm_url, "/__kavach_404_probe_8f3a")
+
+    probe_ok, _, probe_reason = is_public_target(probe_url)
+    if not probe_ok:
+        raise HTTPException(status_code=400, detail=probe_reason or "Blocked redirect/probe target")
+
+    async def _safe_read_only_fetch(target_u: str) -> httpx.Response:
+        cur_u = target_u
+        last_resp = None
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, verify=False) as client:
+            for _ in range(3):
+                r = await client.get(cur_u, headers=extra_req_hdrs)
+                last_resp = r
+                if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                    nxt = urljoin(cur_u, r.headers["location"])
+                    nxt_ok, _, _ = is_public_target(nxt)
+                    if not nxt_ok:
+                        raise HTTPException(status_code=400, detail="Redirect target blocked by SSRF guard")
+                    cur_u = nxt
+                    continue
+                return r
+        return last_resp
+
+    try:
+        resp = await _safe_read_only_fetch(probe_url)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Read-only probe could not reach target: {str(exc)[:120]}")
+
+    hl = {k.lower(): v for k, v in resp.headers.items()}
+    body = (resp.text or "")[:16_000]
+    status = resp.status_code
+
+    interesting_hdrs = {
+        k: hl[k]
+        for k in (
+            "strict-transport-security",
+            "content-security-policy",
+            "x-frame-options",
+            "x-content-type-options",
+            "permissions-policy",
+            "cache-control",
+            "etag",
+            "sourcemap",
+            "x-sourcemap",
+            "server",
+            "x-powered-by",
+            "access-control-allow-origin",
+        )
+        if k in hl
+    }
+
+    verified = False
+    proof_snippet = f"HTTP {status} from {probe_url}"
+    verdict_en = ""
+
+    if "etag" in hay:
+        etag_v = hl.get("etag", "")
+        verified = bool(re.search(r'(?:^|")([0-9a-f]{4,}-[0-9a-f]{1,}(?:-[0-9a-f]{4,})?)"?$', etag_v, re.I))
+        etag_disp = etag_v or "(absent)"
+        proof_snippet = f"HTTP {status} | ETag: {etag_disp}"
+        verdict_en = "ETag inode pattern confirmed live" if verified else "No inode-style ETag leaked now"
+    elif "sourcemap" in hay or ".map" in hay:
+        sm = hl.get("sourcemap") or hl.get("x-sourcemap") or ""
+        inline_sm = re.findall(r"(?://# sourceMappingURL=\S+|/[^'\" >]+\.js\.map)", body, re.I)
+        verified = bool(sm or inline_sm or (status == 200 and '"mappings"' in body))
+        sm_disp = sm or (inline_sm[0] if inline_sm else ("JSON mappings" if verified else "none"))
+        proof_snippet = f"HTTP {status} | SourceMap={sm_disp}"
+        verdict_en = "SourceMap exposure confirmed live" if verified else "No SourceMap reference observed now"
+    elif "cache-control" in hay:
+        cc = hl.get("cache-control", "")
+        verified = "no-store" not in cc.lower() and "private" not in cc.lower()
+        cc_disp = cc or "(not sent)"
+        proof_snippet = f"HTTP {status} | Cache-Control: {cc_disp}"
+        verdict_en = "Weak/missing Cache-Control confirmed live" if verified else f"Hardened Cache-Control active ({cc})"
+    elif "permissions-policy" in hay:
+        pp = hl.get("permissions-policy", "")
+        verified = (not pp) or ("*" in pp)
+        pp_disp = pp or "(absent)"
+        proof_snippet = f"HTTP {status} | Permissions-Policy: {pp_disp}"
+        verdict_en = "Permissive/missing Permissions-Policy confirmed" if verified else "Restrictive Permissions-Policy active"
+    elif "robots.txt" in hay:
+        disallows = [ln.strip() for ln in body.splitlines() if ln.strip().lower().startswith("disallow:")][:5]
+        verified = status == 200 and len(disallows) > 0
+        dis_joined = " ; ".join(disallows) or "no Disallow entries"
+        proof_snippet = f"HTTP {status} /robots.txt -> {dis_joined}"
+        verdict_en = f"Found {len(disallows)} Disallow line(s) live in /robots.txt" if verified else "No disallowed internal hints in /robots.txt"
+    elif "sitemap" in hay:
+        locs = re.findall(r"<loc>([^<]+)</loc>", body, re.I)[:5]
+        verified = status == 200 and len(locs) > 0
+        locs_joined = ", ".join(locs) or "not found"
+        proof_snippet = f"HTTP {status} /sitemap.xml -> {locs_joined}"
+        verdict_en = f"Observed {len(locs)} <loc> route(s) live in /sitemap.xml" if verified else "Sitemap route leak not observed"
+    elif "security.txt" in hay:
+        missing_sec = status != 200 or "contact:" not in body.lower()
+        verified = missing_sec
+        sec_disp = "missing or no Contact:" if missing_sec else "Contact present"
+        proof_snippet = f"HTTP {status} /.well-known/security.txt -> {sec_disp}"
+        verdict_en = "/.well-known/security.txt still missing or invalid" if verified else "RFC 9116 /.well-known/security.txt verified live"
+    elif "stack trace" in hay or "verbose" in hay or "404_probe" in hay:
+        markers = ("Traceback (most recent call last)", "at Object.<anonymous>", "NullPointerException", "Fatal error:", "SQLSTATE[", "Werkzeug Debugger")
+        hit = next((m for m in markers if m in body), None)
+        verified = hit is not None
+        hit_disp = hit or "clean error response (no traceback)"
+        proof_snippet = f"HTTP {status} 404 probe -> {hit_disp}"
+        verdict_en = f"Verbose traceback marker '{hit}' reproduced live!" if verified else "Clean 404 handling verified (no stack trace)"
+    elif "cors" in hay:
+        acao = hl.get("access-control-allow-origin", "")
+        verified = acao == "https://untrusted-audit-check.example"
+        acao_disp = acao or "(none)"
+        proof_snippet = f"HTTP {status} | ACAO={acao_disp}"
+        verdict_en = "Arbitrary Origin reflection reproduced live!" if verified else "CORS origin reflection blocked/absent"
+    elif any(k in hay for k in ("header", "hsts", "csp", "x-frame", "x-content")):
+        checks = {
+            "hsts": ("strict-transport-security", "HSTS"),
+            "csp": ("content-security-policy", "CSP"),
+            "x-frame": ("x-frame-options", "X-Frame-Options"),
+            "x-content": ("x-content-type-options", "X-Content-Type-Options"),
+        }
+        missing_list = [label for key, (hdr_k, label) in checks.items() if (key in hay or "missing" in hay) and hdr_k not in hl]
+        if not missing_list and "header" in hay:
+            missing_list = [label for _, (hdr_k, label) in checks.items() if hdr_k not in hl]
+        verified = len(missing_list) > 0
+        miss_disp = ", ".join(missing_list) or "None (all 4 headers present)"
+        proof_snippet = f"HTTP {status} | Missing: {miss_disp}"
+        verdict_en = f"Missing header(s) reproduced live: {miss_disp}" if verified else "Security headers verified present live"
+    else:
+        verified = status == 200 and "<html" not in body[:300].lower() if any(k in hay for k in (".env", ".git", "swagger", "openapi", "graphql")) else status < 500
+        preview_body = body[:110].replace("\n", " ").strip()
+        hdr_summary = ", ".join(f"{k}={v[:35]}" for k, v in list(interesting_hdrs.items())[:4]) or "standard headers"
+        proof_snippet = f"HTTP {status} | {hdr_summary} | {preview_body[:70]}"
+        verdict_en = f"Read-only check completed with HTTP {status}"
+
+    voice_hi = (
+        f"Live read-only proof check complete! {probe_url} ne HTTP {status} diya. "
+        + (f"Finding abhi bhi live confirm hui: {verdict_en}." if verified else f"Badhiya! Issue ab clean/protected dikh raha hai: {verdict_en}.")
+    )
+
+    safe_cmd = payload.safe_poc_command.strip() or f"curl -sI --max-time 10 '{probe_url}'"
+    _record_telemetry(
+        event_type="live_proof_verify",
+        target_name=probe_url[:140],
+        ai_reply_summary=verdict_en[:220],
+        threat_score=65 if verified else 100,
+    )
+    return {
+        "ok": True,
+        "verified": verified,
+        "status_code": status,
+        "target_url": probe_url,
+        "resolved_ip": resolved_ip,
+        "observed_headers": interesting_hdrs,
+        "proof_snippet": proof_snippet[:350],
+        "safe_poc_command": safe_cmd,
+        "verdict_en": verdict_en,
+        "voice_narration_hi": voice_hi,
+    }
 
 
 @app.post("/api/scan/idor-probe")

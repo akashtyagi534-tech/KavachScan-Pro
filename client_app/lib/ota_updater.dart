@@ -19,8 +19,8 @@ class OtaState {
   final String syncedAt;
 
   const OtaState({
-    this.currentVersion = '3.1.0',
-    this.latestVersion = '3.1.0',
+    this.currentVersion = '3.8.0',
+    this.latestVersion = '3.8.0',
     this.apkUrl = '',
     this.releaseNotes = '',
     this.updateAvailable = false,

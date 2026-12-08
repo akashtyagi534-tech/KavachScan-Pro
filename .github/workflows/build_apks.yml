@@ -100,9 +100,14 @@ jobs:
               <uses-permission android:name="android.permission.RECORD_AUDIO"/>
               <uses-permission android:name="android.permission.CAMERA"/>
               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
               <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
                   <intent>
                       <action android:name="android.speech.RecognitionService"/>
                   </intent>
@@ -156,17 +161,22 @@ jobs:
           package com.kavachscan.client.kavachscan_client
 
           import android.content.Intent
+          import android.content.pm.ApplicationInfo
+          import android.content.pm.PackageManager
           import android.net.Uri
+          import android.os.Build
           import android.os.Bundle
           import android.provider.OpenableColumns
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
           import io.flutter.plugin.common.MethodChannel
           import java.io.File
+          import java.io.FileInputStream
           import java.io.FileOutputStream
 
           class MainActivity: FlutterActivity() {
               private val CHANNEL = "com.kavachscan/shared_file"
+              private val INSTALLED_APPS_CHANNEL = "com.kavachscan/installed_apps"
               private var pendingPath: String? = null
               private var methodChannel: MethodChannel? = null
 
@@ -196,6 +206,87 @@ jobs:
                           result.notImplemented()
                       }
                   }
+
+                  val appsChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, INSTALLED_APPS_CHANNEL)
+                  appsChannel.setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "getInstalledApps" -> {
+                              Thread {
+                                  try {
+                                      val list = loadInstalledUserApps()
+                                      runOnUiThread { result.success(list) }
+                                  } catch (e: Exception) {
+                                      runOnUiThread { result.error("APPS_ERR", e.message, null) }
+                                  }
+                              }.start()
+                          }
+                          "copyApkToCache" -> {
+                              val srcPath = call.argument<String>("sourceDir") ?: ""
+                              Thread {
+                                  try {
+                                      val srcFile = File(srcPath)
+                                      val outFile = File(cacheDir, "audit_installed_target.apk")
+                                      FileInputStream(srcFile).use { input ->
+                                          FileOutputStream(outFile).use { output ->
+                                              input.copyTo(output)
+                                          }
+                                      }
+                                      runOnUiThread { result.success(outFile.absolutePath) }
+                                  } catch (e: Exception) {
+                                      runOnUiThread { result.error("COPY_ERR", e.message, null) }
+                                  }
+                              }.start()
+                          }
+                          else -> result.notImplemented()
+                      }
+                  }
+              }
+
+              private fun loadInstalledUserApps(): List<Map<String, Any>> {
+                  val pm = packageManager
+                  val appInfos: List<ApplicationInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+                  } else {
+                      @Suppress("DEPRECATION")
+                      pm.getInstalledApplications(0)
+                  }
+                  val outList = mutableListOf<Map<String, Any>>()
+                  for (ai in appInfos) {
+                      if (ai.packageName == packageName) continue
+                      val isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                      val isUpdatedSystem = (ai.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                      if (isSystem && !isUpdatedSystem) continue
+                      val srcPath = ai.publicSourceDir ?: ai.sourceDir ?: ""
+                      if (srcPath.isBlank()) continue
+                      val apkFile = File(srcPath)
+                      if (!apkFile.exists()) continue
+                      val label = try {
+                          pm.getApplicationLabel(ai).toString()
+                      } catch (_: Exception) {
+                          ai.packageName
+                      }
+                      val verName = try {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                              pm.getPackageInfo(ai.packageName, PackageManager.PackageInfoFlags.of(0L)).versionName ?: "1.0"
+                          } else {
+                              @Suppress("DEPRECATION")
+                              pm.getPackageInfo(ai.packageName, 0).versionName ?: "1.0"
+                          }
+                      } catch (_: Exception) {
+                          "1.0"
+                      }
+                      outList.add(
+                          mapOf(
+                              "appName" to label,
+                              "packageName" to ai.packageName,
+                              "versionName" to verName,
+                              "sourceDir" to srcPath,
+                              "sizeBytes" to apkFile.length()
+                          )
+                      )
+                  }
+                  outList.sortBy { (it["appName"] as? String ?: "").lowercase() }
+                  return outList
               }
 
               private fun handleIncomingIntent(intent: Intent?) {

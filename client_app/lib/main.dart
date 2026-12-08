@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -445,6 +446,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   // Direct Shared APK/OBB Receiver Channel (WhatsApp / Telegram / Storage)
   static const MethodChannel _sharedFileChannel =
       MethodChannel("com.kavachscan/shared_file");
+  static const MethodChannel _installedAppsChannel =
+      MethodChannel("com.kavachscan/installed_apps");
+
+  // Live Proof Read-Only Verifier Cache
+  final Map<String, Map<String, dynamic>> _liveProofCache = {};
+  final Set<String> _verifyingProofKeys = {};
 
   // Live 500-Point Check Progress Ticker
   Timer? _chkTickerTimer;
@@ -685,6 +692,403 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       });
     } catch (e) {
       setState(() => scanError = "File Picker Error: $e");
+    }
+  }
+
+  String _formatBytesBadge(int sizeBytes) {
+    if (sizeBytes <= 0) return "APK";
+    final mb = sizeBytes / (1024 * 1024);
+    if (mb >= 1.0) return "${mb.toStringAsFixed(1)} MB";
+    return "${(sizeBytes / 1024).toStringAsFixed(0)} KB";
+  }
+
+  Future<void> _openInstalledAppsPicker() async {
+    HapticFeedback.mediumImpact();
+    setState(() => scanError = null);
+
+    if (kIsWeb || !Platform.isAndroid) {
+      showKavachSnack(
+        context,
+        widget.isHindi
+            ? "Installed Apps Picker sirf Android device par kaam karta hai."
+            : "Installed Apps Picker runs natively on Android devices.",
+      );
+      return;
+    }
+
+    String searchQuery = "";
+    bool loadingApps = true;
+    String? loadErr;
+    List<Map<String, dynamic>> installedApps = [];
+    bool kickedOff = false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          if (!kickedOff) {
+            kickedOff = true;
+            _installedAppsChannel
+                .invokeMethod<List<dynamic>>("getInstalledApps")
+                .then((raw) {
+              if (!ctx.mounted) return;
+              final parsed = <Map<String, dynamic>>[];
+              for (final item in (raw ?? const [])) {
+                if (item is Map) {
+                  parsed.add(Map<String, dynamic>.from(item));
+                }
+              }
+              setModalState(() {
+                installedApps = parsed;
+                loadingApps = false;
+              });
+            }).catchError((e) {
+              if (!ctx.mounted) return;
+              setModalState(() {
+                loadErr = "$e";
+                loadingApps = false;
+              });
+            });
+          }
+
+          final q = searchQuery.trim().toLowerCase();
+          final filtered = q.isEmpty
+              ? installedApps
+              : installedApps.where((app) {
+                  final name = (app["appName"] ?? "").toString().toLowerCase();
+                  final pkg =
+                      (app["packageName"] ?? "").toString().toLowerCase();
+                  return name.contains(q) || pkg.contains(q);
+                }).toList();
+
+          return Padding(
+            padding: EdgeInsets.only(
+              left: 12,
+              right: 12,
+              top: 24,
+              bottom: math.max(12, MediaQuery.of(ctx).viewInsets.bottom + 12),
+            ),
+            child: FrostedGlassCard(
+              padding: const EdgeInsets.all(16),
+              borderRadius: 24,
+              borderColor: kElectricEmerald,
+              child: SizedBox(
+                height: MediaQuery.of(ctx).size.height * 0.76,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: kElectricEmerald.withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: kElectricEmerald.withOpacity(0.55)),
+                          ),
+                          child: const Icon(Icons.apps_rounded,
+                              color: kElectricEmerald, size: 20),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                "Select Installed App to Audit",
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              Text(
+                                loadingApps
+                                    ? "Reading installed user packages..."
+                                    : "${filtered.length} user APK packages ready",
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: Colors.white60,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon:
+                              const Icon(Icons.close, color: Colors.white54),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      onChanged: (val) =>
+                          setModalState(() => searchQuery = val),
+                      style: const TextStyle(fontSize: 13),
+                      decoration: InputDecoration(
+                        hintText: "Search app name or package (com.example)...",
+                        hintStyle: const TextStyle(
+                            color: Colors.white38, fontSize: 12.5),
+                        prefixIcon: const Icon(Icons.search_rounded,
+                            color: kCyberCyan, size: 19),
+                        filled: true,
+                        fillColor: const Color(0xFF0A1424),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 10),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: const BorderSide(color: Colors.white12),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide(
+                              color: kCyberCyan.withOpacity(0.35)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: loadingApps
+                          ? const Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  CircularProgressIndicator(
+                                      color: kElectricEmerald),
+                                  SizedBox(height: 10),
+                                  Text(
+                                    "Scanning Android PackageManager...",
+                                    style: TextStyle(
+                                        fontSize: 12, color: Colors.white60),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : (loadErr != null
+                              ? Center(
+                                  child: Text(
+                                    "Installed Apps access blocked or failed: $loadErr",
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                        color: kAlertCrimson, fontSize: 12),
+                                  ),
+                                )
+                              : (filtered.isEmpty
+                                  ? const Center(
+                                      child: Text(
+                                        "No matching user apps found.",
+                                        style: TextStyle(
+                                            color: Colors.white54,
+                                            fontSize: 12.5),
+                                      ),
+                                    )
+                                  : ListView.separated(
+                                      itemCount: filtered.length,
+                                      separatorBuilder: (_, __) =>
+                                          const SizedBox(height: 8),
+                                      itemBuilder: (_, idx) {
+                                        final app = filtered[idx];
+                                        final appName =
+                                            (app["appName"] ?? "App")
+                                                .toString();
+                                        final pkg =
+                                            (app["packageName"] ?? "")
+                                                .toString();
+                                        final ver =
+                                            (app["versionName"] ?? "1.0")
+                                                .toString();
+                                        final sizeBytes =
+                                            (app["sizeBytes"] is int)
+                                                ? app["sizeBytes"] as int
+                                                : int.tryParse(
+                                                        "${app['sizeBytes'] ?? 0}") ??
+                                                    0;
+                                        final initial = appName.isNotEmpty
+                                            ? appName
+                                                .substring(0, 1)
+                                                .toUpperCase()
+                                            : "A";
+                                        return Container(
+                                          padding: const EdgeInsets.all(10),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF0A1424),
+                                            borderRadius:
+                                                BorderRadius.circular(14),
+                                            border: Border.all(
+                                                color: Colors.white12),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              CircleAvatar(
+                                                radius: 19,
+                                                backgroundColor:
+                                                    kElectricEmerald
+                                                        .withOpacity(0.14),
+                                                child: Text(
+                                                  initial,
+                                                  style: const TextStyle(
+                                                    color: kElectricEmerald,
+                                                    fontWeight: FontWeight.w900,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      appName,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                        fontSize: 13,
+                                                      ),
+                                                    ),
+                                                    Text(
+                                                      "$pkg • v$ver",
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontFamily: 'monospace',
+                                                        fontSize: 10.5,
+                                                        color: Colors.white60,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(height: 4),
+                                                    Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                          horizontal: 7,
+                                                          vertical: 2),
+                                                      decoration: BoxDecoration(
+                                                        color: kCyberCyan
+                                                            .withOpacity(0.14),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(8),
+                                                        border: Border.all(
+                                                            color: kCyberCyan
+                                                                .withOpacity(
+                                                                    0.4)),
+                                                      ),
+                                                      child: Text(
+                                                        _formatBytesBadge(
+                                                            sizeBytes),
+                                                        style: const TextStyle(
+                                                          color: kCyberCyan,
+                                                          fontSize: 10,
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              FilledButton(
+                                                style: FilledButton.styleFrom(
+                                                  backgroundColor:
+                                                      kElectricEmerald,
+                                                  foregroundColor: Colors.black,
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                      horizontal: 11,
+                                                      vertical: 8),
+                                                ),
+                                                onPressed: () async {
+                                                  Navigator.pop(ctx);
+                                                  await _auditSelectedInstalledApp(
+                                                      app);
+                                                },
+                                                child: const Text(
+                                                  "Audit Now",
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w900,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                      },
+                                    ))),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _auditSelectedInstalledApp(Map<String, dynamic> app) async {
+    final appName = (app["appName"] ?? "InstalledApp").toString();
+    final pkg = (app["packageName"] ?? "com.installed.app")
+        .toString()
+        .replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final ver = (app["versionName"] ?? "1.0")
+        .toString()
+        .replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final sourceDir = (app["sourceDir"] ?? "").toString();
+
+    if (sourceDir.isEmpty) {
+      setState(() => scanError = "APK path unavailable for $appName.");
+      return;
+    }
+
+    if (mounted) {
+      showKavachSnack(
+        context,
+        widget.isHindi
+            ? "$appName ka APK audit start ho raha hai..."
+            : "Loading $appName APK for 500-Check X-Ray...",
+      );
+    }
+
+    try {
+      Uint8List bytes;
+      try {
+        bytes = await File(sourceDir).readAsBytes();
+      } catch (_) {
+        final cachedPath = await _installedAppsChannel.invokeMethod<String>(
+          "copyApkToCache",
+          {"sourceDir": sourceDir},
+        );
+        if (cachedPath == null || cachedPath.isEmpty) {
+          throw Exception("Unable to read installed APK bytes.");
+        }
+        bytes = await File(cachedPath).readAsBytes();
+      }
+
+      final digest = sha256.convert(bytes).toString();
+      final sizeMb =
+          double.parse((bytes.length / (1024 * 1024)).toStringAsFixed(2));
+      setState(() {
+        activeActionCard = 'APK_OBB';
+        selectedFileName = "${pkg}_v$ver.apk";
+        selectedFileBytes = bytes;
+        selectedFileSizeMb = sizeMb;
+        selectedFileSha256 = digest;
+      });
+      await runDeepBinaryScan();
+    } catch (e) {
+      if (mounted) {
+        setState(() => scanError = "Installed App APK read failed: $e");
+      }
     }
   }
 
@@ -1138,7 +1542,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             });
           }
 
-          if (lower.endsWith(".json") ||
+          if (lower.endsWith(".map") ||
+              lower.endsWith(".js") ||
+              lower.endsWith(".json") ||
               lower.endsWith(".xml") ||
               lower.endsWith(".properties") ||
               lower.endsWith(".env") ||
@@ -1146,6 +1552,22 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             final raw = file.content as List<int>;
             final text = String.fromCharCodes(
                 raw.take(math.min(raw.length, 400000)).where((c) => c >= 32 && c <= 126));
+            if (lower.endsWith(".map") || text.contains("sourceMappingURL=")) {
+              findings.add({
+                "severity": "Low",
+                "category": "SourceMap Code Leak",
+                "title_en": "Bundled JS SourceMap Exposed Inside APK ($entryName)",
+                "title_hi": "APK assets mein JavaScript SourceMap leak mila ($entryName)",
+                "exact_location": "$fname -> $entryName",
+                "masked_preview": entryName,
+                "live_proof_preview": "APK ZIP Entry: $entryName",
+                "attack_risk_en":
+                    "Bundled .map / sourceMappingURL exposes unminified JS source code.",
+                "attack_risk_hi":
+                    "SourceMap se original frontend JS code aur hidden routes padhe ja sakte hain.",
+                "remediation_code": "# Exclude *.map assets in release Gradle build",
+              });
+            }
             final secrets = _scanTextForRealSecrets(text, "$fname -> $entryName");
             secretCount += secrets.length;
             findings.addAll(secrets);
@@ -1180,6 +1602,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       final apkWts = _buildOfflineStackWalkthroughs(apkBadges, fname);
       for (final f in findings) {
         f["attack_walkthrough"] ??= _buildOfflineFindingWalkthrough(f, fname);
+        f["hacker_usage_hinglish"] ??=
+            "Attacker APK unpack karke Manifest flags, DEX strings aur embedded assets se API endpoints aur weak protections dhoondhta hai.";
+        f["safe_poc_command"] ??= "unzip -l \"$fname\" | head -n 25";
+        f["live_proof_preview"] ??=
+            (f["masked_preview"] ?? f["exact_location"] ?? fname).toString();
       }
       final scanData = <String, dynamic>{
         "target_name": fname,
@@ -1834,6 +2261,72 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     );
   }
 
+  String _findingProofKey(Map<String, dynamic> f) =>
+      "${f['category'] ?? ''}_${f['title_en'] ?? ''}_${f['exact_location'] ?? ''}";
+
+  Future<void> _verifyLiveProof(
+    Map<String, dynamic> f, {
+    StateSetter? modalSetState,
+  }) async {
+    final key = _findingProofKey(f);
+    if (_verifyingProofKeys.contains(key)) return;
+    HapticFeedback.selectionClick();
+    if (mounted) {
+      setState(() => _verifyingProofKeys.add(key));
+    }
+    modalSetState?.call(() {});
+
+    String target = (result?["target_name"] ?? urlCtrl.text).toString().trim();
+    final exactLoc = (f["exact_location"] ?? "").toString();
+    final locUrlMatch =
+        RegExp(r'https?://[^\s\[\]"\x27><]+').firstMatch(exactLoc);
+    if (target.isEmpty && locUrlMatch != null) {
+      target = locUrlMatch.group(0)!;
+    }
+
+    try {
+      final res = await http
+          .post(
+            Uri.parse("${widget.apiBase}/api/scan/live-proof-verify"),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode({
+              "url": target,
+              "finding_title": (f["title_en"] ?? f["title_hi"] ?? "").toString(),
+              "category": (f["category"] ?? "").toString(),
+              "exact_location": exactLoc,
+              "safe_poc_command": (f["safe_poc_command"] ?? "").toString(),
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (mounted) {
+        setState(() {
+          _verifyingProofKeys.remove(key);
+          _liveProofCache[key] = data;
+        });
+      }
+      modalSetState?.call(() {});
+      final narr = (data["voice_narration_hi"] ?? "").toString();
+      if (narr.isNotEmpty) {
+        unawaited(_voice.speak(narr));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _verifyingProofKeys.remove(key);
+          _liveProofCache[key] = {
+            "ok": false,
+            "verified": false,
+            "verdict_en": "Proof verifier check error: $e",
+            "proof_snippet": "$e",
+          };
+        });
+      }
+      modalSetState?.call(() {});
+    }
+  }
+
   void showFixCodeModal(Map<String, dynamic> f) {
     HapticFeedback.mediumImpact();
     final hi = widget.isHindi;
@@ -1851,162 +2344,323 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         ? Map<String, dynamic>.from(wtRaw)
         : _buildOfflineFindingWalkthrough(
             f, (result?["target_name"] ?? "Target").toString());
+    final hackerUsage = (f["hacker_usage_hinglish"] ?? "").toString();
+    final safeCmd = (f["safe_poc_command"] ?? "").toString();
+    final liveProof =
+        (f["live_proof_preview"] ?? f["masked_preview"] ?? "").toString();
+    final proofKey = _findingProofKey(f);
 
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: FrostedGlassCard(
-          padding: const EdgeInsets.all(20),
-          borderColor: kElectricEmerald,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(ctx).size.height * 0.82),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final isChecking = _verifyingProofKeys.contains(proofKey);
+          final verifiedRes = _liveProofCache[proofKey];
+          return Padding(
+            padding: const EdgeInsets.all(16),
+            child: FrostedGlassCard(
+              padding: const EdgeInsets.all(20),
+              borderColor: kElectricEmerald,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.terminal_rounded,
-                          color: kElectricEmerald),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          hi
-                              ? "Attack Blueprint & Auto-Fix Patch"
-                              : "Attack Blueprint & Contextual Fix",
-                          style: const TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w800,
-                            color: kElectricEmerald,
+                      Row(
+                        children: [
+                          const Icon(Icons.terminal_rounded,
+                              color: kElectricEmerald),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              hi
+                                  ? "Attack Blueprint & Auto-Fix Patch"
+                                  : "Attack Blueprint & Contextual Fix",
+                              style: const TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w800,
+                                color: kElectricEmerald,
+                              ),
+                            ),
                           ),
+                          IconButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            icon:
+                                const Icon(Icons.close, color: Colors.white54),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        "$cat • $title",
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12.5,
+                            color: kCyberCyan),
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0A1424),
+                          borderRadius: BorderRadius.circular(12),
+                          border:
+                              Border.all(color: kAlertOrange.withOpacity(0.55)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              "⚡ Attack Blueprint (Kaise Overpass Hoga)",
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 11.5,
+                                color: kAlertOrange,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              "Step 1 (Entry Point): ${wt['step_1_entry'] ?? ''}",
+                              style: const TextStyle(
+                                  fontSize: 11, color: Colors.white70),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              "Step 2 (Kaise Overpass / Bypass Hoga): ${wt['step_2_overpass'] ?? ''}",
+                              style: const TextStyle(
+                                  fontSize: 11, color: Color(0xFFFCA5A5)),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              "Step 3 (Final Impact): ${wt['step_3_impact'] ?? ''}",
+                              style: const TextStyle(
+                                  fontSize: 11, color: Colors.white70),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              "Step 4 (Kaise Lock Karein): ${wt['step_4_lock'] ?? ''}",
+                              style: const TextStyle(
+                                  fontSize: 11, color: kElectricEmerald),
+                            ),
+                          ],
                         ),
                       ),
-                      IconButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        icon: const Icon(Icons.close, color: Colors.white54),
-                      ),
-                    ],
-                  ),
-                  Text(
-                    "$cat • $title",
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12.5,
-                        color: kCyberCyan),
-                  ),
-                  const SizedBox(height: 10),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(11),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0A1424),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: kAlertOrange.withOpacity(0.55)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          "⚡ Attack Blueprint (Kaise Overpass Hoga)",
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 11.5,
-                            color: kAlertOrange,
+                      if (hackerUsage.isNotEmpty ||
+                          safeCmd.isNotEmpty ||
+                          liveProof.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(11),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF081421),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: kCyberCyan.withOpacity(0.45)),
                           ),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          "Step 1 (Entry Point): ${wt['step_1_entry'] ?? ''}",
-                          style: const TextStyle(
-                              fontSize: 11, color: Colors.white70),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          "Step 2 (Kaise Overpass / Bypass Hoga): ${wt['step_2_overpass'] ?? ''}",
-                          style: const TextStyle(
-                              fontSize: 11, color: Color(0xFFFCA5A5)),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          "Step 3 (Final Impact): ${wt['step_3_impact'] ?? ''}",
-                          style: const TextStyle(
-                              fontSize: 11, color: Colors.white70),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          "Step 4 (Kaise Lock Karein): ${wt['step_4_lock'] ?? ''}",
-                          style: const TextStyle(
-                              fontSize: 11, color: kElectricEmerald),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      "🔍 1% Micro-Leak Proof & Read-Only PoC",
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 11.5,
+                                        color: kCyberCyan,
+                                      ),
+                                    ),
+                                  ),
+                                  OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: kCyberCyan,
+                                      side:
+                                          const BorderSide(color: kCyberCyan),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 4),
+                                      minimumSize: Size.zero,
+                                    ),
+                                    onPressed: isChecking
+                                        ? null
+                                        : () => _verifyLiveProof(
+                                              f,
+                                              modalSetState: setModalState,
+                                            ),
+                                    icon: isChecking
+                                        ? const SizedBox(
+                                            width: 11,
+                                            height: 11,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 1.6,
+                                              color: kCyberCyan,
+                                            ),
+                                          )
+                                        : const Icon(Icons.verified_outlined,
+                                            size: 13),
+                                    label: Text(
+                                      isChecking
+                                          ? "Checking..."
+                                          : "Test / Verify Live Proof",
+                                      style: const TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (hackerUsage.isNotEmpty) ...[
+                                const SizedBox(height: 5),
+                                Text(
+                                  "How Attacker Uses This: $hackerUsage",
+                                  style: const TextStyle(
+                                      fontSize: 11, color: Colors.white70),
+                                ),
+                              ],
+                              if (liveProof.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  "Proof Preview: $liveProof",
+                                  style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 10.5,
+                                      color: Color(0xFFFDE68A)),
+                                ),
+                              ],
+                              if (safeCmd.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                GestureDetector(
+                                  onTap: () {
+                                    Clipboard.setData(
+                                        ClipboardData(text: safeCmd));
+                                    showKavachSnack(
+                                        ctx, "Read-Only PoC Command Copied ✅");
+                                  },
+                                  child: Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF04070C),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border:
+                                          Border.all(color: Colors.white12),
+                                    ),
+                                    child: Text(
+                                      "\$ $safeCmd  (Tap to copy)",
+                                      style: const TextStyle(
+                                        fontFamily: 'monospace',
+                                        fontSize: 10,
+                                        color: kElectricEmerald,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (verifiedRes != null) ...[
+                                const SizedBox(height: 6),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: (verifiedRes["verified"] == true
+                                            ? kAlertOrange
+                                            : kElectricEmerald)
+                                        .withOpacity(0.12),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: (verifiedRes["verified"] == true
+                                              ? kAlertOrange
+                                              : kElectricEmerald)
+                                          .withOpacity(0.6),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    "${verifiedRes['verified'] == true ? 'LIVE VERIFIED' : 'PROTECTED / CLEAN'}: ${verifiedRes['proof_snippet'] ?? verifiedRes['verdict_en'] ?? ''}",
+                                    style: TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 10,
+                                      color: verifiedRes["verified"] == true
+                                          ? const Color(0xFFFED7AA)
+                                          : kElectricEmerald,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF04070C),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: const Color(0x6600F5A0)),
-                    ),
-                    child: SelectableText(
-                      fixCode,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 11.5,
-                        color: kElectricEmerald,
-                        height: 1.42,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: kElectricEmerald,
-                            foregroundColor: Colors.black,
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF04070C),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0x6600F5A0)),
+                        ),
+                        child: SelectableText(
+                          fixCode,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                            color: kElectricEmerald,
+                            height: 1.42,
                           ),
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: fixCode));
-                            Navigator.pop(ctx);
-                            showKavachSnack(context, "Fix Code Copied ✅");
-                          },
-                          child: const Text("Copy Fix Code",
-                              style: TextStyle(fontWeight: FontWeight.w800)),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: kCyberCyan,
-                          side: const BorderSide(color: kCyberCyan),
-                        ),
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          askAiSecurityCopilot(
-                            presetQuestion:
-                                "$title ($cat) ko hacker kaise bypass/overpass kar sakta hai aur exact lock fix explain karo.",
-                            autoSpeak: true,
-                          );
-                        },
-                        icon: const Icon(Icons.volume_up_rounded, size: 17),
-                        label: const Text("Voice AI"),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: kElectricEmerald,
+                                foregroundColor: Colors.black,
+                              ),
+                              onPressed: () {
+                                Clipboard.setData(ClipboardData(text: fixCode));
+                                Navigator.pop(ctx);
+                                showKavachSnack(context, "Fix Code Copied ✅");
+                              },
+                              child: const Text("Copy Fix Code",
+                                  style:
+                                      TextStyle(fontWeight: FontWeight.w800)),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: kCyberCyan,
+                              side: const BorderSide(color: kCyberCyan),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              askAiSecurityCopilot(
+                                presetQuestion:
+                                    "$title ($cat) mein 1% micro-leak attacker kaise use karta hai, live proof kya dikh raha hai, aur exact fix code kya lagayein?",
+                                autoSpeak: true,
+                              );
+                            },
+                            icon: const Icon(Icons.volume_up_rounded, size: 17),
+                            label: const Text("Voice AI"),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -2406,6 +3060,22 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                       pw.Text(
                           _pdfAscii("Step 4 (Lock): ${wt['step_4_lock']}"),
                           style: const pw.TextStyle(fontSize: 8.5)),
+                      if ((f["hacker_usage_hinglish"] ?? "")
+                          .toString()
+                          .isNotEmpty)
+                        pw.Text(
+                            _pdfAscii(
+                                "How Attacker Uses This: ${f['hacker_usage_hinglish']}"),
+                            style: const pw.TextStyle(fontSize: 8)),
+                      if ((f["live_proof_preview"] ?? "").toString().isNotEmpty)
+                        pw.Text(
+                            _pdfAscii("Proof: ${f['live_proof_preview']}"),
+                            style: const pw.TextStyle(fontSize: 8)),
+                      if ((f["safe_poc_command"] ?? "").toString().isNotEmpty)
+                        pw.Text(
+                            _pdfAscii("Safe PoC: ${f['safe_poc_command']}"),
+                            style: pw.TextStyle(
+                                fontSize: 7.5, font: pw.Font.courier())),
                       if (fix.isNotEmpty)
                         pw.Text(
                           _pdfAscii("Fix Patch:\n${fix.length > 500 ? fix.substring(0, 500) : fix}"),
@@ -2730,7 +3400,30 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             ),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: kElectricEmerald,
+              backgroundColor: const Color(0xFF0A1424),
+              side: BorderSide(color: kElectricEmerald.withOpacity(0.65)),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+            ),
+            onPressed: scanning ? null : _openInstalledAppsPicker,
+            icon: const Icon(Icons.apps_rounded, size: 19),
+            label: Text(
+              hi
+                  ? "Installed Apps Audit (Device APK Picker)"
+                  : "Installed Apps Audit (Pick Any App APK)",
+              style:
+                  const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
 
         if (activeActionCard == 'APK_OBB')
           _buildApkObbDropzoneCapsule(hi)
@@ -3375,6 +4068,18 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 ),
               ),
               TextButton.icon(
+                onPressed: _openInstalledAppsPicker,
+                icon: const Icon(Icons.apps_rounded,
+                    size: 16, color: kElectricEmerald),
+                label: const Text(
+                  "Installed Apps",
+                  style: TextStyle(
+                      color: kElectricEmerald,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11.5),
+                ),
+              ),
+              TextButton.icon(
                 onPressed: pickBinaryFile,
                 icon: const Icon(Icons.folder_open_rounded,
                     size: 16, color: kCyberCyan),
@@ -3383,7 +4088,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   style: const TextStyle(
                       color: kCyberCyan,
                       fontWeight: FontWeight.bold,
-                      fontSize: 12),
+                      fontSize: 11.5),
                 ),
               ),
             ],
@@ -4690,6 +5395,13 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         ? Map<String, dynamic>.from(wtRaw)
         : _buildOfflineFindingWalkthrough(
             f, (result?["target_name"] ?? "Target").toString());
+    final hackerUsage = (f["hacker_usage_hinglish"] ?? "").toString();
+    final safeCmd = (f["safe_poc_command"] ?? "").toString();
+    final liveProof =
+        (f["live_proof_preview"] ?? f["masked_preview"] ?? "").toString();
+    final proofKey = _findingProofKey(f);
+    final isCheckingProof = _verifyingProofKeys.contains(proofKey);
+    final liveProofRes = _liveProofCache[proofKey];
 
     return FrostedGlassCard(
       padding: EdgeInsets.zero,
@@ -4793,6 +5505,124 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                         ],
                       ),
                     ),
+                    if (hackerUsage.isNotEmpty ||
+                        safeCmd.isNotEmpty ||
+                        liveProof.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF081421),
+                          borderRadius: BorderRadius.circular(10),
+                          border:
+                              Border.all(color: kCyberCyan.withOpacity(0.35)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    "🔍 How Attacker Uses This (1% Proof & PoC)",
+                                    style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: kCyberCyan),
+                                  ),
+                                ),
+                                InkWell(
+                                  onTap: isCheckingProof
+                                      ? null
+                                      : () => _verifyLiveProof(f),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: kCyberCyan.withOpacity(0.14),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                          color: kCyberCyan.withOpacity(0.65)),
+                                    ),
+                                    child: Text(
+                                      isCheckingProof
+                                          ? "Verifying..."
+                                          : "Test / Verify Live Proof",
+                                      style: const TextStyle(
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: kCyberCyan),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (hackerUsage.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                hackerUsage,
+                                style: const TextStyle(
+                                    fontSize: 10.5,
+                                    color: Colors.white70,
+                                    height: 1.3),
+                              ),
+                            ],
+                            if (liveProof.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                "Proof: $liveProof",
+                                style: const TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 10,
+                                    color: Color(0xFFFDE68A)),
+                              ),
+                            ],
+                            if (safeCmd.isNotEmpty) ...[
+                              const SizedBox(height: 5),
+                              GestureDetector(
+                                onTap: () {
+                                  Clipboard.setData(
+                                      ClipboardData(text: safeCmd));
+                                  showKavachSnack(
+                                      context, "Safe PoC Command Copied ✅");
+                                },
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 7, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF04070C),
+                                    borderRadius: BorderRadius.circular(7),
+                                    border: Border.all(color: Colors.white12),
+                                  ),
+                                  child: Text(
+                                    "\$ $safeCmd  (Tap to copy)",
+                                    style: const TextStyle(
+                                        fontFamily: 'monospace',
+                                        fontSize: 9.5,
+                                        color: kElectricEmerald),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (liveProofRes != null) ...[
+                              const SizedBox(height: 5),
+                              Text(
+                                "${liveProofRes['verified'] == true ? 'LIVE CONFIRMED' : 'CLEAN/FIXED'}: ${liveProofRes['proof_snippet'] ?? liveProofRes['verdict_en'] ?? ''}",
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 9.5,
+                                  color: liveProofRes["verified"] == true
+                                      ? const Color(0xFFFED7AA)
+                                      : kElectricEmerald,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
