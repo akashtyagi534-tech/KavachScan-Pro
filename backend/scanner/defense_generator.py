@@ -955,3 +955,178 @@ def generate_quotation_invoice_pdf(
     c.save()
     buf.seek(0)
     return buf.read()
+
+
+def _wrap_pdf_lines(text: str, font_name: str, font_size: float, max_width: float) -> list[str]:
+    from reportlab.lib.utils import simpleSplit
+    out: list[str] = []
+    for raw_line in (text or "").replace("\r", "").split("\n"):
+        clean = raw_line.replace("₹", "Rs. ").replace("•", "-")
+        if not clean.strip():
+            out.append("")
+            continue
+        out.extend(simpleSplit(clean, font_name, font_size, max_width))
+    return out
+
+
+def generate_full_audit_pdf(
+    target_name: str,
+    target_type: str,
+    security_score: int,
+    findings: list[dict],
+    tech_stack_badges: list[str] | None = None,
+    tech_stack_walkthroughs: list[dict] | None = None,
+    certin_playbook: dict | None = None,
+    agency_name: str = "KavachScan Cyber Consultancy",
+    agency_contact: str = "security@kavachscan.pro",
+    agency_tagline: str = "Authorized App & Web Security Review",
+) -> bytes:
+    """Complete White-Label Multi-Section Full Audit PDF (Stack Walkthroughs, Vulnerabilities, Fixes & CERT-In Playbook)."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    w, h = A4
+    left = 40
+    content_w = w - 80
+
+    badges = [str(b) for b in (tech_stack_badges or []) if str(b).strip()]
+    stack_wts = list(tech_stack_walkthroughs or [])
+    f_list = list(findings or [])
+    crit = sum(1 for f in f_list if f.get("severity") == "Critical")
+    high = sum(1 for f in f_list if f.get("severity") == "High")
+    med = sum(1 for f in f_list if f.get("severity") == "Medium")
+    low = sum(1 for f in f_list if f.get("severity") == "Low")
+    info_cnt = sum(1 for f in f_list if f.get("severity") == "Info")
+
+    # Header / Cover Banner
+    c.setFillColor(colors.HexColor("#06090F"))
+    c.rect(0, h - 148, w, 148, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#00F5A0"))
+    c.setFont("Helvetica-Bold", 17)
+    c.drawString(left, h - 38, f"{agency_name[:38]} - Full Cyber-Audit Report")
+    c.setFillColor(colors.HexColor("#00D9F5"))
+    c.setFont("Helvetica", 9.5)
+    c.drawString(left, h - 56, f"{agency_tagline[:55]} | Contact: {agency_contact[:38]}")
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(left, h - 80, f"Target: {target_name[:58]} ({target_type})")
+    c.drawString(left, h - 98, f"Cyber Health Score: {security_score}/100  |  Date UTC: {datetime.utcnow().strftime('%Y-%m-%d %H:%M')}")
+    c.setFillColor(colors.HexColor("#FACC15"))
+    c.setFont("Helvetica", 9)
+    stack_str = ", ".join(badges[:6]) if badges else "Standard HTTP / Binary Stack"
+    c.drawString(left, h - 118, f"Detected Tech Stack: {stack_str[:76]}")
+    seal_hex = hashlib.sha256(f"{target_name}|{security_score}|{agency_name}".encode("utf-8")).hexdigest()[:24]
+    c.setFillColor(colors.HexColor("#00F5A0"))
+    c.drawString(left, h - 135, f"Digital Seal SHA-256: {seal_hex}  |  Summary: Crit={crit} High={high} Med={med} Low={low} Info={info_cnt}")
+
+    y = h - 172
+
+    def ensure_space(needed: float):
+        nonlocal y
+        if y < needed:
+            c.showPage()
+            y = h - 48
+
+    def draw_section_title(title: str, hex_color: str = "#0F172A"):
+        nonlocal y
+        ensure_space(80)
+        c.setFillColor(colors.HexColor(hex_color))
+        c.rect(left, y - 4, content_w, 18, fill=1, stroke=0)
+        c.setFillColor(colors.HexColor("#00F5A0"))
+        c.setFont("Helvetica-Bold", 10.5)
+        c.drawString(left + 6, y + 1, title)
+        y -= 20
+
+    def draw_wrapped(text: str, font_name: str = "Helvetica", size: float = 8.8, color_hex: str = "#1F2937", indent: float = 0, step: float = 11.5):
+        nonlocal y
+        lines = _wrap_pdf_lines(text, font_name, size, content_w - indent - 6)
+        c.setFont(font_name, size)
+        c.setFillColor(colors.HexColor(color_hex))
+        for ln in lines:
+            ensure_space(45)
+            c.setFont(font_name, size)
+            c.setFillColor(colors.HexColor(color_hex))
+            c.drawString(left + indent, y, ln)
+            y -= step
+
+    # Section 1: Executive Summary
+    draw_section_title("1. EXECUTIVE SECURITY SUMMARY & FINANCIAL IMPACT")
+    inr_band = "Rs. 15 Lakh - Rs. 1.2 Crore+" if (crit + high) > 0 else "Rs. 2 Lakh - Rs. 6 Lakh"
+    draw_wrapped(
+        f"Audited Asset: {target_name} ({target_type}) scored {security_score}/100 with {len(f_list)} total findings "
+        f"({crit} Critical, {high} High, {med} Medium, {low} Low). Estimated breach/compliance exposure: {inr_band}.",
+        font_name="Helvetica",
+        size=9.2,
+    )
+    y -= 6
+
+    # Section 2: Tech Stack Attack & Overpass Blueprints
+    if stack_wts:
+        draw_section_title("2. DETECTED TECH STACK & WAF BYPASS / OVERPASS BLUEPRINTS")
+        for st in stack_wts[:6]:
+            ensure_space(90)
+            draw_wrapped(f"[{st.get('badge', 'Stack')}] Attack & Bypass Blueprint:", font_name="Helvetica-Bold", size=9.5, color_hex="#0369A1")
+            draw_wrapped(f"Step 1 (Entry Point): {st.get('step_1_entry', '')}", size=8.6, indent=8)
+            draw_wrapped(f"Step 2 (Kaise Overpass Hoga): {st.get('step_2_overpass', '')}", size=8.6, color_hex="#991B1B", indent=8)
+            draw_wrapped(f"Step 3 (Final Impact): {st.get('step_3_impact', '')}", size=8.6, indent=8)
+            draw_wrapped(f"Step 4 (Kaise Lock Karein): {st.get('step_4_lock', '')}", size=8.6, color_hex="#065F46", indent=8)
+            fix_s = str(st.get("fix_code") or "").strip()
+            if fix_s:
+                draw_wrapped(f"Fix Snippet:\n{fix_s}", font_name="Courier", size=7.8, color_hex="#065F46", indent=12, step=10)
+            y -= 6
+
+    # Section 3: All Vulnerabilities with Walkthrough + Exact Copyable Fix Code
+    draw_section_title("3. DETAILED VULNERABILITIES, ATTACK WALKTHROUGH & COPYABLE FIX PATCHES")
+    if not f_list:
+        draw_wrapped("PASSED: Zero active security exposures detected during automated audit.", font_name="Helvetica-Bold", size=10, color_hex="#059669")
+    else:
+        for idx, f in enumerate(f_list[:35], start=1):
+            ensure_space(100)
+            sev = str(f.get("severity", "Medium")).upper()
+            sev_hex = "#DC2626" if "CRIT" in sev else ("#D97706" if "HIGH" in sev else ("#0284C7" if "INFO" in sev else "#4B5563"))
+            title_t = str(f.get("title_en") or f.get("title_hi") or "Security Finding")
+            draw_wrapped(f"{idx}. [{sev}] {title_t}", font_name="Helvetica-Bold", size=9.5, color_hex=sev_hex)
+            draw_wrapped(f"Location: {str(f.get('exact_location', target_name))}", size=8.4, indent=8, color_hex="#374151")
+            wt = f.get("attack_walkthrough") if isinstance(f.get("attack_walkthrough"), dict) else {}
+            if wt:
+                draw_wrapped(f"Step 1 (Entry): {wt.get('step_1_entry', '')}", size=8.4, indent=8)
+                draw_wrapped(f"Step 2 (Bypass/Overpass): {wt.get('step_2_overpass', '')}", size=8.4, indent=8, color_hex="#991B1B")
+                draw_wrapped(f"Step 3 (Impact): {wt.get('step_3_impact', '')}", size=8.4, indent=8)
+                draw_wrapped(f"Step 4 (Lock): {wt.get('step_4_lock', '')}", size=8.4, indent=8, color_hex="#065F46")
+            else:
+                draw_wrapped(f"Risk: {str(f.get('attack_risk_en') or f.get('attack_risk_hi') or '')}", size=8.4, indent=8)
+            fix_txt = str(f.get("fix_code") or f.get("remediation_code") or "").strip()
+            if fix_txt:
+                draw_wrapped("Copyable Fix Patch:", font_name="Helvetica-Bold", size=8.4, indent=8, color_hex="#065F46")
+                draw_wrapped(fix_txt[:900], font_name="Courier", size=7.6, indent=12, color_hex="#064E3B", step=9.5)
+            y -= 8
+
+    # Section 4: CERT-In 6-Hour Playbook
+    draw_section_title("4. CERT-IN 6-HOUR INCIDENT RESPONSE PLAYBOOK (INDIA COMPLIANCE)")
+    pb_text = ""
+    if isinstance(certin_playbook, dict):
+        pb_text = str(certin_playbook.get("playbook_text") or "")
+    if not pb_text:
+        pb_text = (
+            f"Target: {target_name}\n"
+            "1. [T+00m] Revoke & rotate leaked keys/JWT secrets; close /.env, /.git, open GraphQL/CORS.\n"
+            "2. [T+60m] Enforce HS256 JWT + ownership RBAC locks across all API routes.\n"
+            "3. [T+120m] Archive reverse-proxy/WAF/auth logs into immutable storage (>=180 days per CERT-In).\n"
+            "4. [T+240m] Notify incident@cert-in.org.in within 6 hours if unauthorized access occurred.\n"
+            "5. [T+360m] Enable gitleaks pre-commit hook and run verification re-scan."
+        )
+    draw_wrapped(pb_text, size=8.5, indent=6, color_hex="#111827")
+
+    # Agency Signature Footer
+    ensure_space(60)
+    c.setFillColor(colors.HexColor("#06090F"))
+    c.rect(left, 28, content_w, 36, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#00F5A0"))
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(left + 10, 48, f"VERIFIED BY {agency_name[:38]}  |  Contact: {agency_contact[:34]}")
+    c.setFillColor(colors.HexColor("#00D9F5"))
+    c.setFont("Helvetica", 8)
+    c.drawString(left + 10, 35, f"Digital Audit Seal SHA-256: {seal_hex}  •  Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}")
+
+    c.save()
+    buf.seek(0)
+    return buf.read()

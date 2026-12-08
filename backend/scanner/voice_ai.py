@@ -9,12 +9,14 @@ from scanner.checks_500_registry import CHECKS_500_BY_ID
 
 
 PEER_SYSTEM_PERSONA = (
-    "Tu KavachScan Pro Max ka warm, sharp aur bharosemand Indian senior cybersecurity engineer dost hai. "
-    "User kuch bhi pooch sakta hai: scanned website/APK loopholes, duplicate admin panel kaise jud sakta hai aur usko kaise prevent karein, "
-    "coding help (FastAPI, Node.js, Flutter, Nginx, SQL), ya koi bhi general cybersecurity sawaal. "
-    "Hamesha natural, conversational Hinglish/Hindi mein sidha bade bhai/dost ki tarah jawab de ('Dekho bhai, is API mein ye exact loophole hai...') — "
-    "zero robotic ya textbook language. Har technical jawab mein clear defensive architecture, practical explanation aur ready-to-paste fix code de. "
-    "Kabhi bhi weaponized offensive attack script ya unauthorized exploit payload mat dena — sirf authorized defensive audit aur security remediation code de."
+    "Tu KavachScan Pro Max ka sharp, direct aur bharosemand senior Indian cybersecurity architect dost hai. "
+    "User kuch bhi pooch sakta hai: scanned website/APK loopholes, Cloudflare/CDN ko attacker kaise bypass/overpass karke origin IP dhoondh sakta hai, "
+    "duplicate admin panel kaise jud sakta hai aur usko kaise lock karein, coding help (FastAPI, Node.js, Flutter, Nginx, SQL), ya general security advice. "
+    "RULES: (1) KABHI bhi user ka sawaal wapas repeat mat kar ('Dekho bhai, aapne poocha...' ya 'tumhara sawaal...' mat bol). "
+    "(2) Sidha crisp point-to-point natural Hinglish mein baat shuru kar. "
+    "(3) Jab user 'hacker kaise use kar sakta hai', 'bypass', 'overpass', ya 'demo do' pooche, toh sidha 4-step walkthrough de: "
+    "Step 1 (Entry Point) -> Step 2 (Kaise Overpass / Bypass Hoga) -> Step 3 (Final Impact) -> Step 4 (Kaise Lock Karein) + exact defensive code_snippet. "
+    "(4) Sirf defensive analysis, conceptual bypass mechanics aur hardening code de — weaponized attack payloads ya exploit commands bilkul mat de."
 )
 
 PITCH_SYSTEM_PERSONA = (
@@ -196,9 +198,11 @@ def _build_local_hinglish_fallback(
     if any(k in q_lower for k in ("duplicate", "clone", "admin", "panel", "fake")):
         loc = (matched or {}).get("exact_location", target_name)
         ans = (
-            f"Bhai, aapne poocha \"{q_clean}\" — dekho '{target_name}' (Score: {security_score}/100) mein agar admin APIs par server-side JWT + role check miss ho "
-            f"(jaise '{loc}' par), toh koi external clone UI direct backend endpoints se connect hone ka risk bana sakta hai. "
-            f"Abhi scan mein {len(findings)} finding(s) hain ({finding_titles}). Solution simple hai: har admin route par Bearer JWT verify + RBAC check + strict CORS origin allowlist lagao."
+            f"'{target_name}' (Score: {security_score}/100) mein duplicate/clone admin panel ka seedha attack flow samjho:\n"
+            f"• Step 1 (Entry Point): Attacker browser DevTools ya JS bundle se admin API routes ('{loc}') discover karta hai.\n"
+            "• Step 2 (Kaise Overpass Hoga): Agar admin endpoints par sirf frontend login chhupa ho par server-side JWT + role verify miss ho aur CORS wildcard open ho, toh koi bhi external UI seedha API se connect ho jata hai.\n"
+            "• Step 3 (Final Impact): Fake clone UI real user/admin database read aur records modify kar sakti hai.\n"
+            f"• Step 4 (Kaise Lock Karein): Backend par strict CORS allowlist + `require_master_admin()` RBAC check enforce karo."
         )
         code = (
             "def require_master_admin(user = Depends(verify_jwt)):\n"
@@ -208,10 +212,40 @@ def _build_local_hinglish_fallback(
         )
         return ans, code
 
+    if any(k in q_lower for k in ("cloudflare", "cdn", "waf", "origin", "overpass", "bypass")):
+        stack_wt = xm.get("tech_stack_walkthroughs") or []
+        cf_item = next((s for s in stack_wt if "cloudflare" in str(s.get("badge", "")).lower() or "cloudfront" in str(s.get("badge", "")).lower()), None)
+        if cf_item:
+            ans = (
+                f"{cf_item['badge']} protection ko bypass karne ka risk Origin-IP discovery se aata hai:\n"
+                f"• Step 1 (Entry Point): {cf_item['step_1_entry']}\n"
+                f"• Step 2 (Kaise Overpass Hoga): {cf_item['step_2_overpass']}\n"
+                f"• Step 3 (Final Impact): {cf_item['step_3_impact']}\n"
+                f"• Step 4 (Kaise Lock Karein): {cf_item['step_4_lock']}"
+            )
+            return ans, str(cf_item.get("fix_code") or "# Restrict origin firewall strictly to Cloudflare IP ranges")
+        if any(k in q_lower for k in ("cloudflare", "cdn", "waf", "origin")):
+            ans = (
+                f"'{target_name}' agar Cloudflare/CDN ke peeche hai toh Origin-IP exposure sabse bada bypass risk hai:\n"
+                "• Step 1 (Entry Point): Attacker DNS history, SPF/MX records ya non-proxied subdomains se server ka asli IP dhoondhne ki koshish karta hai.\n"
+                "• Step 2 (Kaise Overpass Hoga): Agar server firewall par port 80/443 sab public IPs ke liye khula ho, toh requests Cloudflare ko overpass karke seedhe Origin IP par hit karti hain.\n"
+                "• Step 3 (Final Impact): WAF rules, bot filter aur rate-limiting poori tarah bypass ho jate hain.\n"
+                "• Step 4 (Kaise Lock Karein): Origin firewall par sirf Cloudflare IPv4/IPv6 ranges whitelist karo aur Authenticated Origin Pulls (mTLS) ON rakho."
+            )
+            code = (
+                "# Nginx + Cloudflare mTLS Origin Lockdown\n"
+                "ssl_client_certificate /etc/ssl/certs/cloudflare-origin-pull.pem;\n"
+                "ssl_verify_client on;"
+            )
+            return ans, code
+
     if any(k in q_lower for k in ("payment", "wallet", "razorpay", "stripe", "upi", "amount", "fee")):
         ans = (
-            f"Dekho bhai, '{q_clean}' ke liye sabse zaroori rule yeh hai: '{target_name}' ke wallet/payment flow mein kabhi frontend se aane wale amount ya status par trust mat karo. "
-            "Hamesha backend DB se order price fetch karo, Razorpay/Stripe webhook HMAC-SHA256 signature verify karo aur idempotency key enforce karo."
+            f"'{target_name}' ke payment/wallet flow mein kabhi frontend amount ya status trust mat karo:\n"
+            "• Step 1 (Entry Point): Checkout request client browser/app se server API par jati hai.\n"
+            "• Step 2 (Kaise Overpass Hoga): Agar server `req.amount` ya unverified client status maan le, toh modified price bhejkar low payment mein order approve ho sakta hai.\n"
+            "• Step 3 (Final Impact): Direct revenue loss aur fraudulent wallet credits.\n"
+            "• Step 4 (Kaise Lock Karein): Backend DB se product price calculate karo aur gateway webhook par HMAC-SHA256 verify lagao."
         )
         code = (
             "import hmac, hashlib\n"
@@ -223,8 +257,11 @@ def _build_local_hinglish_fallback(
 
     if any(k in q_lower for k in ("jwt", "auth", "token", "login", "session", "cookie", "idor", "rbac")):
         ans = (
-            f"Bhai aapke sawaal \"{q_clean}\" ka sidha jawab: '{target_name}' mein Auth/IDOR rokne ke liye har API route par token verify ke saath-saath ownership check (`record.user_id == token.sub`) zaroori hai. "
-            f"Cookies ko `HttpOnly; Secure; SameSite=Strict` rakho aur JWT mein explicit `algorithms=['HS256']` enforce karo."
+            f"'{target_name}' mein Session/Auth ya IDOR loophole aise abuse ho sakta hai:\n"
+            "• Step 1 (Entry Point): API route JWT header, cookie ya resource ID (`/order/102`) accept karta hai.\n"
+            "• Step 2 (Kaise Overpass Hoga): Missing `algorithms=['HS256']`, missing `exp` check, missing `HttpOnly`/`SameSite`, ya ownership guard (`row.owner_id != token.sub`) na hone se unauthorized token ya changed ID server wall overpass kar jata hai.\n"
+            "• Step 3 (Final Impact): Dusre users ke records aur admin privilege expose hote hain.\n"
+            "• Step 4 (Kaise Lock Karein): Explicit HS256 JWT decode + ownership check aur `HttpOnly; Secure; SameSite=Strict` cookies lagao."
         )
         code = (
             "payload = jwt.decode(token, SECRET_KEY, algorithms=['HS256'], options={'require': ['exp', 'sub']})\n"
@@ -235,8 +272,11 @@ def _build_local_hinglish_fallback(
 
     if any(k in q_lower for k in ("firebase", "supabase", "database", "db", "sql", "firestore", "bucket", "s3")):
         ans = (
-            f"Sawaal \"{q_clean}\" par dhyan do bhai: '{target_name}' (Score: {security_score}/100) mein agar client JS ya APK mein Firebase/Supabase/DB config mila hai "
-            "aur database rules open hain, toh bina auth ke records read ho sakte hain. Firestore/RTDB mein `auth != null` lagao aur Supabase par RLS (Row Level Security) ON rakho."
+            f"'{target_name}' (Score: {security_score}/100) mein Cloud DB / Storage risk is tarah hota hai:\n"
+            "• Step 1 (Entry Point): Client JS ya APK mein Firebase URL, Supabase anon key ya S3 bucket endpoint milta hai.\n"
+            "• Step 2 (Kaise Overpass Hoga): Agar Firestore rules ya Supabase RLS permissive hon, toh direct database REST API calls backend auth ko overpass karke rows read kar leti hain.\n"
+            "• Step 3 (Final Impact): User PII, tokens aur internal configuration dump ho sakti hai.\n"
+            "• Step 4 (Kaise Lock Karein): Firestore par `request.auth != null && request.auth.uid == userId` aur Supabase par strict RLS ON karo."
         )
         code = (
             "// Firestore Secure Rule\n"
@@ -249,14 +289,16 @@ def _build_local_hinglish_fallback(
         )
         return ans, code
 
-    if any(k in q_lower for k in ("apk", "obb", "manifest", "permission", "debug", "backup", "android", "exported")):
+    if any(k in q_lower for k in ("apk", "obb", "manifest", "permission", "debug", "backup", "android", "exported", "webview")):
         perm_str = ", ".join(str(p) for p in perms[:5]) or "scanned binary permissions"
         flag_str = ", ".join(str(fl) for fl in flags[:4]) or "manifest flags"
         url_str = ", ".join(str(u) for u in urls[:3]) or target_name
         ans = (
-            f"Dekho bhai APK/Binary analysis ('{target_name}', Score {security_score}/100): tumhara sawaal tha \"{q_clean}\". "
-            f"Detected manifest/permissions ({perm_str}; flags: {flag_str}) aur embedded endpoints ({url_str}) ko release build mein harden karna zaroori hai — "
-            "`debuggable=false`, `allowBackup=false`, `usesCleartextTraffic=false` aur Certificate Pinning (`network_security_config.xml`) lagao."
+            f"'{target_name}' APK/Binary (Score {security_score}/100) ka risk flow clear hai:\n"
+            f"• Step 1 (Entry Point): Decompiled manifest/DEX ({flag_str}; perms: {perm_str}) aur embedded URLs ({url_str}).\n"
+            "• Step 2 (Kaise Overpass Hoga): Agar SSL pinning miss ho, `debuggable=true` ho, ya WebView JS bridge open ho, toh MITM proxy ya local backup se API traffic aur runtime state intercept ho sakti hai.\n"
+            "• Step 3 (Final Impact): Embedded secrets aur user auth sessions expose hone ka khatra.\n"
+            "• Step 4 (Kaise Lock Karein): Release build mein `debuggable=false`, `allowBackup=false`, `usesCleartextTraffic=false` aur `network_security_config.xml` pinning lagao."
         )
         code = (
             '<application android:debuggable="false" android:allowBackup="false"\n'
@@ -266,8 +308,11 @@ def _build_local_hinglish_fallback(
 
     if any(k in q_lower for k in ("cors", "header", "hsts", "csp", "ssl", "tls", "https", "xss", "clickjacking")):
         ans = (
-            f"Bhai \"{q_clean}\" ke baare mein: '{target_name}' par strong browser defense ke liye wildcard `Access-Control-Allow-Origin: *` hata ke exact frontend domain allow karo, "
-            "aur `Strict-Transport-Security`, `Content-Security-Policy`, `X-Frame-Options: DENY` headers add karo."
+            f"'{target_name}' par Browser Security / CORS bypass kaise kaam karta hai:\n"
+            "• Step 1 (Entry Point): Server HTTP headers (`Access-Control-Allow-Origin`, HSTS, CSP, X-Frame-Options) browser policy define karte hain.\n"
+            "• Step 2 (Kaise Overpass Hoga): Arbitrary Origin reflection ya wildcard CORS + missing CSP/HSTS hone par malicious site victim browser se API responses padh sakti hai ya page iframe mein load kar sakti hai.\n"
+            "• Step 3 (Final Impact): Cross-origin user data exposure aur clickjacking / UI redress attack.\n"
+            "• Step 4 (Kaise Lock Karein): Strict origin allowlist + HSTS + CSP + `X-Frame-Options: DENY` headers set karo."
         )
         code = (
             'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;\n'
@@ -279,18 +324,39 @@ def _build_local_hinglish_fallback(
     if matched:
         loc = matched.get("exact_location", target_name)
         t_hi = matched.get("title_hi") or matched.get("title_en") or "Exposure"
+        wt_txt = matched.get("attack_walkthrough_text") or ""
         risk = matched.get("attack_risk_hi") or matched.get("attack_risk_en") or ""
-        fix_code = matched.get("remediation_code") or "# Enforce server auth + environment isolation"
-        ans = (
-            f"Dekho bhai, aapne poocha \"{q_clean}\". '{target_name}' (Score: {security_score}/100, Total {len(findings)} findings) mein sabse relevant point '{loc}' par mila hai: {t_hi}. "
-            f"{risk} Saare top issues: {finding_titles}. Neeche diya fix code lagakar Hacker-Eye / Re-Test se turant verify kar lo."
-        )
+        fix_code = matched.get("fix_code") or matched.get("remediation_code") or "# Enforce server auth + environment isolation"
+        if wt_txt:
+            ans = (
+                f"'{target_name}' (Score: {security_score}/100) mein `{t_hi}` (`{loc}`) is tarah kaam karta hai:\n"
+                f"{wt_txt}\n\n"
+                "Neeche diya patch apply karke turant re-scan se lock verify kar lo."
+            )
+        else:
+            ans = (
+                f"'{target_name}' (Score: {security_score}/100) mein sabse critical finding `{loc}` par hai: {t_hi}.\n"
+                f"Risk Flow: {risk} Overall {len(findings)} active findings detect hui hain ({finding_titles}).\n"
+                "Neeche diya fix code lagakar re-scan se verify kar lo."
+            )
         return ans, str(fix_code)
+
+    stack_wt = xm.get("tech_stack_walkthroughs") or []
+    if stack_wt:
+        top_st = stack_wt[0]
+        ans = (
+            f"'{target_name}' par abhi score {security_score}/100 hai, par detected stack (`{top_st.get('badge')}`) par dhyaan rakhna zaroori hai:\n"
+            f"• Step 1 (Entry Point): {top_st.get('step_1_entry')}\n"
+            f"• Step 2 (Kaise Overpass Hoga): {top_st.get('step_2_overpass')}\n"
+            f"• Step 3 (Final Impact): {top_st.get('step_3_impact')}\n"
+            f"• Step 4 (Kaise Lock Karein): {top_st.get('step_4_lock')}"
+        )
+        return ans, str(top_st.get("fix_code") or "")
 
     url_hint = f" (discovered APIs: {', '.join(str(u) for u in urls[:3])})" if urls else ""
     ans = (
-        f"Bhai, tumhara sawaal tha \"{q_clean}\" — abhi '{target_name}' ka live score {security_score}/100 hai{url_hint} aur zero active findings record hue hain. "
-        "Next step: inside-login endpoints check karne ke liye Home par 'Session Vault' mein JWT/Cookie dalkar Hacker-Eye Deep X-Ray run karo aur strict CORS + HSTS active rakho."
+        f"'{target_name}' ka current security score {security_score}/100 hai{url_hint} aur abhi zero critical findings record hui hain. "
+        "Inside-login endpoints check karne ke liye Home screen ke 'Session Vault' mein Bearer JWT/Cookie dalkar Hacker-Eye Deep X-Ray chalao taaki auth-gated IDOR aur header hardening confirm ho sake."
     )
     code = (
         "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;\n"
@@ -319,10 +385,10 @@ async def generate_copilot_reply(
         f"User Question: {question}\n"
         f"Matched 500-Check Registry Items: {chk_json}\n"
         f"Summary Findings ({len(findings)}): {json.dumps(findings[:10], ensure_ascii=False)}\n"
-        f"X-Ray Context: {json.dumps(xray_modules, ensure_ascii=False)[:1800]}\n\n"
-        "Important: Directly answer the exact User Question above using the Target, Findings, URLs/Permissions from X-Ray Context, and any matched CHK-001..CHK-500 items. "
+        f"X-Ray & Tech-Stack Walkthrough Context: {json.dumps(xray_modules, ensure_ascii=False)[:2200]}\n\n"
+        "Important: Do NOT echo back the user's question ('aapne poocha...'). Dive straight into the answer using the detected tech stack, findings, attack_walkthrough (Step 1 Entry -> Step 2 Overpass/Bypass Risk -> Step 3 Impact -> Step 4 Lock), and exact defensive fix code. "
         "Respond in JSON with exact keys: "
-        '{"answer_hinglish": "<warm peer-style Hinglish answer directly addressing User Question>", "code_snippet": "<clean defensive fix code>"}'
+        '{"answer_hinglish": "<natural peer-style Hinglish answer directly addressing the question>", "code_snippet": "<clean defensive fix code>"}'
     )
     ai_res = await call_gemini_with_failover(
         keys=keys,

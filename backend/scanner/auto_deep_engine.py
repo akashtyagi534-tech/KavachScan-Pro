@@ -615,9 +615,15 @@ async def run_auto_web_deep_audit(
         collected["stack_info"],
         is_apk=False,
     )
+    stack_walkthroughs = build_tech_stack_walkthroughs(
+        collected["stack_info"].get("badges") or [],
+        norm_url,
+        host,
+    )
     return {
         "findings": all_findings,
         "stack_info": collected["stack_info"],
+        "tech_stack_walkthroughs": stack_walkthroughs,
         "certin_playbook": playbook,
         "extra_telemetry": collected["extra_telemetry"],
         "extracted_urls": ext_urls,
@@ -799,12 +805,19 @@ def run_auto_apk_deep_audit(
         stack_info,
         is_apk=True,
     )
+    stack_walkthroughs = build_tech_stack_walkthroughs(
+        stack_info["badges"],
+        filename,
+        filename,
+    )
     xm["tech_stack_badges"] = stack_info["badges"]
+    xm["tech_stack_walkthroughs"] = stack_walkthroughs
     xm["certin_playbook"] = playbook
     return {
         "findings": enriched_findings,
         "xray_modules": xm,
         "stack_info": stack_info,
+        "tech_stack_walkthroughs": stack_walkthroughs,
         "certin_playbook": playbook,
         "extra_telemetry": {
             "apk_webview_js": bool(webview_issues),
@@ -813,13 +826,202 @@ def run_auto_apk_deep_audit(
     }
 
 
+def _format_walkthrough(s1: str, s2: str, s3: str, s4: str) -> tuple[dict, str]:
+    obj = {
+        "step_1_entry": s1,
+        "step_2_overpass": s2,
+        "step_3_impact": s3,
+        "step_4_lock": s4,
+    }
+    txt = (
+        f"Step 1 (Entry Point): {s1}\n"
+        f"Step 2 (Kaise Overpass / Bypass Hoga): {s2}\n"
+        f"Step 3 (Final Impact): {s3}\n"
+        f"Step 4 (Kaise Lock Karein): {s4}"
+    )
+    return obj, txt
+
+
+def build_tech_stack_walkthroughs(
+    tech_badges: list[str],
+    target_name: str,
+    host: str,
+) -> list[dict]:
+    """Build structured 4-step Hinglish attack & bypass walkthroughs for every detected stack/WAF badge."""
+    items: list[dict] = []
+    seen: set[str] = set()
+    for raw_b in tech_badges or []:
+        badge = str(raw_b).strip()
+        if not badge or badge in seen:
+            continue
+        seen.add(badge)
+        bl = badge.lower()
+        if "cloudflare" in bl:
+            obj, txt = _format_walkthrough(
+                f"External requests pehle Cloudflare CDN edge se hokar '{host}' ke backend origin tak aati hain.",
+                "Agar Origin Server ka real IP historical DNS records, MX/SPF mail records, ya non-proxied subdomains (direct/dev/cpanel) se discover ho jaye aur origin server firewall par port 80/443 har IP ke liye khula ho, toh seedhe Origin IP par requests bhejkar Cloudflare WAF, rate-limit aur DDoS filter ko overpass kiya ja sakta hai.",
+                "Cloudflare shield bypass hone par unauthenticated API abuse, credential stuffing aur direct origin saturation ka khatra ban jata hai.",
+                "Origin firewall (UFW / Cloud Security Group) par SIRF Cloudflare official IPv4/IPv6 ranges allow karo aur Authenticated Origin Pulls (mTLS) ON karo.",
+            )
+            fix = (
+                "# Cloudflare Origin Lockdown (UFW + Nginx Authenticated Origin Pull)\n"
+                "# 1. Firewall: Allow ONLY Cloudflare IP ranges on ports 80/443 & block public 0.0.0.0/0 direct access\n"
+                "# 2. Nginx mTLS verify:\n"
+                "ssl_client_certificate /etc/ssl/certs/cloudflare-origin-pull.pem;\n"
+                "ssl_verify_client on;"
+            )
+        elif "aws" in bl or "cloudfront" in bl:
+            obj, txt = _format_walkthrough(
+                f"'{host}' CloudFront CDN / AWS edge ke peeche S3 buckets aur ELB/EC2 origin run karta hai.",
+                "Agar custom origin header missing ho ya S3 bucket par Block Public Access off ho, toh direct ELB/S3 hostname resolve karke CloudFront WAF rules overpass kiye ja sakte hain.",
+                "WAF filtering bypass aur misconfigured S3 storage se private artifacts expose ho sakte hain.",
+                "S3 par Origin Access Control (OAC) lagao, origin SG ko CloudFront prefix list tak limit karo, aur secret X-Origin-Verify header check karo.",
+            )
+            fix = "# AWS CloudFront Origin Lock: Enable S3 OAC + verify X-Origin-Verify custom header on ALB/Nginx."
+        elif "nginx" in bl or "apache" in bl or "vercel" in bl or "railway" in bl:
+            obj, txt = _format_walkthrough(
+                f"Edge reverse-proxy / platform ({badge}) client traffic accept karke backend app tak forward karta hai.",
+                "Missing HSTS, permissive path normalization, ya exposed version banners se unpatched routes aur fallback paths probe karke edge protections ko bypass kiya ja sakta hai.",
+                "Old CVE fingerprinting, clickjacking, MIME-sniffing aur unprotected staging preview access.",
+                "server_tokens off rakho, HSTS + CSP + X-Frame-Options lagao aur internal routes (.env/.git/.map) edge par 403 block karo.",
+            )
+            fix = build_stack_header_configs({"primary_edge": badge}, host)
+        elif any(k in bl for k in ("fastapi", "express", "django", "laravel", "spring", "php", "asp.net")):
+            obj, txt = _format_walkthrough(
+                f"{badge} backend REST/GraphQL endpoints JSON requests handle karte hain.",
+                "Agar kisi endpoint par JWT verify, algorithm pinning (HS256/RS256), ya database row owner check miss ho, toh altered user IDs ya forged header claims se authorization overpass ho sakti hai.",
+                "IDOR ke zariye dusre users ka private data, profile ya payment order status unauthorized read/modify ho sakta hai.",
+                "Har protected router par central Bearer JWT verification + database ownership guard (record.owner_id == user.sub) enforce karo.",
+            )
+            fix = build_stack_auth_fix({"primary_backend": badge}, host)
+        elif any(k in bl for k in ("next", "react", "vue", "flutter web")):
+            obj, txt = _format_walkthrough(
+                f"{badge} client bundle browser mein execute hota hai aur saare public API URLs aur keys download hoti hain.",
+                "Agar build pipeline mein source maps (.js.map) ya server secrets/staging API URLs bundle ho jayein, toh DevTools se unguarded admin/internal endpoints discover karke frontend controls overpass kiye ja sakte hain.",
+                "Frontend UI hide hone ke bawajood hidden API routes aur leaked client keys ka misuse.",
+                "Production mein .map files block karo, koi secret NEXT_PUBLIC_/VITE_ var mein mat rakho aur har action backend RBAC par verify karo.",
+            )
+            fix = "# Strip production source maps (*.map -> 404) and verify all privileges server-side."
+        elif any(k in bl for k in ("firebase", "supabase")):
+            obj, txt = _format_walkthrough(
+                f"Client app mein {badge} project endpoint / public anon key embed hoti hai.",
+                "Agar Firestore Security Rules ya Supabase Postgres RLS policies permissive (`true`) chhoot jayein, toh client key ke saath direct REST query bhejkar authentication overpass ki ja sakti hai.",
+                "Pura user collection ya database tables bina login ya cross-tenant read ho sakte hain.",
+                "Firestore mein `request.auth != null && request.auth.uid == userId` aur Supabase par har table par strict RLS policies ON karo.",
+            )
+            fix = "// Firebase: allow read, write: if request.auth != null && request.auth.uid == userId;\n-- Supabase: ALTER TABLE records ENABLE ROW LEVEL SECURITY;"
+        else:
+            obj, txt = _format_walkthrough(
+                f"{badge} component '{target_name}' ke runtime / transport stack ka hissa hai.",
+                "Agar default debug flags, weak permissions, ya unprotected external SDK/endpoints khule rahein, toh standard client checks ko reverse-engineering ya proxy se overpass kiya ja sakta hai.",
+                "Sensitive session metadata, internal API endpoints ya analytics leakage ka khatra.",
+                f"{badge} ke release hardening defaults (TLS pinning, minimal permissions, stripped debug symbols) enforce karo.",
+            )
+            fix = "# Audit component defaults, disable debug flags, and enforce TLS pinning / server-side validation."
+        obj["badge"] = badge
+        obj["summary_text"] = txt
+        obj["fix_code"] = fix
+        items.append(obj)
+    return items
+
+
+def build_finding_attack_walkthrough(
+    finding: dict,
+    target_name: str,
+    stack_badges: list[str] | None = None,
+) -> tuple[dict, str]:
+    """Attach conceptual Step 1 -> Step 2 (Bypass/Overpass) -> Step 3 -> Step 4 Hinglish walkthrough to a finding."""
+    cat_l = str(finding.get("category", "")).lower()
+    title_l = str(finding.get("title_en", "")).lower()
+    loc = str(finding.get("exact_location") or target_name)
+    hay = f"{cat_l} {title_l}"
+
+    if "cors" in hay:
+        return _format_walkthrough(
+            f"Browser/API endpoint '{loc}' Cross-Origin response headers bhejta hai.",
+            "Origin header reflect hone ya wildcard `*` ke saath credentials khule rehne par third-party webpage user ke signed-in session se API responses padh sakti hai, is tarah same-origin boundary overpass ho jati hai.",
+            "Victim jab kisi untrusted site par jata hai toh uske private profile, tokens ya account balance data expose ho sakta hai.",
+            "CORS allowlist mein sirf apna exact `https://` origin whitelist karo aur arbitrary Origin reflection band karo.",
+        )
+    if "cookie" in hay:
+        return _format_walkthrough(
+            f"Authentication cookie response header '{loc}' se set ho rahi hai.",
+            "Agar `HttpOnly` missing hai toh XSS script `document.cookie` read kar sakti hai, aur `SameSite` missing hone par cross-site form requests ke saath session cookie automatically attach hokar auth boundary overpass kar sakti hai.",
+            "Session hijacking aur unauthorized account actions (password/email/order change).",
+            "`Set-Cookie` par `__Host-` prefix, `HttpOnly`, `Secure` aur `SameSite=Strict` flags lagao.",
+        )
+    if "graphql" in hay:
+        return _format_walkthrough(
+            f"GraphQL API endpoint '{loc}' public queries accept karta hai.",
+            "Introspection enabled hone par `__schema` query se saare hidden mutations, admin fields aur nested relations map karke frontend UI hidden controls ko overpass kiya ja sakta hai.",
+            "Internal admin/private object queries discover hokar authorization gaps exploit ho sakte hain.",
+            "Production GraphQL server par introspection disable karo aur query depth + field-level RBAC enforce karo.",
+        )
+    if "jwt" in hay or "alg=none" in hay:
+        return _format_walkthrough(
+            f"API authentication layer '{loc}' Bearer JWT tokens accept karti hai.",
+            "Agar server `alg='none'` reject na kare, missing `exp` check na ho, ya token ke `role`/`is_admin` claims bina DB cross-check ke maan liye jayein, toh altered claims ke saath privilege wall overpass ho sakti hai.",
+            "Normal user ya guest token ke zariye Admin/Privilege escalation ho sakta hai.",
+            "`jwt.decode(..., algorithms=['HS256'], options={'require': ['exp', 'sub']})` lagao aur role DB se verify karo.",
+        )
+    if "idor" in hay or "ownership" in hay or "without session auth" in hay:
+        return _format_walkthrough(
+            f"Resource endpoint '{loc}' object identifier (ID/UUID) ke basis par data return karta hai.",
+            "Server token verify karne ke baad yeh check nahi karta ki `record.owner_id == current_user.sub`, isliye ID change karke dusre user ke objects tak pahunch kar access-control overpass ho jata hai.",
+            "Customer PII, orders, invoices aur wallet records cross-account leak ho sakte hain.",
+            "Har endpoint handler mein `WHERE id = :id AND owner_id = :current_user_id` ownership verification lagao.",
+        )
+    if any(k in hay for k in ("secret", "key", ".env", ".git", "password", "razorpay", "stripe", "aws", "database", "github")):
+        return _format_walkthrough(
+            f"Source code, bundle ya public config file '{loc}' par credential indicator mila hai.",
+            "Public `.env`, `.git` ya frontend JS/APK chunks mein embed key seedhe padhkar backend/cloud APIs ko direct call kiya ja sakta hai — isse app login aur rate-limit layer completely overpass ho jati hai.",
+            "Direct cloud bill drain, DB access, ya payment webhook/account takeover.",
+            "Exposed credential ko abhi provider console par revoke/rotate karo aur `.gitignore` + `gitleaks` pre-commit hook lagao.",
+        )
+    if any(k in hay for k in ("firebase", "firestore", "supabase", "s3", "bucket")):
+        return _format_walkthrough(
+            f"Cloud database / storage endpoint '{loc}' public internet se reachable hai.",
+            "Agar client config mein project URL milne ke baad Security Rules / RLS (`auth.uid == owner`) off ho, toh API calls seedhe backend server ko overpass karke storage/DB table read kar leti hain.",
+            "Complete database dump ya user uploaded files unauthorized download ho sakti hain.",
+            "Firestore/RTDB Security Rules, Supabase RLS aur S3 Block Public Access abhi enforce karo.",
+        )
+    if any(k in hay for k in ("header", "hsts", "csp", "x-frame", "x-content", "banner", "http", "tls", "ssl")):
+        stack_note = f" ({', '.join((stack_badges or [])[:2])})" if stack_badges else ""
+        return _format_walkthrough(
+            f"Edge / web server response '{loc}'{stack_note} par transport ya browser security header missing hai.",
+            "Missing HSTS, CSP ya X-Frame-Options se browser protections weak rehti hain; unencrypted HTTP downgrade ya iframe clickjacking ke zariye security layer overpass ho sakti hai.",
+            "Network MITM downgrade, UI redress clickjacking ya inline XSS execution ka khatra.",
+            "Nginx, Apache ya Cloudflare Transform Rules mein HSTS, CSP, X-Frame-Options aur `server_tokens off` lagao.",
+        )
+    if any(k in hay for k in ("webview", "pinning", "trustallcerts", "cleartext", "debuggable", "backup", "apk", "native", "dex", "sqlite", "tracker", "ad /")):
+        return _format_walkthrough(
+            f"Android binary / APK component '{loc}' client device par inspect kiya ja sakta hai.",
+            "Agar SSL pinning missing ho, `TrustAllCerts` enable ho, `WebView` JS bridge open ho, ya `debuggable=true` ho, toh MITM proxy aur static decompilation ke zariye app ki API/TLS security overpass ho jati hai.",
+            "Hardcoded endpoints/keys leak, session token sniffing aur local data extraction.",
+            "Custom `network_security_config.xml` + OkHttp CertificatePinner lagao, `debuggable=false` rakho aur ProGuard/R8 ON karo.",
+        )
+    if "cert-in" in hay:
+        return _format_walkthrough(
+            f"Target '{target_name}' mein Critical/High ya secret findings detect hui hain.",
+            "Incident hone ke baad agar logs/credentials turant contain na kiye jayein toh attacker persistent tokens ke zariye patches ko bhi overpass kar sakta hai.",
+            "CERT-In (28.04.2022) aur DPDP Act compliance violation + extended breach exposure.",
+            "T+0h key rotation, >=180 days immutable log backup aur 6 hours mein `incident@cert-in.org.in` readiness follow karo.",
+        )
+    return _format_walkthrough(
+        f"'{loc}' par misconfiguration ya exposed surface detect hua hai.",
+        "Default/permissive settings ki wajah se unauthenticated ya malformed requests security boundary ko overpass kar sakti hain.",
+        "Unauthorized metadata leakage ya service reliability impact.",
+        "Neeche diya gaya exact fix patch apply karke KavachScan Re-Scan se verify karein.",
+    )
+
+
 def enrich_findings_and_report(
     target_name: str,
     findings: list[dict],
     stack_info: dict | None = None,
     is_apk: bool = False,
 ) -> tuple[list[dict], dict]:
-    """Attach fix_code parity, Secret-Shield (.gitignore + gitleaks), and CERT-In 6-Hour Playbook."""
+    """Attach fix_code parity, attack_walkthrough, Secret-Shield (.gitignore + gitleaks), and CERT-In 6-Hour Playbook."""
     s_info = stack_info or {"badges": []}
     badges = list(s_info.get("badges") or [])
     gitleaks_snippet = build_secret_shield_snippet()
@@ -853,5 +1055,11 @@ def enrich_findings_and_report(
             "remediation_code": playbook["playbook_text"],
             "fix_code": playbook["playbook_text"],
         })
+
+    for f in findings:
+        if not f.get("attack_walkthrough"):
+            wt_obj, wt_txt = build_finding_attack_walkthrough(f, target_name, badges)
+            f["attack_walkthrough"] = wt_obj
+            f["attack_walkthrough_text"] = wt_txt
 
     return findings, playbook

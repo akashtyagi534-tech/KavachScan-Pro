@@ -9,6 +9,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:pdf/pdf.dart' as pw_pdf;
+import 'package:pdf/widgets.dart' as pw;
+import 'package:share_plus/share_plus.dart';
 
 import 'audit_500_screen.dart';
 import 'consultancy_screens.dart';
@@ -445,6 +449,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   // Live 500-Point Check Progress Ticker
   Timer? _chkTickerTimer;
   int _liveChkIndex = 1;
+  bool downloadingFullPdf = false;
 
   void _startLiveChkTicker() {
     _chkTickerTimer?.cancel();
@@ -893,12 +898,17 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           respHeaders["x-powered-by"]!,
         sslActive ? "HTTPS / TLS" : "Plain HTTP",
       ];
+      final fallbackWt = _buildOfflineStackWalkthroughs(fallbackBadges, host);
+      for (final f in findings) {
+        f["attack_walkthrough"] ??= _buildOfflineFindingWalkthrough(f, rawUrl);
+      }
       final scanData = <String, dynamic>{
         "target_name": rawUrl,
         "target_type": "Live Website X-Ray",
         "security_score": score,
         "is_100_percent_safe": findings.isEmpty,
         "tech_stack_badges": fallbackBadges,
+        "tech_stack_walkthroughs": fallbackWt,
         "summary": {
           "critical": crit,
           "high": high,
@@ -909,6 +919,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         "findings": findings,
         "xray_modules": {
           "tech_stack_badges": fallbackBadges,
+          "tech_stack_walkthroughs": fallbackWt,
           "server_origin": {
             "hostname": host,
             "server_ip": resolvedIp,
@@ -1160,11 +1171,23 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       final score =
           math.max(0, 100 - (crit * 30 + high * 20 + med * 10 + low * 5));
 
+      final apkBadges = <String>[
+        if (nativeLibs.any((l) => l.contains("libflutter")))
+          "Flutter (libflutter.so)",
+        if (dexFiles.isNotEmpty) "Android DEX (${dexFiles.length})",
+        if (apkBadgesEmpty(nativeLibs, dexFiles)) "Android APK Bundle",
+      ];
+      final apkWts = _buildOfflineStackWalkthroughs(apkBadges, fname);
+      for (final f in findings) {
+        f["attack_walkthrough"] ??= _buildOfflineFindingWalkthrough(f, fname);
+      }
       final scanData = <String, dynamic>{
         "target_name": fname,
         "target_type": "APK / OBB",
         "security_score": score,
         "is_100_percent_safe": findings.isEmpty,
+        "tech_stack_badges": apkBadges,
+        "tech_stack_walkthroughs": apkWts,
         "summary": {
           "critical": crit,
           "high": high,
@@ -1179,6 +1202,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         },
         "findings": findings,
         "xray_modules": {
+          "tech_stack_badges": apkBadges,
+          "tech_stack_walkthroughs": apkWts,
           "server_origin": {
             "hostname": extractedUrls.isNotEmpty
                 ? extractedUrls.first
@@ -1186,11 +1211,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             "server_ip": "On-Device Binary Unpacker",
             "cloud_provider": "APK / OBB Package",
             "ssl_active": true,
-            "tech_stack": [
-              if (nativeLibs.any((l) => l.contains("libflutter")))
-                "Flutter (libflutter.so)",
-              if (dexFiles.isNotEmpty) "Android DEX (${dexFiles.length})",
-            ],
+            "tech_stack": apkBadges,
           },
           "github_public_audit": {
             "is_public": false,
@@ -1469,28 +1490,46 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
     if (ql.contains("duplicate") || ql.contains("clone") || ql.contains("admin")) {
       final loc = matched?["exact_location"] ?? target;
-      return "Bhai aapka sawaal \"$q\" bahut solid hai! '$target' (Score: $score/100) mein agar admin APIs ('$loc') par server-side JWT + role verify nahi hai aur CORS wildcard open hai, toh external clone UI API endpoints se jud sakta hai. Solution: Backend par require_master_admin() RBAC check + strict CORS allowlist lagao.\n\nFix Code:\nif user.role != 'MASTER_ADMIN': raise HTTPException(403)";
+      return "'$target' (Score: $score/100) mein duplicate/clone admin panel ka seedha flow yeh hai:\n• Step 1 (Entry): JS bundle ya DevTools se admin API routes ('$loc') discover hote hain.\n• Step 2 (Kaise Overpass Hoga): Agar backend par Bearer JWT + role check miss ho aur CORS wildcard open ho, toh external clone UI seedha backend API se connect ho jata hai.\n• Step 3 (Impact): Real database read/modify ho sakta hai.\n• Step 4 (Lock): Strict CORS allowlist + `require_master_admin()` lagao.\n\nFix Code:\nif user.role != 'MASTER_ADMIN': raise HTTPException(403)";
+    }
+    if (ql.contains("cloudflare") || ql.contains("cdn") || ql.contains("waf") || ql.contains("origin") || ql.contains("overpass") || ql.contains("bypass")) {
+      final stackWts = (result?["tech_stack_walkthroughs"] as List<dynamic>?) ??
+          (xray["tech_stack_walkthroughs"] as List<dynamic>?) ??
+          const [];
+      final cfEntry = stackWts.cast<Map?>().firstWhere(
+            (s) => (s?["badge"] ?? "").toString().toLowerCase().contains("cloudflare") ||
+                (s?["badge"] ?? "").toString().toLowerCase().contains("cloudfront"),
+            orElse: () => null,
+          );
+      if (cfEntry != null) {
+        return "${cfEntry['badge']} Shield Bypass / Overpass Blueprint:\n• Step 1 (Entry): ${cfEntry['step_1_entry']}\n• Step 2 (Overpass): ${cfEntry['step_2_overpass']}\n• Step 3 (Impact): ${cfEntry['step_3_impact']}\n• Step 4 (Lock): ${cfEntry['step_4_lock']}\n\nFix Code:\n${cfEntry['fix_code'] ?? '# Restrict Origin firewall strictly to CDN IP ranges'}";
+      }
+      return "'$target' par Cloudflare / WAF bypass risk Origin-IP discovery se aata hai:\n• Step 1 (Entry): Attacker DNS history, MX/SPF records ya non-proxied subdomains se asli Origin Server IP dhoondhne ki koshish karta hai.\n• Step 2 (Kaise Overpass Hoga): Agar origin server par port 80/443 sab IPs ke liye open ho, toh request Cloudflare ko overpass karke seedhe Origin IP par hit karti hai — WAF aur rate-limit bypass ho jate hain.\n• Step 3 (Impact): Direct API brute-force aur origin saturation.\n• Step 4 (Lock): Firewall par SIRF Cloudflare IP ranges allow karo aur Authenticated Origin Pulls (mTLS) ON rakho.\n\nFix Code:\nssl_client_certificate /etc/ssl/certs/cloudflare-origin-pull.pem;\nssl_verify_client on;";
     }
     if (ql.contains("payment") || ql.contains("wallet") || ql.contains("razorpay") || ql.contains("upi")) {
-      return "Dekho bhai, \"$q\" ke context mein: '$target' ke payment/wallet routes par kabhi frontend amount trust mat karo. Backend DB se order price verify karo aur Razorpay/Stripe webhook HMAC-SHA256 signature verify lagao.";
+      return "'$target' ke payment flow mein:\n• Step 1 (Entry): Checkout payload browser/app se payment route par jata hai.\n• Step 2 (Overpass): Frontend amount/discount trust karne par altered price se order approve ho sakta hai.\n• Step 3 (Impact): Revenue loss aur fake wallet credits.\n• Step 4 (Lock): Backend DB se product price fetch karo aur Razorpay/Stripe webhook par HMAC-SHA256 verify lagao.";
     }
-    if (ql.contains("jwt") || ql.contains("auth") || ql.contains("token") || ql.contains("login") || ql.contains("idor")) {
-      return "Sawaal \"$q\" ka sidha jawab: '$target' par har authenticated endpoint mein Bearer JWT expiry verify aur object-ownership check (record.owner_id == token.sub) zaroori hai taaki IDOR aur unauthorized clone requests 401/403 se block hon.";
+    if (ql.contains("jwt") || ql.contains("auth") || ql.contains("token") || ql.contains("login") || ql.contains("idor") || ql.contains("cookie")) {
+      return "'$target' mein Auth / Session / IDOR bypass ka flow:\n• Step 1 (Entry): API endpoint Bearer JWT, session cookie ya numeric object ID (`/order/102`) accept karta hai.\n• Step 2 (Overpass): `alg=none`, missing `exp`, missing `HttpOnly`/`SameSite` cookie flag, ya ownership check (`record.owner_id == token.sub`) na hone se access control wall overpass ho jati hai.\n• Step 3 (Impact): Cross-account customer data aur wallet/admin access exposure.\n• Step 4 (Lock): Strict `algorithms=['HS256']` verify + row ownership check + `HttpOnly; Secure; SameSite=Strict` lagao.";
     }
-    if (ql.contains("apk") || ql.contains("manifest") || ql.contains("permission") || ql.contains("obb") || ql.contains("debug")) {
+    if (ql.contains("apk") || ql.contains("manifest") || ql.contains("permission") || ql.contains("obb") || ql.contains("debug") || ql.contains("webview")) {
       final permSummary = perms.take(5).join(", ");
       final urlSummary = urls.take(3).join(", ");
-      return "Bhai APK Audit ('$target', Score $score/100): tumne poocha \"$q\". Manifest flags (${flags.join(', ')}), permissions (${permSummary.isEmpty ? 'checked' : permSummary}) aur embedded APIs (${urlSummary.isEmpty ? target : urlSummary}) review kiye gaye hain. Release build mein debuggable=false, allowBackup=false aur SSL pinning lagao.";
+      return "'$target' APK Audit (Score $score/100):\n• Step 1 (Entry): Manifest (${flags.join(', ')}), permissions (${permSummary.isEmpty ? 'checked' : permSummary}) aur embedded endpoints (${urlSummary.isEmpty ? target : urlSummary}).\n• Step 2 (Overpass): Missing SSL pinning ya open WebView JS bridge hone par MITM proxy se app API aur runtime data intercept ho sakte hain.\n• Step 3 (Impact): Embedded keys aur user session hijacking risk.\n• Step 4 (Lock): `debuggable=false`, `allowBackup=false`, custom `network_security_config.xml` aur ProGuard lagao.";
     }
     if (ql.contains("firebase") || ql.contains("supabase") || ql.contains("database") || ql.contains("db") || ql.contains("sql")) {
-      return "Bhai \"$q\" par dhyan do: '$target' mein agar client code mein Firebase/Supabase config mila hai toh Firestore rules mein `request.auth != null` aur Supabase par RLS enable rakho taaki bina login data read na ho sake.";
+      return "'$target' Cloud DB Exposure Blueprint:\n• Step 1 (Entry): Frontend JS ya APK mein Firebase URL / Supabase key discover hoti hai.\n• Step 2 (Overpass): Permissive Firestore Security Rules ya disabled Supabase RLS hone par direct REST query backend auth ko overpass kar leti hai.\n• Step 3 (Impact): Poori user database rows bina login read ho sakti hain.\n• Step 4 (Lock): Firestore par `request.auth != null && request.auth.uid == userId` aur Supabase par strict RLS ON karo.";
     }
     if (matched != null) {
-      final fix = (matched["remediation_code"] ?? "# Enforce server auth & TLS headers").toString();
-      return "Bhai, tumhare sawaal \"$q\" ke hisaab se '$target' (Score $score/100, Total ${findings.length} issues) mein sabse close risk '${matched['exact_location']}' par mila hai: ${matched['title_hi'] ?? matched['title_en']}.\n\nFix Code:\n$fix";
+      final wt = matched["attack_walkthrough"] as Map?;
+      final fix = (matched["fix_code"] ?? matched["remediation_code"] ?? "# Enforce server auth & TLS headers").toString();
+      if (wt != null && wt.isNotEmpty) {
+        return "'$target' (${matched['exact_location']}) par `${matched['title_hi'] ?? matched['title_en']}` ka Attack Blueprint:\n• Step 1 (Entry): ${wt['step_1_entry'] ?? ''}\n• Step 2 (Kaise Overpass Hoga): ${wt['step_2_overpass'] ?? ''}\n• Step 3 (Impact): ${wt['step_3_impact'] ?? ''}\n• Step 4 (Lock): ${wt['step_4_lock'] ?? ''}\n\nFix Code:\n$fix";
+      }
+      return "'$target' (Score $score/100, ${findings.length} issues) mein primary risk '${matched['exact_location']}' par mila hai: ${matched['title_hi'] ?? matched['title_en']}.\n\nFix Code:\n$fix";
     }
     final apiHint = urls.isNotEmpty ? " Extracted URLs: ${urls.take(3).join(', ')}." : "";
-    return "Bhai, tumne poocha \"$q\" — '$target' ka score abhi $score/100 hai aur active scan mein zero known leaks mile hain.$apiHint Deep inspection ke liye Hacker-Eye X-Ray ya Session Vault use karo!";
+    return "'$target' ka security score $score/100 hai aur abhi zero critical findings mili hain.$apiHint Auth-gated routes ya CDN Origin rules verify karne ke liye Session Vault ke saath Hacker-Eye Deep X-Ray run karo.";
   }
 
   // ==========================================================================
@@ -1807,6 +1846,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             f["remediation_code"] ??
             "# Restrict public access and move secrets to server .env")
         .toString();
+    final wtRaw = f["attack_walkthrough"];
+    final Map<String, dynamic> wt = wtRaw is Map
+        ? Map<String, dynamic>.from(wtRaw)
+        : _buildOfflineFindingWalkthrough(
+            f, (result?["target_name"] ?? "Target").toString());
+
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -1816,46 +1861,100 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         child: FrostedGlassCard(
           padding: const EdgeInsets.all(20),
           borderColor: kElectricEmerald,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.82),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.terminal_rounded, color: kElectricEmerald),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      hi ? "1-Click Contextual Auto-Fix" : "1-Click Contextual Fix",
-                      style: const TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w800,
-                        color: kElectricEmerald,
+                  Row(
+                    children: [
+                      const Icon(Icons.terminal_rounded,
+                          color: kElectricEmerald),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          hi
+                              ? "Attack Blueprint & Auto-Fix Patch"
+                              : "Attack Blueprint & Contextual Fix",
+                          style: const TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w800,
+                            color: kElectricEmerald,
+                          ),
+                        ),
                       ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close, color: Colors.white54),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    "$cat • $title",
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12.5,
+                        color: kCyberCyan),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0A1424),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: kAlertOrange.withOpacity(0.55)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "⚡ Attack Blueprint (Kaise Overpass Hoga)",
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 11.5,
+                            color: kAlertOrange,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          "Step 1 (Entry Point): ${wt['step_1_entry'] ?? ''}",
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.white70),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          "Step 2 (Kaise Overpass / Bypass Hoga): ${wt['step_2_overpass'] ?? ''}",
+                          style: const TextStyle(
+                              fontSize: 11, color: Color(0xFFFCA5A5)),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          "Step 3 (Final Impact): ${wt['step_3_impact'] ?? ''}",
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.white70),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          "Step 4 (Kaise Lock Karein): ${wt['step_4_lock'] ?? ''}",
+                          style: const TextStyle(
+                              fontSize: 11, color: kElectricEmerald),
+                        ),
+                      ],
                     ),
                   ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    icon: const Icon(Icons.close, color: Colors.white54),
-                  ),
-                ],
-              ),
-              Text(
-                "$cat • $title",
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: kCyberCyan),
-              ),
-              const SizedBox(height: 10),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 280),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF04070C),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0x6600F5A0)),
-                  ),
-                  child: SingleChildScrollView(
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF04070C),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0x6600F5A0)),
+                    ),
                     child: SelectableText(
                       fixCode,
                       style: const TextStyle(
@@ -1866,50 +1965,494 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                       ),
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: kElectricEmerald,
-                        foregroundColor: Colors.black,
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: kElectricEmerald,
+                            foregroundColor: Colors.black,
+                          ),
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: fixCode));
+                            Navigator.pop(ctx);
+                            showKavachSnack(context, "Fix Code Copied ✅");
+                          },
+                          child: const Text("Copy Fix Code",
+                              style: TextStyle(fontWeight: FontWeight.w800)),
+                        ),
                       ),
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: fixCode));
-                        Navigator.pop(ctx);
-                        showKavachSnack(context, "Fix Code Copied ✅");
-                      },
-                      child: const Text("Copy Fix Code",
-                          style: TextStyle(fontWeight: FontWeight.w800)),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: kCyberCyan,
-                      side: const BorderSide(color: kCyberCyan),
-                    ),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      askAiSecurityCopilot(
-                        presetQuestion:
-                            "Bhai '$title' ($cat) ko simple Hinglish mein samjhao aur iska fix explain karo.",
-                        autoSpeak: true,
-                      );
-                    },
-                    icon: const Icon(Icons.volume_up_rounded, size: 17),
-                    label: const Text("Voice AI"),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: kCyberCyan,
+                          side: const BorderSide(color: kCyberCyan),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          askAiSecurityCopilot(
+                            presetQuestion:
+                                "$title ($cat) ko hacker kaise bypass/overpass kar sakta hai aur exact lock fix explain karo.",
+                            autoSpeak: true,
+                          );
+                        },
+                        icon: const Icon(Icons.volume_up_rounded, size: 17),
+                        label: const Text("Voice AI"),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
       ),
     );
+  }
+
+  bool apkBadgesEmpty(List<String> libs, List<String> dex) =>
+      !libs.any((l) => l.contains("libflutter")) && dex.isEmpty;
+
+  Map<String, dynamic> _buildOfflineFindingWalkthrough(
+      Map<String, dynamic> f, String target) {
+    final hay = "${f['category'] ?? ''} ${f['title_en'] ?? ''}".toLowerCase();
+    final loc = (f["exact_location"] ?? target).toString();
+    if (hay.contains("cors")) {
+      return {
+        "step_1_entry": "API endpoint '$loc' browser CORS headers bhejta hai.",
+        "step_2_overpass":
+            "Wildcard `*` ya Origin reflection ke zariye third-party site victim session se data read kar sakti hai.",
+        "step_3_impact": "Signed-in users ka private API data leak ho sakta hai.",
+        "step_4_lock":
+            "Exact frontend HTTPS origin whitelist karo aur wildcard CORS hatao.",
+      };
+    }
+    if (hay.contains("secret") ||
+        hay.contains("key") ||
+        hay.contains(".env") ||
+        hay.contains(".git")) {
+      return {
+        "step_1_entry": "Public config / JS / binary '$loc' mein credential mila hai.",
+        "step_2_overpass":
+            "Exposed key padhkar attacker app authentication aur WAF ko direct API calls se overpass kar sakta hai.",
+        "step_3_impact": "Unauthorized cloud/payment access aur quota abuse.",
+        "step_4_lock":
+            "Secret turant rotate karo aur .gitignore + gitleaks pre-commit hook lagao.",
+      };
+    }
+    return {
+      "step_1_entry": "Target surface '$loc' external requests / binary state handle karti hai.",
+      "step_2_overpass":
+          "Missing security headers, weak auth check ya TLS pinning na hone par protection layer overpass ho sakti hai.",
+      "step_3_impact": "Metadata leakage, MITM sniffing ya privilege risk.",
+      "step_4_lock": "Neeche diya copyable Fix Patch apply karke re-scan verify karo.",
+    };
+  }
+
+  List<Map<String, dynamic>> _buildOfflineStackWalkthroughs(
+      List<String> badges, String host) {
+    return badges.map((b) {
+      final bl = b.toLowerCase();
+      if (bl.contains("cloudflare")) {
+        return {
+          "badge": b,
+          "step_1_entry": "Traffic pehle Cloudflare CDN edge par aata hai before '$host'.",
+          "step_2_overpass":
+              "DNS history / MX records ya non-proxied subdomains se asli Origin IP milne par agar port 80/443 sab IPs ke liye open ho, toh request Cloudflare WAF ko overpass karke seedhe Origin par ja sakti hai.",
+          "step_3_impact": "WAF/DDoS shield aur rate-limiting bypass ho jati hai.",
+          "step_4_lock":
+              "Origin firewall par sirf Cloudflare IP ranges allow karo aur Authenticated Origin Pulls (mTLS) ON rakho.",
+          "fix_code":
+              "ssl_client_certificate /etc/ssl/certs/cloudflare-origin-pull.pem;\nssl_verify_client on;",
+        };
+      }
+      return {
+        "badge": b,
+        "step_1_entry": "$b '$host' ke edge/application stack ka active hissa hai.",
+        "step_2_overpass":
+            "Default banners, permissive CORS/cookies ya unguarded routes se security controls overpass ho sakte hain.",
+        "step_3_impact": "Service fingerprinting aur unauthorized API inspection.",
+        "step_4_lock":
+            "Hardened headers, server_tokens off aur strict JWT RBAC enforce karo.",
+        "fix_code":
+            "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;",
+      };
+    }).toList();
+  }
+
+  void _showStackWalkthroughModal(
+      String badge, List<dynamic> stackWalkthroughs) {
+    final target = (result?["target_name"] ?? "Target").toString();
+    Map<String, dynamic>? found;
+    for (final item in stackWalkthroughs) {
+      if (item is Map &&
+          (item["badge"] ?? "").toString().toLowerCase() ==
+              badge.toLowerCase()) {
+        found = Map<String, dynamic>.from(item);
+        break;
+      }
+    }
+    found ??= _buildOfflineStackWalkthroughs([badge], target).first;
+    final fixCode =
+        (found["fix_code"] ?? "# Enforce strict firewall & TLS policy").toString();
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: FrostedGlassCard(
+          padding: const EdgeInsets.all(20),
+          borderColor: kCyberCyan,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.layers_rounded, color: kCyberCyan),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        "$badge — Attack & Overpass Blueprint",
+                        style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: kCyberCyan),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close, color: Colors.white54),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text("Step 1 (Entry Point): ${found!['step_1_entry']}",
+                    style:
+                        const TextStyle(fontSize: 11.5, color: Colors.white70)),
+                const SizedBox(height: 5),
+                Text("Step 2 (Kaise Overpass Hoga): ${found['step_2_overpass']}",
+                    style: const TextStyle(
+                        fontSize: 11.5,
+                        color: kAlertCrimson,
+                        fontWeight: FontWeight.w600)),
+                const SizedBox(height: 5),
+                Text("Step 3 (Final Impact): ${found['step_3_impact']}",
+                    style:
+                        const TextStyle(fontSize: 11.5, color: Colors.white70)),
+                const SizedBox(height: 5),
+                Text("Step 4 (Kaise Lock Karein): ${found['step_4_lock']}",
+                    style: const TextStyle(
+                        fontSize: 11.5,
+                        color: kElectricEmerald,
+                        fontWeight: FontWeight.w600)),
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF04070C),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: kElectricEmerald.withOpacity(0.45)),
+                  ),
+                  child: SelectableText(
+                    fixCode,
+                    style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        color: kElectricEmerald),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                            backgroundColor: kElectricEmerald,
+                            foregroundColor: Colors.black),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: fixCode));
+                          Navigator.pop(ctx);
+                          showKavachSnack(context, "$badge Fix Code Copied ✅");
+                        },
+                        child: const Text("Copy Fix Code",
+                            style: TextStyle(fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                          foregroundColor: kCyberCyan,
+                          side: const BorderSide(color: kCyberCyan)),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        askAiSecurityCopilot(
+                          presetQuestion:
+                              "$badge ko attacker kaise bypass/overpass kar sakta hai aur origin/stack lock kaise karein?",
+                          autoSpeak: true,
+                        );
+                      },
+                      icon: const Icon(Icons.volume_up_rounded, size: 17),
+                      label: const Text("Voice AI"),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _pdfAscii(String raw) {
+    return raw
+        .replaceAll("₹", "Rs. ")
+        .replaceAll("•", "-")
+        .replaceAll("—", "-")
+        .replaceAll("–", "-")
+        .replaceAll(RegExp(r'[^\x0A\x20-\x7E]'), '');
+  }
+
+  Future<void> _downloadFullAuditPdf() async {
+    if (result == null || downloadingFullPdf) return;
+    HapticFeedback.mediumImpact();
+    setState(() => downloadingFullPdf = true);
+
+    final resData = result!;
+    final target = (resData["target_name"] ?? "Client Target").toString();
+    final tType = (resData["target_type"] ?? "Website / APK").toString();
+    final score = int.tryParse("${resData['security_score'] ?? 94}") ?? 94;
+    final findings = (resData["findings"] as List<dynamic>?) ?? [];
+    final xray = (resData["xray_modules"] as Map<String, dynamic>?) ?? {};
+    final badges = ((resData["tech_stack_badges"] as List<dynamic>?) ??
+            (xray["tech_stack_badges"] as List<dynamic>?) ??
+            const [])
+        .map((e) => e.toString())
+        .toList();
+    final stackWts = ((resData["tech_stack_walkthroughs"] as List<dynamic>?) ??
+            (xray["tech_stack_walkthroughs"] as List<dynamic>?) ??
+            _buildOfflineStackWalkthroughs(badges, target))
+        .toList();
+    final certin = (resData["certin_playbook"] as Map<String, dynamic>?) ??
+        (xray["certin_playbook"] as Map<String, dynamic>?) ??
+        {};
+
+    Uint8List? pdfBytes;
+
+    // 1. Try cloud backend Complete Full Audit PDF endpoint
+    try {
+      final resp = await http
+          .post(
+            Uri.parse("${widget.apiBase}/api/report/full-audit-pdf"),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode({
+              "target_name": target,
+              "target_type": tType,
+              "security_score": score,
+              "findings": findings,
+              "tech_stack_badges": badges,
+              "tech_stack_walkthroughs": stackWts,
+              "certin_playbook": certin,
+              "agency_name": agencyName,
+              "agency_contact": agencyContact,
+              "agency_tagline": agencyTagline,
+            }),
+          )
+          .timeout(const Duration(seconds: 24));
+      if (resp.statusCode == 200 && resp.bodyBytes.length > 500) {
+        pdfBytes = resp.bodyBytes;
+      }
+    } catch (_) {}
+
+    // 2. Automatic On-Device PDF Fallback via `pdf` package (always works offline)
+    if (pdfBytes == null) {
+      final doc = pw.Document();
+      doc.addPage(
+        pw.MultiPage(
+          pageFormat: pw_pdf.PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(28),
+          build: (pw.Context ctx) => [
+            pw.Container(
+              width: double.infinity,
+              padding: const pw.EdgeInsets.all(14),
+              decoration: pw.BoxDecoration(
+                color: pw_pdf.PdfColor.fromInt(0xFF06090F),
+                borderRadius: pw.BorderRadius.circular(6),
+              ),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    _pdfAscii("$agencyName - Full Cyber-Audit Report"),
+                    style: pw.TextStyle(
+                      fontSize: 16,
+                      fontWeight: pw.FontWeight.bold,
+                      color: pw_pdf.PdfColor.fromInt(0xFF00F5A0),
+                    ),
+                  ),
+                  pw.SizedBox(height: 4),
+                  pw.Text(
+                    _pdfAscii("$agencyTagline | Contact: $agencyContact"),
+                    style: pw.TextStyle(
+                        fontSize: 9,
+                        color: pw_pdf.PdfColor.fromInt(0xFF00D9F5)),
+                  ),
+                  pw.SizedBox(height: 6),
+                  pw.Text(
+                    _pdfAscii("Target: $target ($tType)  |  Score: $score/100"),
+                    style: pw.TextStyle(
+                        fontSize: 11,
+                        fontWeight: pw.FontWeight.bold,
+                        color: pw_pdf.PdfColors.white),
+                  ),
+                  if (badges.isNotEmpty)
+                    pw.Text(
+                      _pdfAscii("Tech Stack: ${badges.join(', ')}"),
+                      style: pw.TextStyle(
+                          fontSize: 9,
+                          color: pw_pdf.PdfColor.fromInt(0xFFFACC15)),
+                    ),
+                ],
+              ),
+            ),
+            pw.SizedBox(height: 12),
+            if (stackWts.isNotEmpty) ...[
+              pw.Text("Tech Stack & Overpass/Bypass Blueprints",
+                  style: pw.TextStyle(
+                      fontSize: 12, fontWeight: pw.FontWeight.bold)),
+              pw.SizedBox(height: 6),
+              ...stackWts.take(5).map((rawS) {
+                final s = Map<String, dynamic>.from(rawS as Map);
+                return pw.Container(
+                  margin: const pw.EdgeInsets.only(bottom: 8),
+                  padding: const pw.EdgeInsets.all(8),
+                  decoration: pw.BoxDecoration(
+                    border: pw.Border.all(
+                        color: pw_pdf.PdfColor.fromInt(0xFFCBD5E1)),
+                  ),
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(_pdfAscii("[${s['badge']}] Bypass Blueprint"),
+                          style: pw.TextStyle(
+                              fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                      pw.Text(_pdfAscii("Step 1 (Entry): ${s['step_1_entry']}"),
+                          style: const pw.TextStyle(fontSize: 8.5)),
+                      pw.Text(
+                          _pdfAscii("Step 2 (Overpass): ${s['step_2_overpass']}"),
+                          style: const pw.TextStyle(fontSize: 8.5)),
+                      pw.Text(_pdfAscii("Step 3 (Impact): ${s['step_3_impact']}"),
+                          style: const pw.TextStyle(fontSize: 8.5)),
+                      pw.Text(_pdfAscii("Step 4 (Lock): ${s['step_4_lock']}"),
+                          style: const pw.TextStyle(fontSize: 8.5)),
+                    ],
+                  ),
+                );
+              }),
+              pw.SizedBox(height: 8),
+            ],
+            pw.Text("Detailed Vulnerabilities & Remediation (${findings.length})",
+                style: pw.TextStyle(
+                    fontSize: 12, fontWeight: pw.FontWeight.bold)),
+            pw.SizedBox(height: 6),
+            if (findings.isEmpty)
+              pw.Text("Zero vulnerabilities detected. Score: $score/100.",
+                  style: const pw.TextStyle(fontSize: 10))
+            else
+              ...findings.asMap().entries.take(30).map((entry) {
+                final idx = entry.key + 1;
+                final f = Map<String, dynamic>.from(entry.value as Map);
+                final wt = f["attack_walkthrough"] is Map
+                    ? Map<String, dynamic>.from(f["attack_walkthrough"] as Map)
+                    : _buildOfflineFindingWalkthrough(f, target);
+                final fix = (f["fix_code"] ?? f["remediation_code"] ?? "")
+                    .toString();
+                return pw.Container(
+                  margin: const pw.EdgeInsets.only(bottom: 9),
+                  padding: const pw.EdgeInsets.all(8),
+                  decoration: pw.BoxDecoration(
+                    border: pw.Border.all(
+                        color: pw_pdf.PdfColor.fromInt(0xFF94A3B8)),
+                  ),
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        _pdfAscii(
+                            "$idx. [${f['severity'] ?? 'Risk'}] ${f['title_en'] ?? f['title_hi'] ?? ''}"),
+                        style: pw.TextStyle(
+                            fontSize: 10, fontWeight: pw.FontWeight.bold),
+                      ),
+                      pw.Text(
+                          _pdfAscii(
+                              "Location: ${f['exact_location'] ?? target}"),
+                          style: const pw.TextStyle(fontSize: 8.5)),
+                      pw.Text(
+                          _pdfAscii("Step 1 (Entry): ${wt['step_1_entry']}"),
+                          style: const pw.TextStyle(fontSize: 8.5)),
+                      pw.Text(
+                          _pdfAscii(
+                              "Step 2 (Overpass): ${wt['step_2_overpass']}"),
+                          style: const pw.TextStyle(fontSize: 8.5)),
+                      pw.Text(
+                          _pdfAscii("Step 3 (Impact): ${wt['step_3_impact']}"),
+                          style: const pw.TextStyle(fontSize: 8.5)),
+                      pw.Text(
+                          _pdfAscii("Step 4 (Lock): ${wt['step_4_lock']}"),
+                          style: const pw.TextStyle(fontSize: 8.5)),
+                      if (fix.isNotEmpty)
+                        pw.Text(
+                          _pdfAscii("Fix Patch:\n${fix.length > 500 ? fix.substring(0, 500) : fix}"),
+                          style: pw.TextStyle(
+                              fontSize: 7.5, font: pw.Font.courier()),
+                        ),
+                    ],
+                  ),
+                );
+              }),
+            pw.SizedBox(height: 8),
+            pw.Text("CERT-In 6-Hour Incident Playbook",
+                style: pw.TextStyle(
+                    fontSize: 11.5, fontWeight: pw.FontWeight.bold)),
+            pw.Text(
+              _pdfAscii((certin["playbook_text"] ??
+                      "T+0m: Rotate keys & block /.env/.git | T+120m: Preserve logs >=180 days | T+240m: Notify incident@cert-in.org.in within 6h.")
+                  .toString()),
+              style: const pw.TextStyle(fontSize: 8.5),
+            ),
+          ],
+        ),
+      );
+      pdfBytes = await doc.save();
+    }
+
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final safeTarget =
+          target.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      final filePath = "${dir.path}/KavachScan_Full_Audit_$safeTarget.pdf";
+      await File(filePath).writeAsBytes(pdfBytes);
+      if (mounted) {
+        showKavachSnack(context, "Full Audit PDF Saved & Ready to Share ✅");
+      }
+      await Share.shareXFiles(
+        [XFile(filePath)],
+        subject: "KavachScan Full Cyber-Audit Report - $target",
+        text: "Complete Cyber-Audit Report ($score/100) by $agencyName",
+      );
+    } catch (e) {
+      if (mounted) {
+        showKavachSnack(context, "PDF Export Error: $e", isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => downloadingFullPdf = false);
+    }
   }
 
   // ==========================================================================
@@ -2940,6 +3483,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         (xray["tech_stack_badges"] as List<dynamic>?) ??
         (serverOrigin["tech_stack"] as List<dynamic>?) ??
         const [];
+    final stackWts = (result?["tech_stack_walkthroughs"] as List<dynamic>?) ??
+        (xray["tech_stack_walkthroughs"] as List<dynamic>?) ??
+        const [];
 
     return Column(
       children: [
@@ -2991,45 +3537,65 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           ),
         ),
 
-        // Detected Tech Stack Badges (Cloudflare • FastAPI • React / APK Libs)
+        // Detected Tech Stack Badges (Cloudflare • FastAPI • React / APK Libs — Tap for Overpass Blueprint)
         if (rawBadges.isNotEmpty)
-          SizedBox(
-            height: 28,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              children: rawBadges
-                  .take(6)
-                  .map(
-                    (b) => Container(
-                      margin: const EdgeInsets.only(right: 6),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        color: kCyberCyan.withOpacity(0.12),
-                        border: Border.all(color: kCyberCyan.withOpacity(0.55)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.layers_rounded,
-                              size: 12, color: kCyberCyan),
-                          const SizedBox(width: 5),
-                          Text(
-                            b.toString(),
-                            style: const TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: kCyberCyan,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                height: 30,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: rawBadges
+                      .take(6)
+                      .map(
+                        (b) => GestureDetector(
+                          onTap: () =>
+                              _showStackWalkthroughModal(b.toString(), stackWts),
+                          child: Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(14),
+                              color: kCyberCyan.withOpacity(0.14),
+                              border: Border.all(
+                                  color: kCyberCyan.withOpacity(0.65)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.layers_rounded,
+                                    size: 12, color: kCyberCyan),
+                                const SizedBox(width: 5),
+                                Text(
+                                  b.toString(),
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: kCyberCyan,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                const Icon(Icons.bolt_rounded,
+                                    size: 11, color: kAlertOrange),
+                              ],
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                  )
-                  .toList(),
-            ),
+                        ),
+                      )
+                      .toList(),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 2, 16, 2),
+                child: Text(
+                  "Tap any Tech Stack badge for Step-by-Step Overpass/Bypass Blueprint",
+                  style: TextStyle(fontSize: 9.5, color: Colors.white54),
+                ),
+              ),
+            ],
           ),
 
         // Voice Playback Controls (Play / Pause / Replay / Stop)
@@ -3360,6 +3926,40 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             ],
           ),
         ),
+
+        // Prominent 1-Tap Bottom "Download Complete Audit Report (PDF)" Button
+        if (result != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: kElectricEmerald,
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                ),
+                onPressed: downloadingFullPdf ? null : _downloadFullAuditPdf,
+                icon: downloadingFullPdf
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.black),
+                      )
+                    : const Icon(Icons.download_rounded, size: 19),
+                label: Text(
+                  downloadingFullPdf
+                      ? "Generating Complete PDF..."
+                      : "📥 Download Complete Audit Report (PDF)",
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w900, fontSize: 13),
+                ),
+              ),
+            ),
+          ),
 
         // Bottom Two-Way Voice Hinglish Copilot Dock
         Padding(
@@ -4085,6 +4685,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             ? (f["attack_risk_hi"] ?? f["attack_risk_en"])
             : (f["attack_risk_en"] ?? f["attack_risk_hi"]))
         .toString();
+    final wtRaw = f["attack_walkthrough"];
+    final Map<String, dynamic> wt = wtRaw is Map
+        ? Map<String, dynamic>.from(wtRaw)
+        : _buildOfflineFindingWalkthrough(
+            f, (result?["target_name"] ?? "Target").toString());
 
     return FrostedGlassCard(
       padding: EdgeInsets.zero,
@@ -4106,47 +4711,87 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.all(12),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                "$sev • ${f['exact_location'] ?? ''}",
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: sevColor),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(title,
+                                  style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800)),
+                              const SizedBox(height: 2),
+                              Text(desc,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontSize: 11.5, color: Colors.white60)),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: kElectricEmerald.withOpacity(0.18),
+                            foregroundColor: kElectricEmerald,
+                            side: const BorderSide(color: kElectricEmerald),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 8),
+                          ),
+                          onPressed: () => showFixCodeModal(f),
+                          child: const Text("Get Fix Code",
+                              style: TextStyle(
+                                  fontSize: 11, fontWeight: FontWeight.w800)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF07111D),
+                        borderRadius: BorderRadius.circular(10),
+                        border:
+                            Border.all(color: kAlertOrange.withOpacity(0.35)),
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            "$sev • ${f['exact_location'] ?? ''}",
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          const Text(
+                            "⚡ Attack Blueprint (Kaise Overpass Hoga)",
                             style: TextStyle(
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w800,
-                                color: sevColor),
+                                color: kAlertOrange),
                           ),
-                          const SizedBox(height: 4),
-                          Text(title,
-                              style: const TextStyle(
-                                  fontSize: 13.5, fontWeight: FontWeight.w800)),
-                          const SizedBox(height: 2),
-                          Text(desc,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 11.5, color: Colors.white60)),
+                          const SizedBox(height: 3),
+                          Text(
+                            "1) Entry: ${wt['step_1_entry'] ?? ''}\n"
+                            "2) Overpass: ${wt['step_2_overpass'] ?? ''}\n"
+                            "3) Impact: ${wt['step_3_impact'] ?? ''}\n"
+                            "4) Lock: ${wt['step_4_lock'] ?? ''}",
+                            style: const TextStyle(
+                                fontSize: 10.5,
+                                color: Colors.white70,
+                                height: 1.32),
+                          ),
                         ],
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: kElectricEmerald.withOpacity(0.18),
-                        foregroundColor: kElectricEmerald,
-                        side: const BorderSide(color: kElectricEmerald),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 8),
-                      ),
-                      onPressed: () => showFixCodeModal(f),
-                      child: const Text("Get Fix Code",
-                          style: TextStyle(
-                              fontSize: 11, fontWeight: FontWeight.w800)),
                     ),
                   ],
                 ),

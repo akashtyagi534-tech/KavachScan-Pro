@@ -400,10 +400,12 @@ async def audit_website_detailed(
         findings = deep_pack.get("findings", findings)
         extracted_urls = deep_pack.get("extracted_urls", extracted_urls)
         stack_info = deep_pack.get("stack_info") or {}
+        stack_walkthroughs = deep_pack.get("tech_stack_walkthroughs") or []
         certin_playbook = deep_pack.get("certin_playbook") or {}
         extra_telem = deep_pack.get("extra_telemetry") or {}
     except Exception:
         stack_info = {"badges": []}
+        stack_walkthroughs = []
         certin_playbook = {}
         extra_telem = {}
 
@@ -461,6 +463,7 @@ async def audit_website_detailed(
             "hardcoded_keys_found": secret_hits,
         },
         "tech_stack_badges": stack_info.get("badges") or [],
+        "tech_stack_walkthroughs": stack_walkthroughs,
         "certin_playbook": certin_playbook,
         "auto_deep": extra_telem,
     }

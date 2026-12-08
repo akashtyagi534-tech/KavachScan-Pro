@@ -30,6 +30,7 @@ from scanner.defense_generator import (
     generate_audit_certificate_pdf,
     generate_client_review_pdf,
     generate_dual_mode_pdf,
+    generate_full_audit_pdf,
     generate_quotation_invoice_pdf,
     retest_poc_routes,
 )
@@ -66,7 +67,7 @@ from scanner.voice_ai import (
 )
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, normalize_url
 
-app = FastAPI(title="KavachScan Pro Max Cyber-Audit & Defense API", version="3.6.0")
+app = FastAPI(title="KavachScan Pro Max Cyber-Audit & Defense API", version="3.7.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -488,6 +489,19 @@ class PocRetestPayload(BaseModel):
     routes: list[str] = []
 
 
+class FullAuditPdfPayload(BaseModel):
+    target_name: str = "Audited Target"
+    target_type: str = "Website / APK"
+    security_score: int = 100
+    findings: list[dict] = []
+    tech_stack_badges: list[str] = []
+    tech_stack_walkthroughs: list[dict] = []
+    certin_playbook: dict = {}
+    agency_name: str = ""
+    agency_contact: str = ""
+    agency_tagline: str = ""
+
+
 class RepeaterPayload(BaseModel):
     url: str
     method: str = "GET"
@@ -786,7 +800,7 @@ def health():
     return {
         "status": "lockdown" if cfg.get("emergency_lockdown") == 1 else "online",
         "service": "KavachScan Pro Max",
-        "version": "3.6.0",
+        "version": "3.7.0",
         "tools_available": len(TOOLS_CATALOG),
         "timestamp": datetime.utcnow().isoformat(),
     }
@@ -838,8 +852,8 @@ async def app_latest_release():
     env_client = os.environ.get("CLIENT_APK_URL", "").strip()
     env_admin = os.environ.get("ADMIN_APK_URL", "").strip()
 
-    latest_version = env_ver or "3.6.0"
-    release_notes = "Autonomous Background Deep-Audit Engine (Tech Stack Badges, Cookie/CORS/GraphQL/JWT/IDOR, APK WebView/Ad-SDK/Pinning & CERT-In Playbook) + 500-Check Audit."
+    latest_version = env_ver or "3.7.0"
+    release_notes = "Step-by-Step Attack & Bypass Walkthroughs, Natural Voice Copilot & 1-Tap Full Audit PDF Download."
     client_url = env_client
     admin_url = env_admin
     release_html = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases"
@@ -1022,6 +1036,8 @@ async def scan_audit_500_endpoint(payload: Audit500Payload):
     full_audit = evaluate_audit_500(target, telemetry)
     xm = telemetry.get("xray_modules") or {}
     full_audit["tech_stack_badges"] = xm.get("tech_stack_badges") or ((xm.get("server_origin") or {}).get("tech_stack") or [])[:6]
+    if xm.get("tech_stack_walkthroughs"):
+        full_audit["tech_stack_walkthroughs"] = xm["tech_stack_walkthroughs"]
     if xm.get("certin_playbook"):
         full_audit["certin_playbook"] = xm["certin_playbook"]
     _record_telemetry(
@@ -1059,6 +1075,8 @@ async def scan_website_endpoint(payload: WebScanPayload):
         xray_modules=detailed["xray_modules"],
     )
     report["tech_stack_badges"] = detailed["xray_modules"].get("tech_stack_badges") or (detailed["xray_modules"].get("server_origin", {}).get("tech_stack") or [])[:6]
+    if detailed["xray_modules"].get("tech_stack_walkthroughs"):
+        report["tech_stack_walkthroughs"] = detailed["xray_modules"]["tech_stack_walkthroughs"]
     if detailed["xray_modules"].get("certin_playbook"):
         report["certin_playbook"] = detailed["xray_modules"]["certin_playbook"]
     report["audit_500_summary"] = _summarize_audit_500(
@@ -1101,6 +1119,8 @@ async def scan_file_endpoint(
 
     report = evaluate_and_record(user_name, user_mobile, user_email, scan_mode, fname, findings, xray_modules=xray_modules)
     report["tech_stack_badges"] = xray_modules.get("tech_stack_badges") or ((xray_modules.get("server_origin") or {}).get("tech_stack") or [])[:6]
+    if apk_deep.get("tech_stack_walkthroughs"):
+        report["tech_stack_walkthroughs"] = apk_deep["tech_stack_walkthroughs"]
     if apk_deep.get("certin_playbook"):
         report["certin_playbook"] = apk_deep["certin_playbook"]
     report["file_metadata"] = {
@@ -1155,6 +1175,7 @@ async def deep_hacker_xray_endpoint(payload: DeepHackerXrayPayload):
         )
         xray_res["findings"] = auto_deep["findings"]
         xray_res["tech_stack_badges"] = (auto_deep.get("stack_info") or {}).get("badges") or []
+        xray_res["tech_stack_walkthroughs"] = auto_deep.get("tech_stack_walkthroughs") or []
         xray_res["certin_playbook"] = auto_deep.get("certin_playbook") or {}
         xray_res["extra_telemetry"] = auto_deep.get("extra_telemetry") or {}
     except Exception:
@@ -1880,6 +1901,31 @@ def client_review_pdf_endpoint(payload: ClientReviewPdfPayload):
         io.BytesIO(pdf_bytes),
         media_type="application/pdf",
         headers={"Content-Disposition": "attachment; filename=KavachScan_Client_Review_Sheet.pdf"},
+    )
+
+
+@app.post("/api/report/full-audit-pdf")
+def full_audit_pdf_endpoint(payload: FullAuditPdfPayload):
+    conn = get_db()
+    brand = conn.execute("SELECT * FROM agency_branding WHERE id = 1").fetchone()
+    conn.close()
+    b = dict(brand) if brand else {}
+    pdf_bytes = generate_full_audit_pdf(
+        target_name=payload.target_name,
+        target_type=payload.target_type,
+        security_score=payload.security_score,
+        findings=payload.findings,
+        tech_stack_badges=payload.tech_stack_badges,
+        tech_stack_walkthroughs=payload.tech_stack_walkthroughs,
+        certin_playbook=payload.certin_playbook,
+        agency_name=payload.agency_name.strip() or b.get("agency_name", "KavachScan Cyber Consultancy"),
+        agency_contact=payload.agency_contact.strip() or b.get("agency_contact", "security@kavachscan.pro"),
+        agency_tagline=payload.agency_tagline.strip() or b.get("agency_tagline", "Authorized App & Web Security Review"),
+    )
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": "attachment; filename=KavachScan_Full_Audit_Report.pdf"},
     )
 
 
