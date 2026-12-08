@@ -2,12 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'theme.dart';
+
+const MethodChannel _updaterChannel = MethodChannel("com.kavachscan/updater");
 
 class OtaState {
   final String currentVersion;
@@ -19,8 +22,8 @@ class OtaState {
   final String syncedAt;
 
   const OtaState({
-    this.currentVersion = '3.8.0',
-    this.latestVersion = '3.8.0',
+    this.currentVersion = '4.0.0',
+    this.latestVersion = '4.0.0',
     this.apkUrl = '',
     this.releaseNotes = '',
     this.updateAvailable = false,
@@ -46,12 +49,42 @@ int compareSemver(String a, String b) {
   return 0;
 }
 
+Future<void> _downloadAndInstallClientApk({
+  required String apkUrl,
+  required void Function(double progress, String status) onProgress,
+}) async {
+  onProgress(0.0, "Downloading APK update...");
+  final dir = await getApplicationDocumentsDirectory();
+  final savePath = "${dir.path}/kavachscan_ota_update.apk";
+  await Dio().download(
+    apkUrl,
+    savePath,
+    onReceiveProgress: (received, total) {
+      if (total > 0) {
+        onProgress(received / total, "Downloading APK (${((received / total) * 100).round()}%)...");
+      }
+    },
+  );
+  onProgress(1.0, "Launching Android Installer...");
+  try {
+    final ok = await _updaterChannel.invokeMethod<bool>(
+      "installApk",
+      {"filePath": savePath},
+    );
+    if (ok == true) return;
+  } catch (_) {}
+  await OpenFilex.open(
+    savePath,
+    type: 'application/vnd.android.package-archive',
+  );
+}
+
 class OtaUpdaterService {
   static Future<OtaState> syncAndCheck({
     required String apiBase,
     required bool isAdminApp,
   }) async {
-    String curVer = '3.1.0';
+    String curVer = '4.0.0';
     try {
       final info = await PackageInfo.fromPlatform();
       if (info.version.isNotEmpty) curVer = info.version;
@@ -59,6 +92,9 @@ class OtaUpdaterService {
 
     List<dynamic> rules = [];
     String syncedAt = '';
+    String latestVer = curVer;
+    String apkUrl = '';
+    String notes = '';
 
     // 1. Read cached live config first for instant startup
     try {
@@ -71,7 +107,7 @@ class OtaUpdaterService {
       }
     } catch (_) {}
 
-    // 2. Sync live config from backend
+    // 2. Sync live config + release metadata from backend (/api/app/live-config)
     try {
       final cfgRes = await http
           .get(Uri.parse("$apiBase/api/app/live-config"))
@@ -80,30 +116,37 @@ class OtaUpdaterService {
         final cfg = jsonDecode(cfgRes.body) as Map<String, dynamic>;
         rules = (cfg["dynamic_rules"] as List<dynamic>?) ?? rules;
         syncedAt = (cfg["synced_at"] ?? "").toString();
+        if ((cfg["latest_version"] ?? "").toString().isNotEmpty) {
+          latestVer = cfg["latest_version"].toString();
+        }
+        apkUrl = (isAdminApp
+                ? (cfg["admin_apk_url"] ?? "")
+                : (cfg["client_apk_url"] ?? ""))
+            .toString();
+        notes = (cfg["release_notes"] ?? "").toString();
         final dir = await getApplicationDocumentsDirectory();
         await File("${dir.path}/kavach_live_config.json")
             .writeAsString(cfgRes.body);
       }
     } catch (_) {}
 
-    // 3. Check latest GitHub release APK
-    String latestVer = curVer;
-    String apkUrl = '';
-    String notes = '';
-    try {
-      final relRes = await http
-          .get(Uri.parse("$apiBase/api/app/latest-release"))
-          .timeout(const Duration(seconds: 8));
-      if (relRes.statusCode == 200) {
-        final rel = jsonDecode(relRes.body) as Map<String, dynamic>;
-        latestVer = (rel["latest_version"] ?? curVer).toString();
-        apkUrl = (isAdminApp
-                ? (rel["admin_apk_url"] ?? "")
-                : (rel["client_apk_url"] ?? ""))
-            .toString();
-        notes = (rel["release_notes"] ?? "").toString();
-      }
-    } catch (_) {}
+    // 3. Fallback to /api/app/latest-release only if needed
+    if (apkUrl.isEmpty) {
+      try {
+        final relRes = await http
+            .get(Uri.parse("$apiBase/api/app/latest-release"))
+            .timeout(const Duration(seconds: 8));
+        if (relRes.statusCode == 200) {
+          final rel = jsonDecode(relRes.body) as Map<String, dynamic>;
+          latestVer = (rel["latest_version"] ?? latestVer).toString();
+          apkUrl = (isAdminApp
+                  ? (rel["admin_apk_url"] ?? "")
+                  : (rel["client_apk_url"] ?? ""))
+              .toString();
+          notes = (rel["release_notes"] ?? notes).toString();
+        }
+      } catch (_) {}
+    }
 
     final hasUpdate =
         compareSemver(latestVer, curVer) > 0 && apkUrl.isNotEmpty;
@@ -118,6 +161,126 @@ class OtaUpdaterService {
       syncedAt: syncedAt,
     );
   }
+}
+
+Future<void> showKavachOtaUpdateDialog(BuildContext context, OtaState ota) async {
+  if (!ota.updateAvailable || ota.apkUrl.isEmpty) return;
+  bool downloading = false;
+  double progress = 0.0;
+  String? statusText;
+  bool started = false;
+
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: !downloading,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDlgState) => AlertDialog(
+        backgroundColor: const Color(0xFF0A1424),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: kElectricEmerald, width: 1.4),
+        ),
+        title: Row(
+          children: [
+            const Icon(Icons.system_update_rounded, color: kElectricEmerald),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                "Update Available (v${ota.latestVersion})",
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                  color: kElectricEmerald,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              "Installed: v${ota.currentVersion}  ->  Latest: v${ota.latestVersion}",
+              style: const TextStyle(fontSize: 12, color: kCyberCyan, fontWeight: FontWeight.w700),
+            ),
+            if (ota.releaseNotes.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                ota.releaseNotes,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: Colors.white70),
+              ),
+            ],
+            if (downloading || statusText != null) ...[
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(
+                  value: downloading ? progress : null,
+                  minHeight: 8,
+                  backgroundColor: Colors.white12,
+                  color: kCyberCyan,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                "${(progress * 100).round()}% • ${statusText ?? ''}",
+                style: const TextStyle(fontSize: 11.5, color: kCyberCyan),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: downloading ? null : () => Navigator.pop(ctx),
+            child: const Text("Later", style: TextStyle(color: Colors.white60)),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: kElectricEmerald,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: (downloading || started)
+                ? null
+                : () async {
+                    started = true;
+                    setDlgState(() {
+                      downloading = true;
+                      progress = 0.0;
+                      statusText = "Starting APK download...";
+                    });
+                    try {
+                      await _downloadAndInstallClientApk(
+                        apkUrl: ota.apkUrl,
+                        onProgress: (p, msg) {
+                          if (!ctx.mounted) return;
+                          setDlgState(() {
+                            progress = p;
+                            statusText = msg;
+                          });
+                        },
+                      );
+                    } catch (e) {
+                      if (ctx.mounted) {
+                        setDlgState(() => statusText = "Update failed: $e");
+                      }
+                    } finally {
+                      started = false;
+                      if (ctx.mounted) setDlgState(() => downloading = false);
+                    }
+                  },
+            icon: const Icon(Icons.download_for_offline_rounded, size: 17),
+            label: Text(
+              downloading ? "Installing..." : "Install Now",
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class OtaUpdateBanner extends StatefulWidget {
@@ -147,23 +310,15 @@ class _OtaUpdateBannerState extends State<OtaUpdateBanner> {
       statusText = "Downloading APK update...";
     });
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final savePath = "${dir.path}/kavachscan_ota_update.apk";
-      await Dio().download(
-        widget.ota.apkUrl,
-        savePath,
-        onReceiveProgress: (received, total) {
-          if (total > 0 && mounted) {
-            setState(() => progress = received / total);
-          }
+      await _downloadAndInstallClientApk(
+        apkUrl: widget.ota.apkUrl,
+        onProgress: (p, msg) {
+          if (!mounted) return;
+          setState(() {
+            progress = p;
+            statusText = msg;
+          });
         },
-      );
-      if (mounted) {
-        setState(() => statusText = "Launching Android Installer...");
-      }
-      await OpenFilex.open(
-        savePath,
-        type: 'application/vnd.android.package-archive',
       );
     } catch (e) {
       if (mounted) {

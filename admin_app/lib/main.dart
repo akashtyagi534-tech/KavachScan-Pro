@@ -313,6 +313,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
   String? adminAiReply;
 
   bool isSpeaking = false;
+  bool _otaDialogShown = false;
 
   String get _apiBase => apiBaseCtrl.text.trim().isEmpty
       ? kDefaultApiBase
@@ -334,7 +335,14 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
 
   Future<void> _syncAdminOta() async {
     final next = await AdminOtaService.syncAndCheck(_apiBase);
-    if (mounted) setState(() => adminOta = next);
+    if (!mounted) return;
+    setState(() => adminOta = next);
+    if (next.updateAvailable && !_otaDialogShown) {
+      _otaDialogShown = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) showAdminOtaUpdateDialog(context, next);
+      });
+    }
   }
 
   Future<void> _initTts() async {

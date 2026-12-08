@@ -1395,7 +1395,18 @@ def build_finding_poc_bundle(finding: dict, target_name: str, is_apk: bool = Fal
         usage = "Chhota configuration ya metadata signal attacker ko initial recon blueprint deta hai jisse woh aage weak endpoints aur headers prioritize karta hai."
         cmd = f"curl -sI --max-time 10 {quoted_url}" if quoted_url else (f"unzip -l {safe_target_file} | head -n 20" if is_binary_target else "# Verify endpoint headers passively via curl -sI")
 
+    wt = finding.get("attack_walkthrough") if isinstance(finding.get("attack_walkthrough"), dict) else {}
+    lock_step = str(wt.get("step_4_lock") or "").strip()
+    if lock_step:
+        how_secure = lock_step
+    elif is_binary_target:
+        how_secure = "AndroidManifest/Gradle release build hard karein: debuggable=false, allowBackup=false, R8/ProGuard ON karein aur .map files strip karein."
+    else:
+        how_secure = "Nginx/Cloudflare/Backend middleware par strict security headers, Cache-Control: no-store, aur internal routes par JWT/Auth lock lagayein."
+
     return {
+        "exact_entry_point": str(finding.get("exact_entry_point") or loc).strip()[:180],
+        "how_to_secure_hinglish": str(finding.get("how_to_secure_hinglish") or how_secure).strip(),
         "hacker_usage_hinglish": str(finding.get("hacker_usage_hinglish") or usage).strip(),
         "safe_poc_command": str(finding.get("safe_poc_command") or cmd).strip(),
         "live_proof_preview": str(finding.get("live_proof_preview") or proof).strip()[:220],
@@ -1449,6 +1460,8 @@ def enrich_findings_and_report(
             f["attack_walkthrough"] = wt_obj
             f["attack_walkthrough_text"] = wt_txt
         poc = build_finding_poc_bundle(f, target_name, is_apk=is_apk)
+        f["exact_entry_point"] = poc["exact_entry_point"]
+        f["how_to_secure_hinglish"] = poc["how_to_secure_hinglish"]
         f["hacker_usage_hinglish"] = poc["hacker_usage_hinglish"]
         f["safe_poc_command"] = poc["safe_poc_command"]
         f["live_proof_preview"] = poc["live_proof_preview"]

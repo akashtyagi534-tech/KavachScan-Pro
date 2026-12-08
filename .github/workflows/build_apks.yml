@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-client-apk:
     runs-on: ubuntu-latest
@@ -129,6 +132,30 @@ jobs:
               m = m.replace('<application', '<application android:requestLegacyExternalStorage="true"', 1)
           if 'android:roundIcon=' not in m:
               m = m.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"', 1)
+          os.makedirs('android/app/src/main/res/xml', exist_ok=True)
+          file_paths_xml = '''<?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <files-path name="app_files" path="."/>
+              <cache-path name="app_cache" path="."/>
+              <external-files-path name="ext_files" path="."/>
+              <external-path name="ext_root" path="."/>
+          </paths>
+          '''
+          with open('android/app/src/main/res/xml/file_paths.xml', 'w') as fx:
+              fx.write(textwrap.dedent(file_paths_xml).lstrip())
+          file_provider_xml = '''
+              <provider
+                  android:name="androidx.core.content.FileProvider"
+                  android:authorities="${applicationId}.fileprovider"
+                  android:exported="false"
+                  android:grantUriPermissions="true">
+                  <meta-data
+                      android:name="android.support.FILE_PROVIDER_PATHS"
+                      android:resource="@xml/file_paths"/>
+              </provider>
+          '''
+          if 'androidx.core.content.FileProvider' not in m:
+              m = m.replace('</application>', file_provider_xml + '\n    </application>', 1)
           intent_filters = '''
               <intent-filter>
                   <action android:name="android.intent.action.VIEW"/>
@@ -167,6 +194,7 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.provider.OpenableColumns
+          import androidx.core.content.FileProvider
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
           import io.flutter.plugin.common.MethodChannel
@@ -177,6 +205,7 @@ jobs:
           class MainActivity: FlutterActivity() {
               private val CHANNEL = "com.kavachscan/shared_file"
               private val INSTALLED_APPS_CHANNEL = "com.kavachscan/installed_apps"
+              private val UPDATER_CHANNEL = "com.kavachscan/updater"
               private var pendingPath: String? = null
               private var methodChannel: MethodChannel? = null
 
@@ -238,6 +267,31 @@ jobs:
                               }.start()
                           }
                           else -> result.notImplemented()
+                      }
+                  }
+
+                  val updaterChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
+                  updaterChannel.setMethodCallHandler { call, result ->
+                      if (call.method == "installApk") {
+                          val path = call.argument<String>("filePath") ?: ""
+                          try {
+                              val apkFile = File(path)
+                              if (!apkFile.exists()) {
+                                  result.error("NOT_FOUND", "APK file not found: $path", null)
+                                  return@setMethodCallHandler
+                              }
+                              val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", apkFile)
+                              val intent = Intent(Intent.ACTION_VIEW).apply {
+                                  setDataAndType(uri, "application/vnd.android.package-archive")
+                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                              }
+                              startActivity(intent)
+                              result.success(true)
+                          } catch (e: Exception) {
+                              result.error("INSTALL_ERR", e.message, null)
+                          }
+                      } else {
+                          result.notImplemented()
                       }
                   }
               }
@@ -387,7 +441,7 @@ jobs:
           EOF
           python3 -m pip install -q pillow || true
           python3 - << 'PYEOF'
-          import glob, os, re
+          import glob, os, re, textwrap
           try:
               from PIL import Image, ImageDraw
               src_path = 'assets/branding/admin_icon_source.jpg'
@@ -466,7 +520,76 @@ jobs:
                   m = m.replace('<uses-permission android:name="android.permission.INTERNET"/>', admin_perms, 1)
               else:
                   m = m.replace('<application', admin_perms + '\n    <application', 1)
+          os.makedirs('android/app/src/main/res/xml', exist_ok=True)
+          file_paths_xml = '''<?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <files-path name="app_files" path="."/>
+              <cache-path name="app_cache" path="."/>
+              <external-files-path name="ext_files" path="."/>
+              <external-path name="ext_root" path="."/>
+          </paths>
+          '''
+          with open('android/app/src/main/res/xml/file_paths.xml', 'w') as fx:
+              fx.write(textwrap.dedent(file_paths_xml).lstrip())
+          file_provider_xml = '''
+              <provider
+                  android:name="androidx.core.content.FileProvider"
+                  android:authorities="${applicationId}.fileprovider"
+                  android:exported="false"
+                  android:grantUriPermissions="true">
+                  <meta-data
+                      android:name="android.support.FILE_PROVIDER_PATHS"
+                      android:resource="@xml/file_paths"/>
+              </provider>
+          '''
+          if 'androidx.core.content.FileProvider' not in m:
+              m = m.replace('</application>', file_provider_xml + '\n    </application>', 1)
           with open(manifest_path, 'w') as f: f.write(m)
+          admin_kt_path = 'android/app/src/main/kotlin/com/kavachscan/admin/kavachscan_admin/MainActivity.kt'
+          os.makedirs(os.path.dirname(admin_kt_path), exist_ok=True)
+          admin_kt_code = '''
+          package com.kavachscan.admin.kavachscan_admin
+
+          import android.content.Intent
+          import androidx.core.content.FileProvider
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+          import java.io.File
+
+          class MainActivity: FlutterActivity() {
+              private val UPDATER_CHANNEL = "com.kavachscan/updater"
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
+                      .setMethodCallHandler { call, result ->
+                          if (call.method == "installApk") {
+                              val path = call.argument<String>("filePath") ?: ""
+                              try {
+                                  val apkFile = File(path)
+                                  if (!apkFile.exists()) {
+                                      result.error("NOT_FOUND", "APK file not found: $path", null)
+                                      return@setMethodCallHandler
+                                  }
+                                  val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", apkFile)
+                                  val intent = Intent(Intent.ACTION_VIEW).apply {
+                                      setDataAndType(uri, "application/vnd.android.package-archive")
+                                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                  }
+                                  startActivity(intent)
+                                  result.success(true)
+                              } catch (e: Exception) {
+                                  result.error("INSTALL_ERR", e.message, null)
+                              }
+                          } else {
+                              result.notImplemented()
+                          }
+                      }
+              }
+          }
+          '''
+          with open(admin_kt_path, 'w') as fk: fk.write(textwrap.dedent(admin_kt_code).lstrip())
           PYEOF
           flutter pub get
           for attempt in 1 2 3; do
@@ -484,3 +607,39 @@ jobs:
         with:
           name: KavachScan-Admin-arm64
           path: KavachScan-Admin-arm64.apk
+
+  publish-github-release:
+    needs: [build-client-apk, build-admin-apk]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: KavachScan-Client-arm64
+          path: release_assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: KavachScan-Admin-arm64
+          path: release_assets
+      - name: Extract Release Version
+        id: meta
+        run: |
+          VER=$(grep -E '^version:' client_app/pubspec.yaml | head -n1 | sed -E 's/^version:\s*([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VER" >> "$GITHUB_OUTPUT"
+          ls -lh release_assets/
+      - name: Publish GitHub Release with Raw APKs
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: KavachScan Pro Max ${{ steps.meta.outputs.tag }}
+          make_latest: true
+          generate_release_notes: true
+          files: |
+            release_assets/KavachScan-Client-arm64.apk
+            release_assets/KavachScan-Admin-arm64.apk

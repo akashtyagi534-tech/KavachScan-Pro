@@ -1,0 +1,873 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+
+import 'theme.dart';
+import 'ultra_widgets.dart';
+
+class LiveHackerPocLabScreen extends StatefulWidget {
+  final String apiBase;
+  final String initialTargetUrl;
+  final Uint8List? initialApkBytes;
+  final String? initialApkName;
+  final void Function(String question)? onAskVoiceCopilot;
+  final void Function(Map<String, dynamic> finding)? onAddFindingToPdf;
+  final Future<Map<String, dynamic>?> Function()? onPickInstalledApk;
+
+  const LiveHackerPocLabScreen({
+    super.key,
+    required this.apiBase,
+    this.initialTargetUrl = '',
+    this.initialApkBytes,
+    this.initialApkName,
+    this.onAskVoiceCopilot,
+    this.onAddFindingToPdf,
+    this.onPickInstalledApk,
+  });
+
+  @override
+  State<LiveHackerPocLabScreen> createState() => _LiveHackerPocLabScreenState();
+}
+
+class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
+  String _selectedTool = 'origin';
+  late final TextEditingController _urlCtrl;
+  final TextEditingController _jwtCtrl = TextEditingController();
+  bool _running = false;
+  String? _error;
+  Map<String, dynamic>? _toolResult;
+  bool _clickjackOverlayVisible = true;
+  bool _addedToPdf = false;
+  Uint8List? _apkBytes;
+  String? _apkName;
+
+  static const _tools = [
+    {'id': 'origin', 'label': 'Origin IP Map', 'icon': Icons.dns_rounded},
+    {'id': 'jwt', 'label': 'JWT Auditor', 'icon': Icons.key_rounded},
+    {'id': 'clickjack', 'label': 'Clickjack Visual', 'icon': Icons.layers_rounded},
+    {'id': 'paths', 'label': 'Sensitive Paths', 'icon': Icons.folder_off_rounded},
+    {'id': 'email', 'label': 'Email Spoof', 'icon': Icons.mark_email_unread_rounded},
+    {'id': 'apk', 'label': 'APK X-Ray Map', 'icon': Icons.android_rounded},
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _urlCtrl = TextEditingController(
+      text: widget.initialTargetUrl.trim().isNotEmpty
+          ? widget.initialTargetUrl.trim()
+          : 'https://example.com',
+    );
+    _apkBytes = widget.initialApkBytes;
+    _apkName = widget.initialApkName;
+  }
+
+  @override
+  void dispose() {
+    _urlCtrl.dispose();
+    _jwtCtrl.dispose();
+    super.dispose();
+  }
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(msg, style: const TextStyle(color: Colors.white)),
+        backgroundColor: const Color(0xFF0A1424),
+        behavior: SnackBarBehavior.floating,
+      ));
+  }
+
+  void _loadDemoJwt() {
+    final hdr = base64Url
+        .encode(utf8.encode(jsonEncode({"alg": "none", "typ": "JWT"})))
+        .replaceAll('=', '');
+    final pay = base64Url
+        .encode(utf8.encode(jsonEncode({"sub": "user_1042", "role": "user", "demo": true})))
+        .replaceAll('=', '');
+    setState(() {
+      _jwtCtrl.text = "$hdr.$pay.";
+      _error = null;
+    });
+  }
+
+  Future<void> _pickLocalApk() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        withData: true,
+      );
+      if (picked == null || picked.files.isEmpty) return;
+      final f = picked.files.first;
+      Uint8List? bytes = f.bytes;
+      if (bytes == null && f.path != null) {
+        bytes = await File(f.path!).readAsBytes();
+      }
+      if (bytes == null) return;
+      setState(() {
+        _apkBytes = bytes;
+        _apkName = f.name;
+        _error = null;
+      });
+    } catch (e) {
+      setState(() => _error = "File pick failed: $e");
+    }
+  }
+
+  Future<void> _runSelectedTool() async {
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _running = true;
+      _error = null;
+      _addedToPdf = false;
+      _toolResult = null;
+    });
+
+    try {
+      if (_selectedTool == 'apk') {
+        if (_apkBytes == null || _apkBytes!.isEmpty) {
+          setState(() {
+            _running = false;
+            _error = "Please pick an .APK file or installed app first.";
+          });
+          return;
+        }
+        final req = http.MultipartRequest(
+          "POST",
+          Uri.parse("${widget.apiBase}/api/poc/apk-xray-strings"),
+        );
+        req.files.add(http.MultipartFile.fromBytes(
+          "file",
+          _apkBytes!,
+          filename: _apkName ?? "target.apk",
+        ));
+        final streamed = await req.send().timeout(const Duration(seconds: 25));
+        final res = await http.Response.fromStream(streamed);
+        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        if (res.statusCode != 200) {
+          throw Exception(decoded["detail"] ?? "HTTP ${res.statusCode}");
+        }
+        if (mounted) {
+          setState(() {
+            _toolResult = decoded;
+            _running = false;
+          });
+        }
+        return;
+      }
+
+      late final String endpoint;
+      late final Map<String, dynamic> payload;
+      if (_selectedTool == 'origin') {
+        endpoint = "/api/poc/origin-ip-mapper";
+        payload = {"url": _urlCtrl.text.trim()};
+      } else if (_selectedTool == 'jwt') {
+        if (_jwtCtrl.text.trim().isEmpty) {
+          _loadDemoJwt();
+        }
+        endpoint = "/api/poc/jwt-auditor";
+        payload = {"token": _jwtCtrl.text.trim()};
+      } else if (_selectedTool == 'clickjack') {
+        endpoint = "/api/poc/clickjack-check";
+        payload = {"url": _urlCtrl.text.trim()};
+      } else if (_selectedTool == 'paths') {
+        endpoint = "/api/poc/sensitive-paths";
+        payload = {"url": _urlCtrl.text.trim()};
+      } else {
+        endpoint = "/api/poc/email-spoof-check";
+        payload = {"domain": _urlCtrl.text.trim()};
+      }
+
+      final res = await http
+          .post(
+            Uri.parse("${widget.apiBase}$endpoint"),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 20));
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200) {
+        throw Exception(decoded["detail"] ?? "HTTP ${res.statusCode}");
+      }
+      if (mounted) {
+        setState(() {
+          _toolResult = decoded;
+          _running = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _running = false;
+          _error = "$e";
+        });
+      }
+    }
+  }
+
+  Color _sevColor(String sev) {
+    final s = sev.toUpperCase();
+    if (s == 'CRITICAL') return kAlertCrimson;
+    if (s == 'HIGH') return kAlertOrange;
+    if (s == 'MEDIUM') return const Color(0xFFFACC15);
+    if (s == 'SAFE' || s == 'INFO') return kElectricEmerald;
+    return kCyberCyan;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: kBgObsidian,
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF0A1424),
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              "Live Hacker-View PoC Lab",
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w900,
+                color: kCyberCyan,
+              ),
+            ),
+            Text(
+              "Client Demo Mode • 6 Read-Only SSRF-Guarded Tools",
+              style: TextStyle(fontSize: 11, color: Colors.white60),
+            ),
+          ],
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: _tools.map((t) {
+                final id = t['id'] as String;
+                final active = _selectedTool == id;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    selected: active,
+                    selectedColor: kCyberCyan.withOpacity(0.22),
+                    backgroundColor: const Color(0xFF0D1726),
+                    side: BorderSide(
+                      color: active ? kCyberCyan : Colors.white12,
+                    ),
+                    avatar: Icon(
+                      t['icon'] as IconData,
+                      size: 16,
+                      color: active ? kCyberCyan : Colors.white60,
+                    ),
+                    label: Text(
+                      t['label'] as String,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: active ? FontWeight.w800 : FontWeight.w500,
+                        color: active ? kCyberCyan : Colors.white70,
+                      ),
+                    ),
+                    onSelected: (_) => setState(() {
+                      _selectedTool = id;
+                      _toolResult = null;
+                      _error = null;
+                      _addedToPdf = false;
+                    }),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          FrostedGlassCard(
+            padding: const EdgeInsets.all(14),
+            borderColor: kCyberCyan.withOpacity(0.55),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_selectedTool == 'jwt') ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        "Paste JWT Token (eyJ...)",
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13,
+                          color: kElectricEmerald,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _loadDemoJwt,
+                        child: const Text(
+                          "Load Sample Weak JWT",
+                          style: TextStyle(color: kCyberCyan, fontSize: 11.5),
+                        ),
+                      ),
+                    ],
+                  ),
+                  TextField(
+                    controller: _jwtCtrl,
+                    maxLines: 3,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+                    decoration: InputDecoration(
+                      hintText: "eyJhbGciOi...",
+                      filled: true,
+                      fillColor: const Color(0xFF050B14),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ] else if (_selectedTool == 'apk') ...[
+                  Text(
+                    _apkName != null
+                        ? "Selected APK: $_apkName (${((_apkBytes?.length ?? 0) / (1024 * 1024)).toStringAsFixed(2)} MB)"
+                        : "Select .APK file or pick an installed app to extract Endpoints & Keys",
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: kCyberCyan,
+                            side: const BorderSide(color: kCyberCyan),
+                          ),
+                          onPressed: _pickLocalApk,
+                          icon: const Icon(Icons.folder_open_rounded, size: 17),
+                          label: const Text("Pick .APK File"),
+                        ),
+                      ),
+                      if (widget.onPickInstalledApk != null) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: kElectricEmerald,
+                              side: const BorderSide(color: kElectricEmerald),
+                            ),
+                            onPressed: () async {
+                              final picked = await widget.onPickInstalledApk!.call();
+                              if (picked != null && mounted) {
+                                setState(() {
+                                  _apkBytes = picked["bytes"] as Uint8List?;
+                                  _apkName = picked["name"] as String?;
+                                  _error = null;
+                                });
+                              }
+                            },
+                            icon: const Icon(Icons.apps_rounded, size: 17),
+                            label: const Text("Installed App"),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ] else ...[
+                  Text(
+                    _selectedTool == 'email'
+                        ? "Target Domain or Website URL (SPF + _dmarc DNS-over-HTTPS)"
+                        : "Target Public Website URL (Read-Only Probe)",
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
+                      color: kElectricEmerald,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _urlCtrl,
+                    style: const TextStyle(fontSize: 13.5),
+                    decoration: InputDecoration(
+                      hintText: "https://example.com",
+                      prefixIcon: const Icon(Icons.language_rounded, color: kCyberCyan),
+                      filled: true,
+                      fillColor: const Color(0xFF050B14),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kElectricEmerald,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    onPressed: _running ? null : _runSelectedTool,
+                    icon: _running
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.black,
+                            ),
+                          )
+                        : const Icon(Icons.play_arrow_rounded),
+                    label: Text(
+                      _running ? "Running Read-Only PoC Check..." : "Run Live Hacker-View Check",
+                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            FrostedGlassCard(
+              padding: const EdgeInsets.all(12),
+              borderColor: kAlertCrimson,
+              child: Text(_error!, style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 12.5)),
+            ),
+          ],
+
+          if (_toolResult != null) ...[
+            const SizedBox(height: 12),
+            _buildResultSection(_toolResult!),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildResultSection(Map<String, dynamic> res) {
+    final sev = (res["severity"] ?? "Info").toString();
+    final sevClr = _sevColor(sev);
+    final entryPt = (res["exact_entry_point"] ?? "").toString();
+    final howSecure = (res["how_to_secure_hinglish"] ?? "").toString();
+    final fixPatch = (res["fix_patch"] ?? "").toString();
+    final pdfFinding = res["pdf_finding"] is Map
+        ? Map<String, dynamic>.from(res["pdf_finding"] as Map)
+        : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        FrostedGlassCard(
+          padding: const EdgeInsets.all(14),
+          borderColor: sevClr,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: sevClr.withOpacity(0.18),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: sevClr),
+                    ),
+                    child: Text(
+                      sev.toUpperCase(),
+                      style: TextStyle(color: sevClr, fontSize: 11, fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      (res["title"] ?? "PoC Result").toString(),
+                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                (res["summary"] ?? "").toString(),
+                style: const TextStyle(fontSize: 12.5, color: Colors.white70),
+              ),
+              const SizedBox(height: 10),
+              _buildToolSpecificBody(res),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // Exact Entry Point Card
+        FrostedGlassCard(
+          padding: const EdgeInsets.all(12),
+          borderColor: kAlertOrange.withOpacity(0.7),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                "Exact Entry Point (Kahan Se Kamzori Mili)",
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                  color: kAlertOrange,
+                ),
+              ),
+              const SizedBox(height: 4),
+              SelectableText(
+                entryPt,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: Colors.white),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // How to Secure + 1-Tap Copy Fix Code Card
+        FrostedGlassCard(
+          padding: const EdgeInsets.all(12),
+          borderColor: kElectricEmerald,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      "Is Jagah Ko Kaise Save Karein",
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w900,
+                        color: kElectricEmerald,
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: fixPatch));
+                      _snack("Fix Code Copied ✅");
+                    },
+                    icon: const Icon(Icons.copy_rounded, size: 15, color: kElectricEmerald),
+                    label: const Text(
+                      "1-Tap Copy Fix",
+                      style: TextStyle(color: kElectricEmerald, fontWeight: FontWeight.w800, fontSize: 11.5),
+                    ),
+                  ),
+                ],
+              ),
+              Text(
+                howSecure,
+                style: const TextStyle(fontSize: 12, color: Colors.white70, height: 1.35),
+              ),
+              if (fixPatch.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF04070C),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: SelectableText(
+                    fixPatch,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                      color: kElectricEmerald,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: kCyberCyan,
+                        side: const BorderSide(color: kCyberCyan),
+                      ),
+                      onPressed: () {
+                        final title = (res["title"] ?? "PoC Finding").toString();
+                        widget.onAskVoiceCopilot?.call(
+                          "$title check mein '$entryPt' mila hai. Iska exact risk aur fix Hinglish mein explain karo.",
+                        );
+                        Navigator.pop(context);
+                      },
+                      icon: const Icon(Icons.volume_up_rounded, size: 17),
+                      label: const Text("Ask Hinglish Voice Copilot", style: TextStyle(fontSize: 11.5)),
+                    ),
+                  ),
+                  if (pdfFinding != null && widget.onAddFindingToPdf != null) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _addedToPdf ? Colors.white24 : kElectricEmerald,
+                          foregroundColor: Colors.black,
+                        ),
+                        onPressed: _addedToPdf
+                            ? null
+                            : () {
+                                widget.onAddFindingToPdf!(pdfFinding);
+                                setState(() => _addedToPdf = true);
+                                _snack("Added to Full Audit PDF Report ✅");
+                              },
+                        icon: Icon(
+                          _addedToPdf ? Icons.check_circle_rounded : Icons.picture_as_pdf_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          _addedToPdf ? "Added to PDF" : "Add to Full Audit PDF",
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildToolSpecificBody(Map<String, dynamic> res) {
+    final id = (res["tool_id"] ?? "").toString();
+
+    if (id == 'origin_ip_mapper') {
+      final subs = (res["subdomains_checked"] as List<dynamic>?) ?? [];
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            "Root IP: ${res['root_ip']}  •  CDN/WAF: ${res['cdn_detected']}",
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: kCyberCyan),
+          ),
+          const SizedBox(height: 6),
+          ...subs.take(10).map((s) {
+            final m = Map<String, dynamic>.from(s as Map);
+            final leak = m["potential_origin_leak"] == true;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                "${leak ? '🔴 DIRECT ORIGIN' : '•'} ${m['subdomain']} -> ${m['resolved_ip']} ${m['behind_cdn'] == true ? '(CDN)' : ''}",
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                  color: leak ? const Color(0xFFFCA5A5) : Colors.white70,
+                ),
+              ),
+            );
+          }),
+        ],
+      );
+    }
+
+    if (id == 'jwt_auditor') {
+      final issues = (res["issues"] as List<dynamic>?) ?? [];
+      final preview = res["conceptual_preview"] is Map
+          ? Map<String, dynamic>.from(res["conceptual_preview"] as Map)
+          : const {};
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            "Header: ${jsonEncode(res['header'] ?? {})}",
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: kCyberCyan),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            "Payload: ${jsonEncode(res['payload'] ?? {})}",
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: Color(0xFFFDE68A)),
+          ),
+          if (preview.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              "Audit Preview -> Role=${preview['observed_role_claim']} | Signature=${preview['signature_status']}",
+              style: const TextStyle(fontSize: 11.5, color: kAlertOrange, fontWeight: FontWeight.w700),
+            ),
+          ],
+          ...issues.map((i) => Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text("• $i", style: const TextStyle(fontSize: 11.5, color: Color(0xFFFCA5A5))),
+              )),
+        ],
+      );
+    }
+
+    if (id == 'clickjack_check') {
+      final clickjackable = res["clickjackable"] == true;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            "X-Frame-Options: ${res['x_frame_options']}  •  frame-ancestors: ${res['csp_frame_ancestors']}",
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: kCyberCyan),
+          ),
+          if (clickjackable) ...[
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  "Clickjacking Overlay Simulation (UI Redress Demo)",
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: kAlertOrange),
+                ),
+                Switch(
+                  value: _clickjackOverlayVisible,
+                  activeColor: kAlertOrange,
+                  onChanged: (v) => setState(() => _clickjackOverlayVisible = v),
+                ),
+              ],
+            ),
+            Container(
+              height: 118,
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: const Color(0xFF04070C),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white24),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        "Embedded Target Frame: ${res['target_url']}",
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 10, color: Colors.white54),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.redAccent.withOpacity(0.85),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text(
+                          "Confirm Sensitive Action",
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_clickjackOverlayVisible)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: kCyberCyan.withOpacity(0.82),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.white),
+                      ),
+                      child: const Text(
+                        "Decoy Top Button (Overlay Layer)",
+                        style: TextStyle(color: Colors.black, fontWeight: FontWeight.w900, fontSize: 12.5),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      );
+    }
+
+    if (id == 'sensitive_paths') {
+      final items = (res["paths"] as List<dynamic>?) ?? [];
+      return Column(
+        children: items.map((item) {
+          final m = Map<String, dynamic>.from(item as Map);
+          final exposed = m["exposed"] == true;
+          return Container(
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF050B14),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: exposed ? kAlertCrimson : Colors.white12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        "${m['path']}",
+                        style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w800, fontSize: 11.5),
+                      ),
+                    ),
+                    Text(
+                      "${m['status_badge']}",
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w900,
+                        color: exposed ? kAlertCrimson : kElectricEmerald,
+                      ),
+                    ),
+                  ],
+                ),
+                if (exposed && (m["preview"] ?? "").toString().isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    "${m['preview']}",
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 10, color: Color(0xFFFDE68A)),
+                  ),
+                ],
+              ],
+            ),
+          );
+        }).toList(),
+      );
+    }
+
+    if (id == 'email_spoof_check') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            "Domain: ${res['domain']}  •  DMARC Policy: ${res['dmarc_policy']}",
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: kCyberCyan),
+          ),
+          const SizedBox(height: 4),
+          Text("SPF TXT: ${res['spf_record']}", style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: Colors.white70)),
+          const SizedBox(height: 3),
+          Text("_dmarc TXT: ${res['dmarc_record']}", style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: Colors.white70)),
+        ],
+      );
+    }
+
+    if (id == 'apk_xray_strings') {
+      final urls = (res["urls"] as List<dynamic>?) ?? [];
+      final clouds = (res["cloud_endpoints"] as List<dynamic>?) ?? [];
+      final comps = (res["exported_components"] as List<dynamic>?) ?? [];
+      final secrets = (res["masked_secrets"] as List<dynamic>?) ?? [];
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            "URLs: ${urls.length}  •  Cloud: ${clouds.length}  •  Manifest Flags: ${comps.join(', ')}  •  Secrets: ${secrets.length}",
+            style: const TextStyle(fontSize: 11.5, color: kCyberCyan, fontWeight: FontWeight.w700),
+          ),
+          ...secrets.take(4).map((s) {
+            final sm = Map<String, dynamic>.from(s as Map);
+            return Text("🔑 ${sm['title']}: ${sm['masked']}", style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: kAlertOrange));
+          }),
+          ...urls.take(6).map((u) => Text("🌐 $u", style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: Colors.white70))),
+        ],
+      );
+    }
+
+    return const SizedBox.shrink();
+  }
+}

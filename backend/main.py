@@ -56,6 +56,14 @@ from scanner.hacker_eye import (
     probe_idor_access_control,
     verify_developer_patch_live,
 )
+from scanner.hacker_poc_suite import (
+    run_apk_xray_strings,
+    run_clickjack_check,
+    run_email_spoof_check,
+    run_jwt_auditor,
+    run_origin_ip_mapper,
+    run_sensitive_paths_check,
+)
 from scanner.pentest_lab import (
     TOOLS_CATALOG,
     inspect_live_packet_stream,
@@ -74,9 +82,11 @@ from scanner.voice_ai import (
 )
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 
+APP_VERSION = "4.0.0"
+
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
-    version="3.8.0",
+    version=APP_VERSION,
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -456,6 +466,15 @@ class LiveProofPayload(BaseModel):
     exact_location: str = ""
     safe_poc_command: str = ""
     probe_type: str = ""
+
+
+class PocUrlPayload(BaseModel):
+    url: str = ""
+    domain: str = ""
+
+
+class PocJwtPayload(BaseModel):
+    token: str
 
 
 class TelemetryEventPayload(BaseModel):
@@ -839,8 +858,16 @@ def evaluate_and_record(
 ) -> dict:
     is_apk_tgt = "apk" in target_type.lower() or "obb" in target_type.lower() or target_name.lower().endswith((".apk", ".obb", ".zip", ".aab"))
     for f in findings:
-        if not f.get("safe_poc_command") or not f.get("hacker_usage_hinglish") or not f.get("live_proof_preview"):
+        if (
+            not f.get("safe_poc_command")
+            or not f.get("hacker_usage_hinglish")
+            or not f.get("live_proof_preview")
+            or not f.get("exact_entry_point")
+            or not f.get("how_to_secure_hinglish")
+        ):
             poc = build_finding_poc_bundle(f, target_name, is_apk=is_apk_tgt)
+            f["exact_entry_point"] = poc["exact_entry_point"]
+            f["how_to_secure_hinglish"] = poc["how_to_secure_hinglish"]
             f["hacker_usage_hinglish"] = poc["hacker_usage_hinglish"]
             f["safe_poc_command"] = poc["safe_poc_command"]
             f["live_proof_preview"] = poc["live_proof_preview"]
@@ -977,6 +1004,69 @@ def security_txt_endpoint():
     )
 
 
+_RELEASE_CACHE: dict = {"ts": 0.0, "data": None}
+_DEFAULT_CLIENT_APK_URL = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases/latest/download/KavachScan-Client-arm64.apk"
+_DEFAULT_ADMIN_APK_URL = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases/latest/download/KavachScan-Admin-arm64.apk"
+
+
+async def _fetch_cached_release_meta() -> dict:
+    """Fetch latest GitHub Release APKs with 60s in-memory cache and APP_VERSION fallback."""
+    now = time.monotonic()
+    cached = _RELEASE_CACHE.get("data")
+    if cached and (now - float(_RELEASE_CACHE.get("ts", 0.0))) < 60.0:
+        return dict(cached)
+
+    env_ver = os.environ.get("APP_LATEST_VERSION", "").strip()
+    env_client = os.environ.get("CLIENT_APK_URL", "").strip()
+    env_admin = os.environ.get("ADMIN_APK_URL", "").strip()
+
+    latest_version = env_ver or APP_VERSION
+    release_notes = (
+        f"KavachScan Pro Max v{APP_VERSION}: True 1-Tap GitHub Release OTA Updater, "
+        "Installed Apps APK Audit Picker, 1% Micro-Leak Detector & 6 Interactive PoC Recon Tools."
+    )
+    client_url = env_client or _DEFAULT_CLIENT_APK_URL
+    admin_url = env_admin or _DEFAULT_ADMIN_APK_URL
+    release_html = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases"
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            r = await client.get(
+                "https://api.github.com/repos/akashtyagi534-tech/KavachScan-Pro/releases/latest",
+                headers={"User-Agent": "KavachScan-OTA-Checker/4.0"},
+            )
+            if r.status_code == 200:
+                rel = r.json()
+                tag = str(rel.get("tag_name") or "").lstrip("vV")
+                if tag:
+                    latest_version = tag
+                if rel.get("body"):
+                    release_notes = str(rel["body"])[:600]
+                if rel.get("html_url"):
+                    release_html = str(rel["html_url"])
+                for asset in rel.get("assets") or []:
+                    aname = str(asset.get("name") or "").lower()
+                    durl = str(asset.get("browser_download_url") or "")
+                    if "client" in aname and aname.endswith(".apk") and durl and not env_client:
+                        client_url = durl
+                    elif "admin" in aname and aname.endswith(".apk") and durl and not env_admin:
+                        admin_url = durl
+    except Exception:
+        pass
+
+    meta = {
+        "latest_version": latest_version,
+        "client_apk_url": client_url,
+        "admin_apk_url": admin_url,
+        "release_notes": release_notes,
+        "release_page_url": release_html,
+        "checked_at": datetime.utcnow().isoformat(),
+    }
+    _RELEASE_CACHE["ts"] = now
+    _RELEASE_CACHE["data"] = meta
+    return dict(meta)
+
+
 @app.get("/")
 @app.get("/api/health")
 def health():
@@ -984,22 +1074,28 @@ def health():
     return {
         "status": "lockdown" if cfg.get("emergency_lockdown") == 1 else "online",
         "service": "KavachScan Pro Max",
-        "version": "3.8.0",
+        "version": APP_VERSION,
         "tools_available": len(TOOLS_CATALOG),
         "timestamp": datetime.utcnow().isoformat(),
     }
 
 
 @app.get("/api/app/live-config")
-def app_live_config():
-    """OTA Live Config & Dynamic Security Rule Sync (no APK reinstall needed)."""
+async def app_live_config():
+    """OTA Live Config, GitHub Release APK URLs (60s TTL cached) & Dynamic Security Rule Sync."""
     cfg = _get_cfg_row()
+    rel = await _fetch_cached_release_meta()
     return {
         "ok": True,
-        "schema_version": 2,
+        "schema_version": 3,
         "synced_at": datetime.utcnow().isoformat(),
         "active_ai_model": cfg.get("active_ai_model") or "gemini-2.5-flash",
         "emergency_lockdown": cfg.get("emergency_lockdown", 0) == 1,
+        "latest_version": rel["latest_version"],
+        "client_apk_url": rel["client_apk_url"],
+        "admin_apk_url": rel["admin_apk_url"],
+        "release_notes": rel["release_notes"],
+        "release_page_url": rel["release_page_url"],
         "voice_profile": {
             "locale": "hi-IN",
             "neural_voice": "hi-IN-MadhurNeural",
@@ -1009,6 +1105,8 @@ def app_live_config():
         "feature_flags": {
             "two_way_voice_copilot": True,
             "client_poc_sandbox": True,
+            "hacker_poc_suite_6": True,
+            "installed_apps_picker": True,
             "enterprise_modules_6": True,
             "ultra_features_10": True,
             "tools_50_lab": True,
@@ -1023,6 +1121,7 @@ def app_live_config():
             {"id": "CHK-06", "name": "APK/OBB Post-EOF Overlay & Entropy Guard", "severity": "Critical", "enabled": True},
             {"id": "CHK-07", "name": "Firebase RTDB & Supabase RLS Rules Check", "severity": "High", "enabled": True},
             {"id": "CHK-08", "name": "Payment Webhook HMAC-SHA256 Verification", "severity": "Critical", "enabled": True},
+            {"id": "CHK-09", "name": "Origin IP, Clickjack & SPF/DMARC Recon Checks", "severity": "Medium", "enabled": True},
         ],
         "tools_count": len(TOOLS_CATALOG),
         "tools_catalog": TOOLS_CATALOG,
@@ -1032,50 +1131,8 @@ def app_live_config():
 @app.get("/api/app/latest-release")
 async def app_latest_release():
     """Check latest GitHub Release APKs for 1-Click In-App Self-Updater."""
-    env_ver = os.environ.get("APP_LATEST_VERSION", "").strip()
-    env_client = os.environ.get("CLIENT_APK_URL", "").strip()
-    env_admin = os.environ.get("ADMIN_APK_URL", "").strip()
-
-    latest_version = env_ver or "3.8.0"
-    release_notes = "KavachScan Pro Max v3.8.0: Installed Apps APK Audit Picker, 1% Micro-Leak Deep Detector (ETag/SourceMap/Cache-Control/robots.txt/security.txt), & Interactive Read-Only Live PoC Verifier."
-    client_url = env_client
-    admin_url = env_admin
-    release_html = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases"
-
-    try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            r = await client.get(
-                "https://api.github.com/repos/akashtyagi534-tech/KavachScan-Pro/releases/latest",
-                headers={"User-Agent": "KavachScan-OTA-Checker"},
-            )
-            if r.status_code == 200:
-                rel = r.json()
-                tag = str(rel.get("tag_name") or "").lstrip("vV")
-                if tag:
-                    latest_version = tag
-                if rel.get("body"):
-                    release_notes = str(rel["body"])[:600]
-                if rel.get("html_url"):
-                    release_html = str(rel["html_url"])
-                for asset in rel.get("assets") or []:
-                    aname = str(asset.get("name") or "").lower()
-                    durl = str(asset.get("browser_download_url") or "")
-                    if "client" in aname and aname.endswith(".apk") and not client_url:
-                        client_url = durl
-                    elif "admin" in aname and aname.endswith(".apk") and not admin_url:
-                        admin_url = durl
-    except Exception:
-        pass
-
-    return {
-        "ok": True,
-        "latest_version": latest_version,
-        "client_apk_url": client_url,
-        "admin_apk_url": admin_url,
-        "release_notes": release_notes,
-        "release_page_url": release_html,
-        "checked_at": datetime.utcnow().isoformat(),
-    }
+    rel = await _fetch_cached_release_meta()
+    return {"ok": True, **rel}
 
 
 @app.post("/api/auth/register")
@@ -1615,6 +1672,116 @@ async def live_proof_verify_endpoint(payload: LiveProofPayload):
         "verdict_en": verdict_en,
         "voice_narration_hi": voice_hi,
     }
+
+
+@app.post("/api/poc/origin-ip-mapper")
+async def poc_origin_ip_mapper_endpoint(payload: PocUrlPayload):
+    check_not_locked_down()
+    target = (payload.url or payload.domain).strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Target url or domain is required")
+    try:
+        res = await run_origin_ip_mapper(target)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    _record_telemetry(
+        event_type="poc_origin_ip_mapper",
+        target_name=target[:140],
+        ai_reply_summary=res.get("summary", "")[:220],
+        threat_score=55 if res.get("exposed_origins") else 95,
+    )
+    return res
+
+
+@app.post("/api/poc/jwt-auditor")
+def poc_jwt_auditor_endpoint(payload: PocJwtPayload):
+    check_not_locked_down()
+    try:
+        res = run_jwt_auditor(payload.token)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    _record_telemetry(
+        event_type="poc_jwt_auditor",
+        target_name=f"alg:{res.get('algorithm')}",
+        ai_reply_summary=res.get("summary", "")[:220],
+        threat_score=30 if res.get("severity") == "Critical" else 90,
+    )
+    return res
+
+
+@app.post("/api/poc/clickjack-check")
+async def poc_clickjack_check_endpoint(payload: PocUrlPayload):
+    check_not_locked_down()
+    target = (payload.url or payload.domain).strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Target url is required")
+    try:
+        res = await run_clickjack_check(target)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    _record_telemetry(
+        event_type="poc_clickjack_check",
+        target_name=target[:140],
+        ai_reply_summary=res.get("summary", "")[:220],
+        threat_score=70 if res.get("clickjackable") else 100,
+    )
+    return res
+
+
+@app.post("/api/poc/sensitive-paths")
+async def poc_sensitive_paths_endpoint(payload: PocUrlPayload):
+    check_not_locked_down()
+    target = (payload.url or payload.domain).strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Target url is required")
+    try:
+        res = await run_sensitive_paths_check(target)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    _record_telemetry(
+        event_type="poc_sensitive_paths",
+        target_name=target[:140],
+        ai_reply_summary=res.get("summary", "")[:220],
+        threat_score=35 if res.get("exposed_count", 0) > 0 else 100,
+    )
+    return res
+
+
+@app.post("/api/poc/email-spoof-check")
+async def poc_email_spoof_check_endpoint(payload: PocUrlPayload):
+    check_not_locked_down()
+    target = (payload.domain or payload.url).strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Target domain or url is required")
+    try:
+        res = await run_email_spoof_check(target)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    _record_telemetry(
+        event_type="poc_email_spoof_check",
+        target_name=target[:140],
+        ai_reply_summary=res.get("summary", "")[:220],
+        threat_score=65 if res.get("spoofable") else 100,
+    )
+    return res
+
+
+@app.post("/api/poc/apk-xray-strings")
+async def poc_apk_xray_strings_endpoint(file: UploadFile = File(...)):
+    check_not_locked_down()
+    content = await file.read()
+    fname = file.filename or "target.apk"
+    try:
+        res = run_apk_xray_strings(content, fname)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    _record_telemetry(
+        event_type="poc_apk_xray_strings",
+        target_name=fname[:140],
+        ai_reply_summary=res.get("summary", "")[:220],
+        threat_score=45 if res.get("masked_secrets") else 90,
+    )
+    return res
 
 
 @app.post("/api/scan/idor-probe")

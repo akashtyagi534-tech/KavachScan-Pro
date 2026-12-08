@@ -20,6 +20,7 @@ import 'consultancy_screens.dart';
 import 'enterprise_screens.dart';
 import 'hacker_eye_screens.dart';
 import 'ota_updater.dart';
+import 'poc_recon_lab_screen.dart';
 import 'theme.dart';
 import 'tools_catalog.dart';
 import 'ultra_widgets.dart';
@@ -457,6 +458,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
   Timer? _chkTickerTimer;
   int _liveChkIndex = 1;
   bool downloadingFullPdf = false;
+  bool _otaDialogShown = false;
 
   void _startLiveChkTicker() {
     _chkTickerTimer?.cancel();
@@ -622,10 +624,15 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       apiBase: widget.apiBase,
       isAdminApp: false,
     );
-    if (mounted) {
-      setState(() {
-        otaState = next;
-        checkingOta = false;
+    if (!mounted) return;
+    setState(() {
+      otaState = next;
+      checkingOta = false;
+    });
+    if (next.updateAvailable && !_otaDialogShown) {
+      _otaDialogShown = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) showKavachOtaUpdateDialog(context, next);
       });
     }
   }
@@ -702,7 +709,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     return "${(sizeBytes / 1024).toStringAsFixed(0)} KB";
   }
 
-  Future<void> _openInstalledAppsPicker() async {
+  Future<void> _openInstalledAppsPicker({
+    void Function(Uint8List bytes, String fileName)? onPicked,
+  }) async {
     HapticFeedback.mediumImpact();
     setState(() => scanError = null);
 
@@ -1009,7 +1018,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                                                 onPressed: () async {
                                                   Navigator.pop(ctx);
                                                   await _auditSelectedInstalledApp(
-                                                      app);
+                                                    app,
+                                                    onPicked: onPicked,
+                                                  );
                                                 },
                                                 child: const Text(
                                                   "Audit Now",
@@ -1035,7 +1046,10 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     );
   }
 
-  Future<void> _auditSelectedInstalledApp(Map<String, dynamic> app) async {
+  Future<void> _auditSelectedInstalledApp(
+    Map<String, dynamic> app, {
+    void Function(Uint8List bytes, String fileName)? onPicked,
+  }) async {
     final appName = (app["appName"] ?? "InstalledApp").toString();
     final pkg = (app["packageName"] ?? "com.installed.app")
         .toString()
@@ -1054,8 +1068,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       showKavachSnack(
         context,
         widget.isHindi
-            ? "$appName ka APK audit start ho raha hai..."
-            : "Loading $appName APK for 500-Check X-Ray...",
+            ? "$appName ka APK load ho raha hai..."
+            : "Loading $appName APK...",
       );
     }
 
@@ -1077,19 +1091,87 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       final digest = sha256.convert(bytes).toString();
       final sizeMb =
           double.parse((bytes.length / (1024 * 1024)).toStringAsFixed(2));
+      final chosenName = "${pkg}_v$ver.apk";
       setState(() {
         activeActionCard = 'APK_OBB';
-        selectedFileName = "${pkg}_v$ver.apk";
+        selectedFileName = chosenName;
         selectedFileBytes = bytes;
         selectedFileSizeMb = sizeMb;
         selectedFileSha256 = digest;
       });
+      if (onPicked != null) {
+        onPicked(bytes, chosenName);
+        return;
+      }
       await runDeepBinaryScan();
     } catch (e) {
       if (mounted) {
         setState(() => scanError = "Installed App APK read failed: $e");
       }
     }
+  }
+
+  void _openLivePocReconLab() {
+    HapticFeedback.mediumImpact();
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LiveHackerPocLabScreen(
+          apiBase: widget.apiBase,
+          initialTargetUrl: urlCtrl.text.trim().isNotEmpty
+              ? urlCtrl.text.trim()
+              : (result?["target_name"] ?? "").toString(),
+          initialApkBytes: selectedFileBytes,
+          initialApkName: selectedFileName,
+          onAskVoiceCopilot: (question) {
+            askAiSecurityCopilot(presetQuestion: question, autoSpeak: true);
+          },
+          onAddFindingToPdf: (finding) {
+            setState(() {
+              if (result == null) {
+                result = {
+                  "target_name": finding["exact_entry_point"] ??
+                      (urlCtrl.text.trim().isNotEmpty
+                          ? urlCtrl.text.trim()
+                          : "Live PoC Target"),
+                  "target_type": "Live Hacker-View PoC Audit",
+                  "security_score": 85,
+                  "summary": {
+                    "critical": finding["severity"] == "Critical" ? 1 : 0,
+                    "high": finding["severity"] == "High" ? 1 : 0,
+                    "medium": finding["severity"] == "Medium" ? 1 : 0,
+                    "low": finding["severity"] == "Low" ? 1 : 0,
+                    "total": 1,
+                  },
+                  "findings": [finding],
+                };
+              } else {
+                final curList = List<dynamic>.from(
+                    (result!["findings"] as List<dynamic>?) ?? []);
+                curList.insert(0, finding);
+                result = {
+                  ...result!,
+                  "findings": curList,
+                };
+              }
+            });
+          },
+          onPickInstalledApk: () {
+            final comp = Completer<Map<String, dynamic>?>();
+            _openInstalledAppsPicker(
+              onPicked: (bytes, fileName) {
+                if (!comp.isCompleted) {
+                  comp.complete({"bytes": bytes, "name": fileName});
+                }
+              },
+            ).then((_) {
+              if (!comp.isCompleted) comp.complete(null);
+            });
+            return comp.future;
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> handleLaunchXRay() async {
@@ -2344,6 +2426,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         ? Map<String, dynamic>.from(wtRaw)
         : _buildOfflineFindingWalkthrough(
             f, (result?["target_name"] ?? "Target").toString());
+    final exactEntry = (f["exact_entry_point"] ?? f["exact_location"] ?? "").toString();
+    final howSecure = (f["how_to_secure_hinglish"] ?? "").toString();
     final hackerUsage = (f["hacker_usage_hinglish"] ?? "").toString();
     final safeCmd = (f["safe_poc_command"] ?? "").toString();
     final liveProof =
@@ -2515,6 +2599,25 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                                   ),
                                 ],
                               ),
+                              if (exactEntry.isNotEmpty) ...[
+                                const SizedBox(height: 5),
+                                Text(
+                                  "Exact Entry Point: $exactEntry",
+                                  style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 10.5,
+                                      color: kAlertOrange),
+                                ),
+                              ],
+                              if (howSecure.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  "Kaise Save Karein: $howSecure",
+                                  style: const TextStyle(
+                                      fontSize: 11,
+                                      color: kElectricEmerald),
+                                ),
+                              ],
                               if (hackerUsage.isNotEmpty) ...[
                                 const SizedBox(height: 5),
                                 Text(
@@ -3279,7 +3382,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                       border: Border.all(color: kCyberCyan, width: 1.4),
                       color: const Color(0xFF0E1D2E),
                     ),
-                    child: const Icon(Icons.admin_panel_settings_rounded,
+                    child: const Icon(Icons.workspace_premium_rounded,
                         color: kCyberCyan, size: 20),
                   ),
                 ),
@@ -3435,11 +3538,17 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         ],
 
         const SizedBox(height: 12),
-        // Ultra-Pro Quick Launch Row (QR Guard, Agency War-Room, Handover/PDF, Auto-Heal PR)
+        // Ultra-Pro Quick Launch Row (Live PoC Lab, QR Guard, Agency War-Room, Handover/PDF, Auto-Heal PR)
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
+              _buildUltraQuickChip(
+                icon: Icons.security_rounded,
+                label: "Live PoC Recon Lab (6)",
+                color: kElectricEmerald,
+                onTap: _openLivePocReconLab,
+              ),
               _buildUltraQuickChip(
                 icon: Icons.qr_code_scanner_rounded,
                 label: "QR & Link Guard",
@@ -5395,6 +5504,8 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         ? Map<String, dynamic>.from(wtRaw)
         : _buildOfflineFindingWalkthrough(
             f, (result?["target_name"] ?? "Target").toString());
+    final exactEntry = (f["exact_entry_point"] ?? f["exact_location"] ?? "").toString();
+    final howSecure = (f["how_to_secure_hinglish"] ?? "").toString();
     final hackerUsage = (f["hacker_usage_hinglish"] ?? "").toString();
     final safeCmd = (f["safe_poc_command"] ?? "").toString();
     final liveProof =
@@ -5558,6 +5669,25 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                                 ),
                               ],
                             ),
+                            if (exactEntry.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                "Entry: $exactEntry",
+                                style: const TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 10,
+                                    color: kAlertOrange),
+                              ),
+                            ],
+                            if (howSecure.isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                "Save Fix: $howSecure",
+                                style: const TextStyle(
+                                    fontSize: 10.5,
+                                    color: kElectricEmerald),
+                              ),
+                            ],
                             if (hackerUsage.isNotEmpty) ...[
                               const SizedBox(height: 4),
                               Text(
@@ -6451,7 +6581,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       {"icon": Icons.home_rounded, "label": "Home"},
       {"icon": Icons.radar_rounded, "label": "Scans"},
       {"icon": Icons.build_circle_outlined, "label": "Tools Lab"},
-      {"icon": Icons.admin_panel_settings_outlined, "label": "Admin"},
+      {"icon": Icons.workspace_premium_outlined, "label": "Pro Suite"},
     ];
 
     return Padding(

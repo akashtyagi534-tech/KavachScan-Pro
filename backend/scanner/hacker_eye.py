@@ -450,6 +450,8 @@ async def crawl_deep_hacker_xray(
             "exact_mistake_hi": f"Developer ne {loc} par security lock / environment isolation miss kar diya hai.",
             "file_location": loc,
             "read_only_poc_request": f.get("safe_poc_command") or f"GET {loc if loc.startswith('http') else norm} (Read-Only Status & Header Check)",
+            "exact_entry_point": f.get("exact_entry_point", loc),
+            "how_to_secure_hinglish": f.get("how_to_secure_hinglish", ""),
             "safe_poc_command": f.get("safe_poc_command", ""),
             "live_proof_preview": f.get("live_proof_preview", ""),
             "hacker_usage_hinglish": f.get("hacker_usage_hinglish", ""),
