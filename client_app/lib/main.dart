@@ -1420,10 +1420,10 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             "exposed_files": <String>[],
           },
           "data_leak_check": {
-            "all_data_exposed": crit > 0,
+            "all_data_exposed": ((summary["critical"] ?? 0) as int) > 0,
             "cors_wildcard": respHeaders["access-control-allow-origin"] == "*",
             "firebase_open_db": false,
-            "verdict_hi": crit > 0
+            "verdict_hi": ((summary["critical"] ?? 0) as int) > 0
                 ? "गंभीर खतरा! संवेदनशील कीज़ या पाथ खुले मिले हैं।"
                 : "मुख्य डेटाबेस सुरक्षित पाया गया।",
             "verdict_en": "Database exposure check complete.",
@@ -1881,11 +1881,11 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             "exposed_files": <String>[],
           },
           "data_leak_check": {
-            "all_data_exposed": crit > 0 || secretCount > 0,
+            "all_data_exposed": ((summary["critical"] ?? 0) as int) > 0 || secretCount > 0,
             "cors_wildcard": false,
             "firebase_open_db":
                 extractedUrls.any((u) => u.contains("firebaseio.com")),
-            "verdict_hi": (crit > 0 || secretCount > 0)
+            "verdict_hi": (((summary["critical"] ?? 0) as int) > 0 || secretCount > 0)
                 ? "चेतावनी! बाइनरी के अंदर संवेदनशील कीज़ या ओवरले मिला है।"
                 : "बाइनरी आर्काइव में कोई खुला डेटाबेस नहीं मिला।",
             "verdict_en": "Binary archive check complete.",
