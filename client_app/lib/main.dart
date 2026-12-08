@@ -2309,7 +2309,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       modalSetState?.call(() {});
       final narr = (data["voice_narration_hi"] ?? "").toString();
       if (narr.isNotEmpty) {
-        unawaited(_voice.speak(narr));
+        unawaited(_voice.speakText(apiBase: widget.apiBase, text: narr));
       }
     } catch (e) {
       if (mounted) {
