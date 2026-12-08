@@ -955,7 +955,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
                       const Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          "Default PIN: KavachAdmin2026 (Change anytime in Tab 4)",
+                          "Protected by server-configured Master Admin PIN",
                           style: TextStyle(fontSize: 11.5, color: Colors.white60),
                         ),
                       ),

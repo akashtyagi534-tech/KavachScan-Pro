@@ -1,17 +1,21 @@
+import base64
 import hashlib
+import hmac
 import io
 import json
 import os
 import secrets
 import sqlite3
+import time
 import uuid
+from collections import defaultdict
 from datetime import datetime
 from typing import Optional
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from scanner.apk_obb_analyzer import analyze_archive_bundle_detailed
@@ -65,23 +69,100 @@ from scanner.voice_ai import (
     synthesize_indian_male_voice,
     test_ai_slots,
 )
-from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, normalize_url
+from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 
-app = FastAPI(title="KavachScan Pro Max Cyber-Audit & Defense API", version="3.7.0")
+app = FastAPI(
+    title="KavachScan Pro Max Cyber-Audit & Defense API",
+    version="3.7.1",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+
+# Sliding-window IP rate limiter + brute-force Admin PIN lockout tracking
+_RATE_BUCKETS: dict[str, list[float]] = defaultdict(list)
+_ADMIN_FAILS: dict[str, list[float]] = defaultdict(list)
+
+
+def _client_ip(request: Optional[Request]) -> str:
+    if request is None:
+        return "global"
+    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if fwd:
+        return fwd[:64]
+    return (request.client.host if request.client else "unknown")[:64]
+
+
+@app.middleware("http")
+async def security_headers_and_rate_limit(request: Request, call_next):
+    ip = _client_ip(request)
+    path = request.url.path or "/"
+    now = time.monotonic()
+    is_sensitive = path.startswith("/api/admin") or path.startswith("/api/auth")
+    limit = 30 if is_sensitive else 150
+    bucket_key = f"{ip}:{'priv' if is_sensitive else 'pub'}"
+
+    recent = [t for t in _RATE_BUCKETS[bucket_key] if now - t < 60.0]
+    if len(recent) >= limit:
+        _RATE_BUCKETS[bucket_key] = recent
+        resp = JSONResponse(
+            status_code=429,
+            content={"detail": "Rate limit exceeded. Please retry after a short pause."},
+            headers={"Retry-After": "60"},
+        )
+    else:
+        recent.append(now)
+        _RATE_BUCKETS[bucket_key] = recent
+        if len(_RATE_BUCKETS) > 5000:
+            _RATE_BUCKETS.clear()
+        resp = await call_next(request)
+
+    resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
+    resp.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    resp.headers["X-XSS-Protection"] = "0"
+    if is_sensitive:
+        resp.headers["Cache-Control"] = "no-store, private"
+    return resp
+
+
+_DEFAULT_CORS = "https://kavachscan-pro-api-production.up.railway.app"
+ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.environ.get("ALLOWED_CORS_ORIGINS", _DEFAULT_CORS).split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 DB_PATH = os.environ.get("DB_PATH", "kavachscan.db")
 ADMIN_PIN = os.environ.get("ADMIN_PIN", "").strip()
 
 
-def verify_admin_pin(pin: str):
-    if not ADMIN_PIN or not pin or pin.strip() != ADMIN_PIN:
+def verify_admin_pin(pin: str, client_ip: str = "global"):
+    now = time.monotonic()
+    fails = [t for t in _ADMIN_FAILS[client_ip] if now - t < 900.0]
+    _ADMIN_FAILS[client_ip] = fails
+    if len(fails) >= 5:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed Admin PIN attempts. Locked out for 15 minutes.",
+        )
+    pin_clean = (pin or "").strip()
+    ok = bool(ADMIN_PIN) and bool(pin_clean) and secrets.compare_digest(
+        pin_clean.encode("utf-8"), ADMIN_PIN.encode("utf-8")
+    )
+    if not ok:
+        _ADMIN_FAILS[client_ip].append(now)
         raise HTTPException(status_code=401, detail="Invalid or unconfigured Master Admin PIN")
+    _ADMIN_FAILS.pop(client_ip, None)
 
 
 def get_db():
@@ -94,6 +175,49 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition
     cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
     if column not in cols:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def _db_cipher_key() -> bytes:
+    seed = (os.environ.get("DB_ENCRYPTION_KEY") or ADMIN_PIN or "kavach-internal-fallback-seed").encode("utf-8")
+    return hashlib.sha256(b"kavach_at_rest_v1:" + seed).digest()
+
+
+def _encrypt_secret_at_rest(plaintext: str) -> str:
+    raw = (plaintext or "").strip()
+    if not raw or raw.startswith("enc:v1:"):
+        return raw
+    nonce = secrets.token_bytes(12)
+    k = _db_cipher_key()
+    pt = raw.encode("utf-8")
+    ks = bytearray()
+    ctr = 0
+    while len(ks) < len(pt):
+        ks.extend(hmac.new(k, nonce + ctr.to_bytes(4, "big"), hashlib.sha256).digest())
+        ctr += 1
+    ct = bytes(a ^ b for a, b in zip(pt, ks[:len(pt)]))
+    tag = hmac.new(k, nonce + ct, hashlib.sha256).digest()[:16]
+    return "enc:v1:" + base64.urlsafe_b64encode(nonce + tag + ct).decode("ascii")
+
+
+def _decrypt_secret_at_rest(stored: str) -> str:
+    val = (stored or "").strip()
+    if not val or not val.startswith("enc:v1:"):
+        return val
+    try:
+        blob = base64.urlsafe_b64decode(val[7:].encode("ascii"))
+        nonce, tag, ct = blob[:12], blob[12:28], blob[28:]
+        k = _db_cipher_key()
+        expected = hmac.new(k, nonce + ct, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected):
+            return ""
+        ks = bytearray()
+        ctr = 0
+        while len(ks) < len(ct):
+            ks.extend(hmac.new(k, nonce + ctr.to_bytes(4, "big"), hashlib.sha256).digest())
+            ctr += 1
+        return bytes(a ^ b for a, b in zip(ct, ks[:len(ct)])).decode("utf-8")
+    except Exception:
+        return ""
 
 
 def init_db():
@@ -241,6 +365,17 @@ def init_db():
     _ensure_column(conn, "admin_config", "backup_ai_key_2", "TEXT DEFAULT ''")
     _ensure_column(conn, "admin_config", "backup_ai_key_3", "TEXT DEFAULT ''")
     _ensure_column(conn, "admin_config", "emergency_lockdown", "INTEGER DEFAULT 0")
+    # Harden pre-existing SQLite records: wrap plaintext stored API keys & purge loopback tracker test rows
+    cfg_r = conn.execute("SELECT primary_ai_key, backup_ai_key_2, backup_ai_key_3 FROM admin_config WHERE id = 1").fetchone()
+    if cfg_r:
+        k1 = _encrypt_secret_at_rest(cfg_r["primary_ai_key"] or "")
+        k2 = _encrypt_secret_at_rest(cfg_r["backup_ai_key_2"] or "")
+        k3 = _encrypt_secret_at_rest(cfg_r["backup_ai_key_3"] or "")
+        conn.execute(
+            "UPDATE admin_config SET primary_ai_key = ?, backup_ai_key_2 = ?, backup_ai_key_3 = ? WHERE id = 1",
+            (k1, k2, k3),
+        )
+    conn.execute("DELETE FROM tracked_websites WHERE domain_url LIKE '%127.0.0.1%' OR domain_url LIKE '%localhost%' OR domain_url LIKE '%169.254.%'")
     conn.commit()
     conn.close()
 
@@ -553,10 +688,29 @@ class CertificatePayload(BaseModel):
 
 
 # =============================================================================
-# HELPERS: AUTH, CONFIG, KEY SLOTS, TELEGRAM, LOCKDOWN
+# HELPERS: AUTH, CRYPTO AT-REST, CONFIG, KEY SLOTS, TELEGRAM, LOCKDOWN
 # =============================================================================
+
+
 def hash_pw(pw: str) -> str:
-    return hashlib.sha256(pw.strip().encode()).hexdigest()
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.strip().encode("utf-8"), salt, 120_000)
+    return "pbkdf2$" + base64.urlsafe_b64encode(salt + dk).decode("ascii")
+
+
+def verify_pw(raw_pw: str, stored_hash: str) -> bool:
+    val = (stored_hash or "").strip()
+    clean_pw = (raw_pw or "").strip().encode("utf-8")
+    if val.startswith("pbkdf2$"):
+        try:
+            blob = base64.urlsafe_b64decode(val[7:].encode("ascii"))
+            salt, dk_expected = blob[:16], blob[16:]
+            dk = hashlib.pbkdf2_hmac("sha256", clean_pw, salt, 120_000)
+            return hmac.compare_digest(dk, dk_expected)
+        except Exception:
+            return False
+    legacy = hashlib.sha256(clean_pw).hexdigest()
+    return hmac.compare_digest(legacy.encode("ascii"), val.encode("ascii"))
 
 
 def normalize_mobile(m: str) -> str:
@@ -589,7 +743,7 @@ def get_server_ai_keys() -> list[tuple[int, str]]:
     ]
     keys: list[tuple[int, str]] = []
     for idx, db_col, env_var in slot_specs:
-        val = (cfg.get(db_col) or "").strip() or os.environ.get(env_var, "").strip()
+        val = _decrypt_secret_at_rest(cfg.get(db_col) or "") or os.environ.get(env_var, "").strip()
         if val:
             keys.append((idx, val))
     return keys
@@ -604,7 +758,7 @@ def get_masked_key_slots() -> list[dict]:
     ]
     slots = []
     for idx, label, db_col, env_var in slot_specs:
-        db_val = (cfg.get(db_col) or "").strip()
+        db_val = _decrypt_secret_at_rest(cfg.get(db_col) or "")
         env_val = os.environ.get(env_var, "").strip()
         raw = db_val or env_val
         if raw:
@@ -800,7 +954,7 @@ def health():
     return {
         "status": "lockdown" if cfg.get("emergency_lockdown") == 1 else "online",
         "service": "KavachScan Pro Max",
-        "version": "3.7.0",
+        "version": "3.7.1",
         "tools_available": len(TOOLS_CATALOG),
         "timestamp": datetime.utcnow().isoformat(),
     }
@@ -852,8 +1006,8 @@ async def app_latest_release():
     env_client = os.environ.get("CLIENT_APK_URL", "").strip()
     env_admin = os.environ.get("ADMIN_APK_URL", "").strip()
 
-    latest_version = env_ver or "3.7.0"
-    release_notes = "Step-by-Step Attack & Bypass Walkthroughs, Natural Voice Copilot & 1-Tap Full Audit PDF Download."
+    latest_version = env_ver or "3.7.1"
+    release_notes = "Self-Audit Hardened v3.7.1 (HSTS/CSP/XFO/nosniff, Locked CORS & Docs, SSRF & Admin Brute-Force Protection) + Step-by-Step Attack Blueprints."
     client_url = env_client
     admin_url = env_admin
     release_html = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases"
@@ -918,9 +1072,13 @@ def login(payload: AuthPayload):
     mob = normalize_mobile(payload.mobile)
     conn = get_db()
     row = conn.execute("SELECT * FROM users WHERE mobile = ?", (mob,)).fetchone()
-    conn.close()
-    if not row or row["password_hash"] != hash_pw(payload.password):
+    if not row or not verify_pw(payload.password, row["password_hash"]):
+        conn.close()
         raise HTTPException(status_code=401, detail="Invalid mobile number or password")
+    if not str(row["password_hash"] or "").startswith("pbkdf2$"):
+        conn.execute("UPDATE users SET password_hash = ? WHERE mobile = ?", (hash_pw(payload.password), mob))
+        conn.commit()
+    conn.close()
     return {
         "ok": True,
         "user": {
@@ -1012,6 +1170,9 @@ async def scan_audit_500_endpoint(payload: Audit500Payload):
     }
 
     if not telemetry["is_apk"] and target.startswith(("http://", "https://")) and not telemetry["findings"]:
+        allowed_t, _, reason_t = is_public_target(target)
+        if not allowed_t:
+            raise HTTPException(status_code=400, detail=reason_t)
         session_hdrs = dict(payload.auth_headers or {})
         if payload.bearer_token.strip():
             tok = payload.bearer_token.strip()
@@ -1057,6 +1218,10 @@ async def scan_website_endpoint(payload: WebScanPayload):
     check_not_locked_down()
     if not payload.authorized:
         raise HTTPException(status_code=403, detail="Authorization confirmation required")
+    norm_target = normalize_url(payload.url.strip())
+    allowed, _, reason = is_public_target(norm_target)
+    if not allowed:
+        raise HTTPException(status_code=400, detail=reason)
     check_and_increment_quota(payload.user_mobile)
     session_hdrs = dict(payload.auth_headers or {})
     if payload.bearer_token.strip():
@@ -1746,6 +1911,9 @@ async def ultra_war_room_batch(payload: BatchWarRoomPayload):
 # =============================================================================
 async def _probe_tracked_site(url: str, prev_score: int | None = None, prev_titles: set[str] | None = None) -> dict:
     norm = normalize_url(url)
+    allowed, _, reason = is_public_target(norm)
+    if not allowed:
+        raise HTTPException(status_code=400, detail=reason)
     detailed = await audit_website_detailed(norm)
     findings = detailed["findings"]
     score, _ = calculate_score(findings)
@@ -1971,7 +2139,9 @@ async def billing_verify(payload: BillingVerifyPayload):
     # Optional live Razorpay Payment API check if keys configured on Render
     rzp_id = os.environ.get("RAZORPAY_KEY_ID", "").strip()
     rzp_sec = os.environ.get("RAZORPAY_KEY_SECRET", "").strip()
-    if rzp_id and rzp_sec and ref.startswith("pay_"):
+    if rzp_id and rzp_sec:
+        if not ref.startswith("pay_"):
+            raise HTTPException(status_code=400, detail="Valid Razorpay pay_... transaction ID required")
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
                 r = await client.get(f"https://api.razorpay.com/v1/payments/{ref}", auth=(rzp_id, rzp_sec))
@@ -1980,7 +2150,9 @@ async def billing_verify(payload: BillingVerifyPayload):
         except HTTPException:
             raise
         except Exception:
-            pass
+            raise HTTPException(status_code=502, detail="Payment gateway verification temporarily unavailable")
+    elif payload.plan.upper() == "VIP_UNLIMITED":
+        raise HTTPException(status_code=403, detail="VIP Unlimited activation requires live gateway verification or Admin KVCH License Key")
 
     plan_credits = {"PRO_50": 50, "AGENCY_200": 200, "VIP_UNLIMITED": 1000}.get(payload.plan.upper(), 50)
     make_vip = payload.plan.upper() == "VIP_UNLIMITED"
@@ -2057,7 +2229,7 @@ def ultra_handover_get(share_id: str, pin: str = Query(...)):
     conn = get_db()
     row = conn.execute("SELECT * FROM handover_trackers WHERE share_id = ?", (share_id.upper(),)).fetchone()
     conn.close()
-    if not row or row["pin_hash"] != hash_pw(pin):
+    if not row or not verify_pw(pin, row["pin_hash"]):
         raise HTTPException(status_code=401, detail="Invalid Share ID or Handover PIN")
     findings = json.loads(row["findings_json"])
     fixed_indices = json.loads(row["fixed_indices_json"])
@@ -2080,7 +2252,7 @@ def ultra_handover_get(share_id: str, pin: str = Query(...)):
 def ultra_handover_toggle(share_id: str, payload: HandoverTogglePayload):
     conn = get_db()
     row = conn.execute("SELECT * FROM handover_trackers WHERE share_id = ?", (share_id.upper(),)).fetchone()
-    if not row or row["pin_hash"] != hash_pw(payload.pin):
+    if not row or not verify_pw(payload.pin, row["pin_hash"]):
         conn.close()
         raise HTTPException(status_code=401, detail="Invalid Share ID or Handover PIN")
     findings = json.loads(row["findings_json"])
@@ -2128,15 +2300,15 @@ def ultra_certificate_pdf(payload: CertificatePayload):
 # MASTER RED-ALERT ADMIN CONTROL ROUTES
 # =============================================================================
 @app.post("/api/admin/system-config")
-def update_admin_config(payload: AdminConfigPayload, pin: str = Query("")):
+def update_admin_config(payload: AdminConfigPayload, request: Request, pin: str = Query("")):
     effective_pin = payload.pin.strip() or pin.strip()
-    verify_admin_pin(effective_pin)
+    verify_admin_pin(effective_pin, _client_ip(request))
     conn = get_db()
     existing = conn.execute("SELECT * FROM admin_config WHERE id = 1").fetchone()
     ex = dict(existing) if existing else {}
-    p1 = payload.primary_ai_key.strip() or ex.get("primary_ai_key", "")
-    p2 = payload.backup_ai_key_2.strip() or ex.get("backup_ai_key_2", "")
-    p3 = payload.backup_ai_key_3.strip() or ex.get("backup_ai_key_3", "")
+    p1 = _encrypt_secret_at_rest(payload.primary_ai_key.strip()) if payload.primary_ai_key.strip() else ex.get("primary_ai_key", "")
+    p2 = _encrypt_secret_at_rest(payload.backup_ai_key_2.strip()) if payload.backup_ai_key_2.strip() else ex.get("backup_ai_key_2", "")
+    p3 = _encrypt_secret_at_rest(payload.backup_ai_key_3.strip()) if payload.backup_ai_key_3.strip() else ex.get("backup_ai_key_3", "")
     lockdown = (1 if payload.emergency_lockdown else 0) if payload.emergency_lockdown is not None else ex.get("emergency_lockdown", 0)
 
     conn.execute(
@@ -2168,8 +2340,8 @@ def update_admin_config(payload: AdminConfigPayload, pin: str = Query("")):
 
 
 @app.get("/api/admin/red-alerts")
-def get_admin_red_alerts(pin: str):
-    verify_admin_pin(pin)
+def get_admin_red_alerts(request: Request, pin: str):
+    verify_admin_pin(pin, _client_ip(request))
     conn = get_db()
     alerts = conn.execute("SELECT * FROM red_alert_scans ORDER BY id DESC LIMIT 200").fetchall()
     users = conn.execute(
@@ -2215,16 +2387,16 @@ def get_admin_red_alerts(pin: str):
 
 
 @app.post("/api/admin/test-ai")
-async def admin_test_ai(payload: AdminPinPayload, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip())
+async def admin_test_ai(payload: AdminPinPayload, request: Request, pin: str = Query("")):
+    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
     cfg = _get_cfg_row()
     model = payload.model or cfg.get("active_ai_model") or "gemini-2.5-flash"
     return await test_ai_slots(get_server_ai_keys(), model)
 
 
 @app.post("/api/admin/generate-vip-key")
-def admin_generate_vip_key(payload: AdminPinPayload, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip())
+def admin_generate_vip_key(payload: AdminPinPayload, request: Request, pin: str = Query("")):
+    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
     new_key = f"KVCH-VIP-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
     conn = get_db()
     row = conn.execute("SELECT vip_license_keys_json FROM admin_config WHERE id = 1").fetchone()
@@ -2237,8 +2409,8 @@ def admin_generate_vip_key(payload: AdminPinPayload, pin: str = Query("")):
 
 
 @app.post("/api/admin/test-watchdog")
-async def admin_test_watchdog(payload: AdminPinPayload, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip())
+async def admin_test_watchdog(payload: AdminPinPayload, request: Request, pin: str = Query("")):
+    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
     cfg = _get_cfg_row()
     targets = json.loads(cfg.get("watchdog_targets_json") or '["https://example.com"]')
     report = await run_batch_war_room(targets[:10])
@@ -2254,8 +2426,8 @@ async def admin_test_watchdog(payload: AdminPinPayload, pin: str = Query("")):
 
 
 @app.post("/api/admin/lockdown")
-def admin_toggle_lockdown(payload: AdminLockdownPayload, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip())
+def admin_toggle_lockdown(payload: AdminLockdownPayload, request: Request, pin: str = Query("")):
+    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
     conn = get_db()
     conn.execute("UPDATE admin_config SET emergency_lockdown = ? WHERE id = 1", (1 if payload.enabled else 0,))
     conn.commit()
@@ -2264,8 +2436,8 @@ def admin_toggle_lockdown(payload: AdminLockdownPayload, pin: str = Query("")):
 
 
 @app.get("/api/admin/export-pdf/{alert_id}")
-def export_alert_pdf(alert_id: int, pin: str):
-    verify_admin_pin(pin)
+def export_alert_pdf(alert_id: int, request: Request, pin: str):
+    verify_admin_pin(pin, _client_ip(request))
     conn = get_db()
     row = conn.execute("SELECT * FROM red_alert_scans WHERE id = ?", (alert_id,)).fetchone()
     conn.close()
@@ -2308,8 +2480,8 @@ def log_client_telemetry_event(payload: TelemetryEventPayload):
 
 
 @app.get("/api/admin/client-activity")
-def get_admin_client_activity(pin: str):
-    verify_admin_pin(pin)
+def get_admin_client_activity(request: Request, pin: str):
+    verify_admin_pin(pin, _client_ip(request))
     conn = get_db()
     rows = conn.execute(
         "SELECT * FROM client_telemetry_events ORDER BY id DESC LIMIT 200"
@@ -2332,6 +2504,11 @@ def get_admin_client_activity(pin: str):
 # =============================================================================
 @app.post("/api/verify/create")
 def create_developer_verify_link(payload: VerifyCreatePayload):
+    t_url = payload.target_url.strip()
+    if t_url.startswith(("http://", "https://")) or "." in t_url:
+        allowed_v, _, reason_v = is_public_target(normalize_url(t_url))
+        if not allowed_v:
+            raise HTTPException(status_code=400, detail=reason_v)
     token = secrets.token_urlsafe(9)
     conn = get_db()
     brand = conn.execute("SELECT * FROM agency_branding WHERE id = 1").fetchone()
@@ -2537,8 +2714,8 @@ def generate_quotation_pdf_endpoint(payload: QuotationPdfPayload):
 # REMOTE CLIENT ACCESS KEY & LICENSE PLAN CONTROLLER (ADMIN)
 # =============================================================================
 @app.post("/api/admin/license/create")
-def admin_license_create(payload: AdminLicenseCreatePayload, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip())
+def admin_license_create(payload: AdminLicenseCreatePayload, request: Request, pin: str = Query("")):
+    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
     new_key = f"KVCH-{payload.plan.split()[0].upper()[:4]}-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
     conn = get_db()
     row = conn.execute("SELECT vip_license_keys_json FROM admin_config WHERE id = 1").fetchone()
@@ -2561,8 +2738,8 @@ def admin_license_create(payload: AdminLicenseCreatePayload, pin: str = Query(""
 
 
 @app.post("/api/admin/license/toggle")
-def admin_license_toggle(payload: AdminLicenseTogglePayload, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip())
+def admin_license_toggle(payload: AdminLicenseTogglePayload, request: Request, pin: str = Query("")):
+    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
     key_target = payload.key.strip().upper()
     conn = get_db()
     row = conn.execute("SELECT vip_license_keys_json FROM admin_config WHERE id = 1").fetchone()
