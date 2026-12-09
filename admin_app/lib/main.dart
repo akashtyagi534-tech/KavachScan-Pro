@@ -1832,7 +1832,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
                       final borderC = hasErr || score < 70
                           ? kAlertCrimson
                           : (evTypeRaw.startsWith("poc_")
-                              ? kAlertOrange
+                              ? const Color(0xFFFF8A00)
                               : (hasQ ? kCyberCyan : kElectricEmerald));
                       final mobile = (ev["user_mobile"] ?? "").toString();
                       return Padding(

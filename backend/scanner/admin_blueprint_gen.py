@@ -17,12 +17,23 @@ from scanner.apk_obb_analyzer import _parse_android_manifest
 from scanner.secrets_engine import is_ignored_framework_url
 
 _ENDPOINT_PATH_RX = re.compile(
-    r"(?<![a-zA-Z0-9._])(/(?:api|v[1-4]|graphql|auth|login|register|otp|user|users|profile|account|"
+    r"(?<![a-zA-Z0-9._:</])(/(?:api|v[1-4]|graphql|auth|login|register|otp|user|users|profile|account|"
     r"order|orders|cart|checkout|wallet|payout|withdraw|transaction|txns|payment|invoice|"
     r"banner|content|cms|config|settings|app|admin|notification|notifications|fcm|"
     r"product|products|catalog|booking|bookings|ticket|tickets|support|kyc)"
-    r"[a-zA-Z0-9_./{}-]{0,75})"
+    r"(?:/[a-zA-Z0-9_./{}-]{1,75})?)"
 )
+
+_IGNORED_ENDPOINT_PATHS = {
+    "/application",
+    "/activity",
+    "/service",
+    "/receiver",
+    "/provider",
+    "/manifest",
+    "/intent-filter",
+    "/app",
+}
 
 _FULL_URL_RX = re.compile(r"https?://[a-zA-Z0-9.-]+(?::\d{2,5})?(?:/[a-zA-Z0-9._/?=&{}-]*)?")
 
@@ -262,9 +273,17 @@ def generate_apk_admin_blueprint(file_bytes: bytes, filename: str = "target.apk"
                 if full_clean not in extracted_endpoints and len(extracted_endpoints) < 35:
                     extracted_endpoints.append(full_clean)
 
-            for pm in _ENDPOINT_PATH_RX.findall(text):
+            text_paths_only = _FULL_URL_RX.sub(" ", text)
+            for pm in _ENDPOINT_PATH_RX.findall(text_paths_only):
                 clean_p = pm.rstrip(".,;'\")")
-                if len(clean_p) >= 4 and clean_p not in extracted_endpoints and len(extracted_endpoints) < 35:
+                low_p = clean_p.lower()
+                if (
+                    len(clean_p) >= 5
+                    and low_p not in _IGNORED_ENDPOINT_PATHS
+                    and not any(low_p.endswith(ext) for ext in _NOISE_EXTENSIONS)
+                    and clean_p not in extracted_endpoints
+                    and len(extracted_endpoints) < 35
+                ):
                     extracted_endpoints.append(clean_p)
 
             low_t = text[:200_000].lower()
