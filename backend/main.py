@@ -20,6 +20,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
+from admin_web import render_control_panel_html
+from scanner.admin_blueprint_gen import generate_apk_admin_blueprint
 from scanner.apk_obb_analyzer import analyze_archive_bundle_detailed
 from scanner.auto_deep_engine import (
     assign_confidence_and_tier,
@@ -87,7 +89,7 @@ from scanner.voice_ai import (
 )
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 
-APP_VERSION = "4.3.0"
+APP_VERSION = "4.4.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -111,18 +113,44 @@ def _client_ip(request: Optional[Request]) -> str:
     return (request.client.host if request.client else "unknown")[:64]
 
 
+def _extract_admin_pin(request: Optional[Request], raw_pin: str = "") -> str:
+    hdr_pin = request.headers.get("x-admin-pin", "").strip() if request is not None else ""
+    return hdr_pin or (raw_pin or "").strip()
+
+
+def _record_security_event(event_type: str, source_ip: str = "", target_or_path: str = "", detail: str = ""):
+    try:
+        conn = get_db()
+        conn.execute(
+            """INSERT INTO security_events (event_type, source_ip, target_or_path, detail, created_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (
+                str(event_type)[:40],
+                str(source_ip)[:64],
+                str(target_or_path)[:180],
+                str(detail)[:280],
+                datetime.utcnow().isoformat(),
+            ),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
 @app.middleware("http")
 async def security_headers_and_rate_limit(request: Request, call_next):
     ip = _client_ip(request)
     path = request.url.path or "/"
     now = time.monotonic()
-    is_sensitive = path.startswith("/api/admin") or path.startswith("/api/auth")
-    limit = 30 if is_sensitive else 150
+    is_sensitive = path.startswith("/api/admin") or path.startswith("/api/auth") or path == "/control-panel"
+    limit = 45 if is_sensitive else 150
     bucket_key = f"{ip}:{'priv' if is_sensitive else 'pub'}"
 
     recent = [t for t in _RATE_BUCKETS[bucket_key] if now - t < 60.0]
     if len(recent) >= limit:
         _RATE_BUCKETS[bucket_key] = recent
+        _record_security_event("rate_limit_429", ip, path, f"Rate limit exceeded ({limit}/min)")
         resp = JSONResponse(
             status_code=429,
             content={"detail": "Rate limit exceeded. Please retry after a short pause."},
@@ -136,7 +164,8 @@ async def security_headers_and_rate_limit(request: Request, call_next):
         resp = await call_next(request)
 
     resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
-    resp.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    if "Content-Security-Policy" not in resp.headers:
+        resp.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -157,7 +186,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-Admin-Pin"],
 )
 
 DB_PATH = os.environ.get("DB_PATH", "kavachscan.db")
@@ -169,6 +198,7 @@ def verify_admin_pin(pin: str, client_ip: str = "global"):
     fails = [t for t in _ADMIN_FAILS[client_ip] if now - t < 900.0]
     _ADMIN_FAILS[client_ip] = fails
     if len(fails) >= 5:
+        _record_security_event("pin_lockout_429", client_ip, "/api/admin/*", "5 failed Admin PIN attempts -> 15 min IP lockout")
         raise HTTPException(
             status_code=429,
             detail="Too many failed Admin PIN attempts. Locked out for 15 minutes.",
@@ -179,6 +209,7 @@ def verify_admin_pin(pin: str, client_ip: str = "global"):
     )
     if not ok:
         _ADMIN_FAILS[client_ip].append(now)
+        _record_security_event("pin_failure_401", client_ip, "/api/admin/*", f"Failed Master Admin PIN attempt #{len(_ADMIN_FAILS[client_ip])}")
         raise HTTPException(status_code=401, detail="Invalid or unconfigured Master Admin PIN")
     _ADMIN_FAILS.pop(client_ip, None)
 
@@ -367,6 +398,14 @@ def init_db():
         agency_contact TEXT DEFAULT '',
         created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS security_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        source_ip TEXT DEFAULT '',
+        target_or_path TEXT DEFAULT '',
+        detail TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+    );
     INSERT OR IGNORE INTO agency_branding (id) VALUES (1);
     INSERT OR IGNORE INTO admin_config (id, active_ai_model, failover_enabled, daily_free_scans, vip_paywall_enabled)
     VALUES (1, 'gemini-2.5-flash', 1, 5, 0);
@@ -383,6 +422,7 @@ def init_db():
     _ensure_column(conn, "admin_config", "backup_ai_key_2", "TEXT DEFAULT ''")
     _ensure_column(conn, "admin_config", "backup_ai_key_3", "TEXT DEFAULT ''")
     _ensure_column(conn, "admin_config", "emergency_lockdown", "INTEGER DEFAULT 0")
+    _ensure_column(conn, "admin_config", "maintenance_banner", "TEXT DEFAULT ''")
     # Harden pre-existing SQLite records: wrap plaintext stored API keys & purge loopback tracker test rows
     cfg_r = conn.execute("SELECT primary_ai_key, backup_ai_key_2, backup_ai_key_3 FROM admin_config WHERE id = 1").fetchone()
     if cfg_r:
@@ -597,12 +637,12 @@ class ClientReviewPdfPayload(BaseModel):
 
 
 class AdminPinPayload(BaseModel):
-    pin: str
+    pin: str = ""
     model: str = "gemini-2.5-flash"
 
 
 class AdminLockdownPayload(BaseModel):
-    pin: str
+    pin: str = ""
     enabled: bool
 
 
@@ -620,6 +660,7 @@ class AdminConfigPayload(BaseModel):
     backup_ai_key_2: str = ""
     backup_ai_key_3: str = ""
     emergency_lockdown: Optional[bool] = None
+    maintenance_banner: Optional[str] = None
 
 
 class AiAdvisorPayload(BaseModel):
@@ -1044,8 +1085,8 @@ async def _fetch_cached_release_meta() -> dict:
 
     latest_version = env_ver or APP_VERSION
     release_notes = (
-        f"KavachScan Pro Max v{APP_VERSION}: Burp HTTP Repeater & MITM Traffic Lab, "
-        "1,000-Check Audit Engine, Installed Apps APK Audit Picker & 8 Interactive PoC Tools."
+        f"KavachScan Pro Max v{APP_VERSION}: PIN-Locked Web Admin Control Panel (/control-panel), "
+        "APK-to-Admin EOF Prompt Generator, Burp HTTP Repeater & MITM Traffic Lab."
     )
     client_url = env_client or _DEFAULT_CLIENT_APK_URL
     admin_url = env_admin or _DEFAULT_ADMIN_APK_URL
@@ -1089,6 +1130,24 @@ async def _fetch_cached_release_meta() -> dict:
     return dict(meta)
 
 
+@app.get("/control-panel", response_class=HTMLResponse)
+def web_admin_control_panel():
+    """PIN-authenticated dark-cyber Web Admin Dashboard synced with Railway DB & Admin APK."""
+    csp_nonce = secrets.token_urlsafe(16)
+    html_doc = render_control_panel_html(csp_nonce=csp_nonce, app_version=APP_VERSION)
+    return HTMLResponse(
+        content=html_doc,
+        headers={
+            "Cache-Control": "no-store, private",
+            "Content-Security-Policy": (
+                f"default-src 'self'; script-src 'self' 'nonce-{csp_nonce}'; "
+                "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+                "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+            ),
+        },
+    )
+
+
 @app.get("/")
 @app.get("/api/health")
 def health():
@@ -1114,6 +1173,7 @@ async def app_live_config():
         "synced_at": datetime.utcnow().isoformat(),
         "active_ai_model": cfg.get("active_ai_model") or "gemini-2.5-flash",
         "emergency_lockdown": cfg.get("emergency_lockdown", 0) == 1,
+        "maintenance_banner": cfg.get("maintenance_banner") or "",
         "latest_version": rel["latest_version"],
         "client_apk_url": rel["client_apk_url"],
         "admin_apk_url": rel["admin_apk_url"],
@@ -1130,6 +1190,8 @@ async def app_live_config():
             "client_poc_sandbox": True,
             "hacker_poc_suite_6": True,
             "http_repeater_mitm_lab": True,
+            "web_control_panel": True,
+            "apk_admin_blueprint_eof": True,
             "installed_apps_picker": True,
             "enterprise_modules_6": True,
             "ultra_features_10": True,
@@ -1327,13 +1389,14 @@ async def scan_audit_500_endpoint(payload: Audit500Payload):
 @app.post("/api/scan/website")
 @app.post("/api/scan/deep")
 @app.post("/api/scan/janam-kundli")
-async def scan_website_endpoint(payload: WebScanPayload):
+async def scan_website_endpoint(payload: WebScanPayload, request: Request):
     check_not_locked_down()
     if not payload.authorized:
         raise HTTPException(status_code=403, detail="Authorization confirmation required")
     norm_target = normalize_url(payload.url.strip())
     allowed, _, reason = is_public_target(norm_target)
     if not allowed:
+        _record_security_event("ssrf_blocked", _client_ip(request), norm_target, reason)
         raise HTTPException(status_code=400, detail=reason)
     check_and_increment_quota(payload.user_mobile)
     session_hdrs = dict(payload.auth_headers or {})
@@ -1819,7 +1882,7 @@ async def poc_apk_xray_strings_endpoint(file: UploadFile = File(...)):
 
 
 @app.post("/api/poc/http-repeater")
-async def poc_http_repeater_endpoint(payload: PocHttpRepeaterPayload):
+async def poc_http_repeater_endpoint(payload: PocHttpRepeaterPayload, request: Request):
     check_not_locked_down()
     target = (payload.url or "").strip()
     if not target:
@@ -1831,7 +1894,10 @@ async def poc_http_repeater_endpoint(payload: PocHttpRepeaterPayload):
             headers=payload.headers,
         )
     except ValueError as ve:
-        raise HTTPException(status_code=400, detail=str(ve))
+        reason = str(ve)
+        if any(k in reason.lower() for k in ("blocked", "private", "loopback", "invalid hostname")):
+            _record_security_event("ssrf_blocked", _client_ip(request), target, reason)
+        raise HTTPException(status_code=400, detail=reason)
     sev = res.get("severity", "Safe")
     _record_telemetry(
         event_type="poc_http_repeater",
@@ -1843,7 +1909,7 @@ async def poc_http_repeater_endpoint(payload: PocHttpRepeaterPayload):
 
 
 @app.post("/api/poc/mitm-intercept-check")
-async def poc_mitm_intercept_check_endpoint(payload: PocMitmCheckPayload):
+async def poc_mitm_intercept_check_endpoint(payload: PocMitmCheckPayload, request: Request):
     check_not_locked_down()
     try:
         res = await run_mitm_intercept_check(
@@ -1853,12 +1919,34 @@ async def poc_mitm_intercept_check_endpoint(payload: PocMitmCheckPayload):
             apk_name=payload.apk_name,
         )
     except ValueError as ve:
-        raise HTTPException(status_code=400, detail=str(ve))
+        reason = str(ve)
+        if any(k in reason.lower() for k in ("blocked", "private", "loopback", "invalid hostname")):
+            _record_security_event("ssrf_blocked", _client_ip(request), payload.url or "apk", reason)
+        raise HTTPException(status_code=400, detail=reason)
     _record_telemetry(
         event_type="poc_mitm_intercept_check",
         target_name=(payload.url or payload.apk_name or "APK Transport").strip()[:140],
         ai_reply_summary=res.get("summary", "")[:220],
         threat_score=35 if res.get("uses_cleartext") else (70 if res.get("interceptable") else 100),
+    )
+    return res
+
+
+@app.post("/api/poc/generate-admin-prompt")
+async def poc_generate_admin_prompt_endpoint(file: UploadFile = File(...)):
+    """Extract APK structural endpoints & synthesize a ready-to-paste cat << 'EOF' Admin Panel prompt."""
+    check_not_locked_down()
+    content = await file.read()
+    fname = file.filename or "target.apk"
+    try:
+        res = generate_apk_admin_blueprint(content, fname)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    _record_telemetry(
+        event_type="poc_admin_blueprint",
+        target_name=f"{res.get('package_name', fname)} ({fname})"[:140],
+        ai_reply_summary=res.get("summary", "")[:220],
+        threat_score=95,
     )
     return res
 
@@ -2793,7 +2881,7 @@ def ultra_certificate_pdf(payload: CertificatePayload):
 # =============================================================================
 @app.post("/api/admin/system-config")
 def update_admin_config(payload: AdminConfigPayload, request: Request, pin: str = Query("")):
-    effective_pin = payload.pin.strip() or pin.strip()
+    effective_pin = _extract_admin_pin(request, payload.pin or pin)
     verify_admin_pin(effective_pin, _client_ip(request))
     conn = get_db()
     existing = conn.execute("SELECT * FROM admin_config WHERE id = 1").fetchone()
@@ -2802,6 +2890,7 @@ def update_admin_config(payload: AdminConfigPayload, request: Request, pin: str 
     p2 = _encrypt_secret_at_rest(payload.backup_ai_key_2.strip()) if payload.backup_ai_key_2.strip() else ex.get("backup_ai_key_2", "")
     p3 = _encrypt_secret_at_rest(payload.backup_ai_key_3.strip()) if payload.backup_ai_key_3.strip() else ex.get("backup_ai_key_3", "")
     lockdown = (1 if payload.emergency_lockdown else 0) if payload.emergency_lockdown is not None else ex.get("emergency_lockdown", 0)
+    banner_val = payload.maintenance_banner.strip()[:240] if payload.maintenance_banner is not None else ex.get("maintenance_banner", "")
 
     conn.execute(
         """UPDATE admin_config SET
@@ -2809,7 +2898,7 @@ def update_admin_config(payload: AdminConfigPayload, request: Request, pin: str 
            daily_free_scans = ?, vip_paywall_enabled = ?, telegram_chat_id = ?,
            watchdog_enabled = ?, watchdog_targets_json = ?,
            primary_ai_key = ?, backup_ai_key_2 = ?, backup_ai_key_3 = ?,
-           emergency_lockdown = ?
+           emergency_lockdown = ?, maintenance_banner = ?
            WHERE id = 1""",
         (
             payload.active_ai_model,
@@ -2824,16 +2913,17 @@ def update_admin_config(payload: AdminConfigPayload, request: Request, pin: str 
             p2,
             p3,
             lockdown,
+            banner_val,
         ),
     )
     conn.commit()
     conn.close()
-    return {"ok": True, "key_slots": get_masked_key_slots()}
+    return {"ok": True, "maintenance_banner": banner_val, "key_slots": get_masked_key_slots()}
 
 
 @app.get("/api/admin/red-alerts")
-def get_admin_red_alerts(request: Request, pin: str):
-    verify_admin_pin(pin, _client_ip(request))
+def get_admin_red_alerts(request: Request, pin: str = Query("")):
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
     conn = get_db()
     alerts = conn.execute("SELECT * FROM red_alert_scans ORDER BY id DESC LIMIT 200").fetchall()
     users = conn.execute(
@@ -2862,6 +2952,7 @@ def get_admin_red_alerts(request: Request, pin: str):
             "watchdog_targets": json.loads(c.get("watchdog_targets_json") or '["https://example.com"]'),
             "vip_license_keys": json.loads(c.get("vip_license_keys_json") or "[]"),
             "emergency_lockdown": c.get("emergency_lockdown", 0) == 1,
+            "maintenance_banner": c.get("maintenance_banner", ""),
         }
 
     user_list = []
@@ -2878,9 +2969,67 @@ def get_admin_red_alerts(request: Request, pin: str):
     }
 
 
+@app.get("/api/admin/dashboard-data")
+async def get_admin_web_dashboard_data(request: Request, pin: str = Query("")):
+    """Unified X-Admin-Pin authenticated payload for /control-panel Web Admin UI."""
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
+    conn = get_db()
+    scans = conn.execute(
+        "SELECT id, target_name, target_type, security_score, created_at FROM scan_history ORDER BY id DESC LIMIT 40"
+    ).fetchall()
+    total_scans = int(conn.execute("SELECT COUNT(*) FROM scan_history").fetchone()[0])
+    alerts = conn.execute(
+        "SELECT id, user_name, user_mobile, target_type, target_name, security_score, critical_count, high_count, created_at FROM red_alert_scans ORDER BY id DESC LIMIT 40"
+    ).fetchall()
+    total_alerts = int(conn.execute("SELECT COUNT(*) FROM red_alert_scans").fetchone()[0])
+    events = conn.execute(
+        "SELECT id, client_name, user_mobile, event_type, target_name, question, ai_reply_summary, error_message, threat_score, created_at FROM client_telemetry_events ORDER BY id DESC LIMIT 60"
+    ).fetchall()
+    sec_events = conn.execute(
+        "SELECT id, event_type, source_ip, target_or_path, detail, created_at FROM security_events ORDER BY id DESC LIMIT 60"
+    ).fetchall()
+    total_sec = int(conn.execute("SELECT COUNT(*) FROM security_events").fetchone()[0])
+    cfg_row = conn.execute("SELECT * FROM admin_config WHERE id = 1").fetchone()
+    conn.close()
+
+    c = dict(cfg_row) if cfg_row else {}
+    licenses = json.loads(c.get("vip_license_keys_json") or "[]")
+    active_licenses = sum(1 for k in licenses if isinstance(k, dict) and k.get("status", "Active") == "Active")
+    rel_meta = await _fetch_cached_release_meta()
+
+    return {
+        "ok": True,
+        "counts": {
+            "total_scans": total_scans,
+            "active_licenses": active_licenses,
+            "red_alerts": total_alerts,
+            "security_events": total_sec,
+        },
+        "scan_history": [dict(r) for r in scans],
+        "telemetry_events": [dict(r) for r in events],
+        "vip_license_keys": licenses,
+        "security_events": [dict(r) for r in sec_events],
+        "red_alerts": [dict(r) for r in alerts],
+        "admin_config": {
+            "active_ai_model": c.get("active_ai_model", "gemini-2.5-flash"),
+            "custom_ai_endpoint": c.get("custom_ai_endpoint", ""),
+            "failover_enabled": c.get("failover_enabled", 1) == 1,
+            "daily_free_scans": c.get("daily_free_scans", 5),
+            "vip_paywall_enabled": c.get("vip_paywall_enabled", 0) == 1,
+            "telegram_chat_id": c.get("telegram_chat_id", ""),
+            "watchdog_enabled": c.get("watchdog_enabled", 1) == 1,
+            "watchdog_targets": json.loads(c.get("watchdog_targets_json") or '["https://example.com"]'),
+            "emergency_lockdown": c.get("emergency_lockdown", 0) == 1,
+            "maintenance_banner": c.get("maintenance_banner", ""),
+        },
+        "key_slots": get_masked_key_slots(),
+        "release_meta": rel_meta,
+    }
+
+
 @app.post("/api/admin/test-ai")
 async def admin_test_ai(payload: AdminPinPayload, request: Request, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
+    verify_admin_pin(_extract_admin_pin(request, payload.pin or pin), _client_ip(request))
     cfg = _get_cfg_row()
     model = payload.model or cfg.get("active_ai_model") or "gemini-2.5-flash"
     return await test_ai_slots(get_server_ai_keys(), model)
@@ -2888,7 +3037,7 @@ async def admin_test_ai(payload: AdminPinPayload, request: Request, pin: str = Q
 
 @app.post("/api/admin/generate-vip-key")
 def admin_generate_vip_key(payload: AdminPinPayload, request: Request, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
+    verify_admin_pin(_extract_admin_pin(request, payload.pin or pin), _client_ip(request))
     new_key = f"KVCH-VIP-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
     conn = get_db()
     row = conn.execute("SELECT vip_license_keys_json FROM admin_config WHERE id = 1").fetchone()
@@ -2902,7 +3051,7 @@ def admin_generate_vip_key(payload: AdminPinPayload, request: Request, pin: str 
 
 @app.post("/api/admin/test-watchdog")
 async def admin_test_watchdog(payload: AdminPinPayload, request: Request, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
+    verify_admin_pin(_extract_admin_pin(request, payload.pin or pin), _client_ip(request))
     cfg = _get_cfg_row()
     targets = json.loads(cfg.get("watchdog_targets_json") or '["https://example.com"]')
     report = await run_batch_war_room(targets[:10])
@@ -2919,7 +3068,7 @@ async def admin_test_watchdog(payload: AdminPinPayload, request: Request, pin: s
 
 @app.post("/api/admin/lockdown")
 def admin_toggle_lockdown(payload: AdminLockdownPayload, request: Request, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
+    verify_admin_pin(_extract_admin_pin(request, payload.pin or pin), _client_ip(request))
     conn = get_db()
     conn.execute("UPDATE admin_config SET emergency_lockdown = ? WHERE id = 1", (1 if payload.enabled else 0,))
     conn.commit()
@@ -2928,8 +3077,8 @@ def admin_toggle_lockdown(payload: AdminLockdownPayload, request: Request, pin: 
 
 
 @app.get("/api/admin/export-pdf/{alert_id}")
-def export_alert_pdf(alert_id: int, request: Request, pin: str):
-    verify_admin_pin(pin, _client_ip(request))
+def export_alert_pdf(alert_id: int, request: Request, pin: str = Query("")):
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
     conn = get_db()
     row = conn.execute("SELECT * FROM red_alert_scans WHERE id = ?", (alert_id,)).fetchone()
     conn.close()
@@ -2972,8 +3121,8 @@ def log_client_telemetry_event(payload: TelemetryEventPayload):
 
 
 @app.get("/api/admin/client-activity")
-def get_admin_client_activity(request: Request, pin: str):
-    verify_admin_pin(pin, _client_ip(request))
+def get_admin_client_activity(request: Request, pin: str = Query("")):
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
     conn = get_db()
     rows = conn.execute(
         "SELECT * FROM client_telemetry_events ORDER BY id DESC LIMIT 200"
@@ -3207,7 +3356,7 @@ def generate_quotation_pdf_endpoint(payload: QuotationPdfPayload):
 # =============================================================================
 @app.post("/api/admin/license/create")
 def admin_license_create(payload: AdminLicenseCreatePayload, request: Request, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
+    verify_admin_pin(_extract_admin_pin(request, payload.pin or pin), _client_ip(request))
     new_key = f"KVCH-{payload.plan.split()[0].upper()[:4]}-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
     conn = get_db()
     row = conn.execute("SELECT vip_license_keys_json FROM admin_config WHERE id = 1").fetchone()
@@ -3231,7 +3380,7 @@ def admin_license_create(payload: AdminLicenseCreatePayload, request: Request, p
 
 @app.post("/api/admin/license/toggle")
 def admin_license_toggle(payload: AdminLicenseTogglePayload, request: Request, pin: str = Query("")):
-    verify_admin_pin(payload.pin.strip() or pin.strip(), _client_ip(request))
+    verify_admin_pin(_extract_admin_pin(request, payload.pin or pin), _client_ip(request))
     key_target = payload.key.strip().upper()
     conn = get_db()
     row = conn.execute("SELECT vip_license_keys_json FROM admin_config WHERE id = 1").fetchone()

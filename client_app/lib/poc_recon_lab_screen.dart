@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:share_plus/share_plus.dart';
 
 import 'theme.dart';
 import 'ultra_widgets.dart';
@@ -13,6 +14,7 @@ class LiveHackerPocLabScreen extends StatefulWidget {
   final String apiBase;
   final String initialTargetUrl;
   final String initialTool;
+  final bool autoRunInitialTool;
   final Uint8List? initialApkBytes;
   final String? initialApkName;
   final void Function(String question)? onAskVoiceCopilot;
@@ -24,6 +26,7 @@ class LiveHackerPocLabScreen extends StatefulWidget {
     required this.apiBase,
     this.initialTargetUrl = '',
     this.initialTool = 'origin',
+    this.autoRunInitialTool = false,
     this.initialApkBytes,
     this.initialApkName,
     this.onAskVoiceCopilot,
@@ -63,6 +66,7 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
     {'id': 'apk', 'label': 'APK X-Ray Map', 'icon': Icons.android_rounded},
     {'id': 'repeater', 'label': 'Burp Repeater', 'icon': Icons.swap_horiz_rounded},
     {'id': 'mitm', 'label': 'MITM / Proxy Lab', 'icon': Icons.wifi_tethering_rounded},
+    {'id': 'blueprint', 'label': 'Admin Prompt (EOF)', 'icon': Icons.auto_awesome_rounded},
   ];
 
   @override
@@ -77,6 +81,14 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
     );
     _apkBytes = widget.initialApkBytes;
     _apkName = widget.initialApkName;
+    if (widget.autoRunInitialTool &&
+        (_selectedTool == 'blueprint' || _selectedTool == 'apk') &&
+        _apkBytes != null &&
+        _apkBytes!.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _runSelectedTool();
+      });
+    }
   }
 
   @override
@@ -190,7 +202,7 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
     });
 
     try {
-      if (_selectedTool == 'apk') {
+      if (_selectedTool == 'apk' || _selectedTool == 'blueprint') {
         if (_apkBytes == null || _apkBytes!.isEmpty) {
           setState(() {
             _running = false;
@@ -198,9 +210,12 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
           });
           return;
         }
+        final ep = _selectedTool == 'blueprint'
+            ? "/api/poc/generate-admin-prompt"
+            : "/api/poc/apk-xray-strings";
         final req = http.MultipartRequest(
           "POST",
-          Uri.parse("${widget.apiBase}/api/poc/apk-xray-strings"),
+          Uri.parse("${widget.apiBase}$ep"),
         );
         req.files.add(http.MultipartFile.fromBytes(
           "file",
@@ -313,7 +328,7 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
               ),
             ),
             Text(
-              "Client Demo Mode • 8 Read-Only PoC, Burp & MITM Tools",
+              "Client Demo Mode • 9 Read-Only PoC, MITM & Admin EOF Tools",
               style: TextStyle(fontSize: 11, color: Colors.white60),
             ),
           ],
@@ -403,11 +418,13 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
                       ),
                     ),
                   ),
-                ] else if (_selectedTool == 'apk') ...[
+                ] else if (_selectedTool == 'apk' || _selectedTool == 'blueprint') ...[
                   Text(
                     _apkName != null
                         ? "Selected APK: $_apkName (${((_apkBytes?.length ?? 0) / (1024 * 1024)).toStringAsFixed(2)} MB)"
-                        : "Select .APK file or pick an installed app to extract Endpoints & Keys",
+                        : (_selectedTool == 'blueprint'
+                            ? "Select .APK file or Installed App to synthesize a cat << 'EOF' Admin Panel Prompt"
+                            : "Select .APK file or pick an installed app to extract Endpoints & Keys"),
                     style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 8),
@@ -641,7 +658,9 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
                               ? "Send & Intercept (1-Click)"
                               : (_selectedTool == 'mitm'
                                   ? "Run MITM & Proxy Check"
-                                  : "Run Live Hacker-View Check")),
+                                  : (_selectedTool == 'blueprint'
+                                      ? "Generate Admin Panel EOF Prompt"
+                                      : "Run Live Hacker-View Check"))),
                       style: const TextStyle(fontWeight: FontWeight.w900),
                     ),
                   ),
@@ -1432,6 +1451,153 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
             child: SelectableText(
               "# $mitmCmd\n\n$mitmScript",
               style: const TextStyle(fontFamily: 'monospace', fontSize: 10, color: Color(0xFFFDE68A)),
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (id == 'admin_blueprint_gen') {
+      final pkg = (res["package_name"] ?? "com.app.mobile").toString();
+      final ver = (res["app_version"] ?? "1.0.0").toString();
+      final stack = (res["detected_stack"] as List<dynamic>?) ?? [];
+      final services = (res["backend_services"] as List<dynamic>?) ?? [];
+      final eps = (res["extracted_endpoints"] as List<dynamic>?) ?? [];
+      final modules = (res["inferred_modules"] as List<dynamic>?) ?? [];
+      final eofPrompt = (res["eof_master_prompt"] ?? "").toString();
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: kElectricEmerald.withOpacity(0.16),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: kElectricEmerald),
+                ),
+                child: Text(
+                  "$pkg (v$ver)",
+                  style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                      color: kElectricEmerald),
+                ),
+              ),
+              ...stack.map((s) => Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: kCyberCyan.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: kCyberCyan.withOpacity(0.6)),
+                    ),
+                    child: Text(
+                      s.toString(),
+                      style: const TextStyle(fontSize: 10.5, color: kCyberCyan, fontWeight: FontWeight.w700),
+                    ),
+                  )),
+            ],
+          ),
+          if (services.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              "Backend Services: ${services.join(' • ')}",
+              style: const TextStyle(fontSize: 11.5, color: Color(0xFFFDE68A), fontWeight: FontWeight.w700),
+            ),
+          ],
+          if (eps.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              "Extracted Routes (${eps.length}):",
+              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: kCyberCyan),
+            ),
+            const SizedBox(height: 4),
+            ...eps.take(10).map((e) => Text(
+                  "• $e",
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: Colors.white70),
+                )),
+          ],
+          if (modules.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              "Inferred Admin Modules (${modules.length}):",
+              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: kElectricEmerald),
+            ),
+            const SizedBox(height: 4),
+            ...modules.map((rawM) {
+              final m = Map<String, dynamic>.from(rawM as Map);
+              return Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 5),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF050B14),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.white12),
+                ),
+                child: Text(
+                  "• ${m['module']} — ${(m['fields'] as List<dynamic>? ?? []).take(6).join(', ')}",
+                  style: const TextStyle(fontSize: 10.5, color: Colors.white70),
+                ),
+              );
+            }),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: kElectricEmerald,
+                    foregroundColor: Colors.black,
+                  ),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: eofPrompt));
+                    _snack("EOF Admin Prompt Copied ✅");
+                  },
+                  icon: const Icon(Icons.copy_all_rounded, size: 16),
+                  label: const Text("Copy EOF Prompt", style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: kCyberCyan,
+                    side: const BorderSide(color: kCyberCyan),
+                  ),
+                  onPressed: () async {
+                    await Share.share(
+                      eofPrompt,
+                      subject: "Admin Panel Prompt (EOF) - $pkg",
+                    );
+                  },
+                  icon: const Icon(Icons.share_rounded, size: 16),
+                  label: const Text("Share / AI Studio", style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(maxHeight: 260),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF04070C),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: kElectricEmerald.withOpacity(0.45)),
+            ),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                eofPrompt,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 10, color: Color(0xFFFDE68A)),
+              ),
             ),
           ),
         ],

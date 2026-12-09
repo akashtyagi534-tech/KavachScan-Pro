@@ -519,7 +519,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
     });
     try {
       final res = await http
-          .get(Uri.parse("$_apiBase/api/admin/red-alerts?pin=$pin"))
+          .get(
+            Uri.parse("$_apiBase/api/admin/red-alerts"),
+            headers: {"X-Admin-Pin": pin},
+          )
           .timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
@@ -1695,6 +1698,78 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
                 padding: const EdgeInsets.all(14),
                 children: [
                   AdminGlassCard(
+                    borderColor: kCyberCyan,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "Web Admin Control Panel (/control-panel)",
+                          style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: kCyberCyan,
+                              fontSize: 13.5),
+                        ),
+                        const SizedBox(height: 3),
+                        const SelectableText(
+                          "https://kavachscan-pro-api-production.up.railway.app/control-panel",
+                          style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                              color: Colors.white70),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: kElectricEmerald,
+                                  side: const BorderSide(color: kElectricEmerald),
+                                ),
+                                onPressed: () {
+                                  const cpUrl =
+                                      "https://kavachscan-pro-api-production.up.railway.app/control-panel";
+                                  Clipboard.setData(
+                                      const ClipboardData(text: cpUrl));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                          "Web Admin Control Panel URL Copied ✅"),
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(Icons.copy_rounded, size: 15),
+                                label: const Text("Copy Web Admin URL",
+                                    style: TextStyle(fontSize: 11.5)),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: kCyberCyan,
+                                  foregroundColor: Colors.black,
+                                ),
+                                onPressed: () async {
+                                  final uri = Uri.parse("$_apiBase/control-panel");
+                                  await launchUrl(uri,
+                                      mode: LaunchMode.externalApplication);
+                                },
+                                icon: const Icon(Icons.open_in_browser_rounded,
+                                    size: 15),
+                                label: const Text("Open Panel",
+                                    style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w800)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  AdminGlassCard(
                     borderColor: kElectricEmerald,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1704,14 +1779,14 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const Text(
-                                "Live Client Questions & Issue Radar",
+                                "Live Client Questions & PoC / Repeater Radar",
                                 style: TextStyle(
                                     fontWeight: FontWeight.w800,
                                     color: kElectricEmerald,
                                     fontSize: 14.5),
                               ),
                               Text(
-                                "Tracked Events: ${clientActivityEvents.length}  •  Follow up via Call/WhatsApp",
+                                "Tracked Events: ${clientActivityEvents.length}  •  Includes Scans, PoC/Repeater/MITM & EOF Prompts",
                                 style: const TextStyle(
                                     fontSize: 11, color: Colors.white70),
                               ),
@@ -1738,6 +1813,16 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
                   else
                     ...clientActivityEvents.map((rawEv) {
                       final ev = Map<String, dynamic>.from(rawEv as Map);
+                      final evTypeRaw = (ev["event_type"] ?? "").toString();
+                      final evBadge = evTypeRaw == "poc_http_repeater"
+                          ? "Burp HTTP Repeater"
+                          : (evTypeRaw == "poc_mitm_intercept_check"
+                              ? "MITM / Proxy Lab"
+                              : (evTypeRaw == "poc_admin_blueprint"
+                                  ? "Admin EOF Blueprint"
+                                  : (evTypeRaw.startsWith("poc_")
+                                      ? "Live PoC (${evTypeRaw.substring(4)})"
+                                      : evTypeRaw)));
                       final hasErr =
                           (ev["error_message"] ?? "").toString().isNotEmpty;
                       final hasQ =
@@ -1746,7 +1831,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
                           int.tryParse("${ev['threat_score'] ?? 100}") ?? 100;
                       final borderC = hasErr || score < 70
                           ? kAlertCrimson
-                          : (hasQ ? kCyberCyan : kElectricEmerald);
+                          : (evTypeRaw.startsWith("poc_")
+                              ? kAlertOrange
+                              : (hasQ ? kCyberCyan : kElectricEmerald));
                       final mobile = (ev["user_mobile"] ?? "").toString();
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 10),
@@ -1762,7 +1849,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      "${(ev['client_name'] ?? '').toString().isEmpty ? 'Client User' : ev['client_name']} • ${ev['event_type']}",
+                                      "${(ev['client_name'] ?? '').toString().isEmpty ? 'Client User' : ev['client_name']} • $evBadge",
                                       style: TextStyle(
                                           fontWeight: FontWeight.w800,
                                           color: borderC,

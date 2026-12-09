@@ -21,8 +21,8 @@ class AdminOtaState {
   final int dynamicRulesCount;
 
   const AdminOtaState({
-    this.currentVersion = '4.3.0',
-    this.latestVersion = '4.3.0',
+    this.currentVersion = '4.4.0',
+    this.latestVersion = '4.4.0',
     this.apkUrl = '',
     this.releaseNotes = '',
     this.updateAvailable = false,
@@ -79,7 +79,7 @@ Future<void> _downloadAndInstallAdminApk({
 
 class AdminOtaService {
   static Future<AdminOtaState> syncAndCheck(String apiBase) async {
-    String curVer = '4.3.0';
+    String curVer = '4.4.0';
     try {
       final info = await PackageInfo.fromPlatform();
       if (info.version.isNotEmpty) curVer = info.version;

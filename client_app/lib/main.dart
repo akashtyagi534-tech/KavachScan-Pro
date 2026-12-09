@@ -1109,7 +1109,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     }
   }
 
-  void _openLivePocReconLab({String initialTool = 'origin'}) {
+  void _openLivePocReconLab({String initialTool = 'origin', bool autoRun = false}) {
     HapticFeedback.mediumImpact();
     Navigator.push(
       context,
@@ -1117,6 +1117,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         builder: (_) => LiveHackerPocLabScreen(
           apiBase: widget.apiBase,
           initialTool: initialTool,
+          autoRunInitialTool: autoRun,
           initialTargetUrl: urlCtrl.text.trim().isNotEmpty
               ? urlCtrl.text.trim()
               : (result?["target_name"] ?? "").toString(),
@@ -4246,7 +4247,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             children: [
               _buildUltraQuickChip(
                 icon: Icons.security_rounded,
-                label: "Live PoC Recon Lab (8)",
+                label: "Live PoC Recon Lab (9)",
                 color: kElectricEmerald,
                 onTap: () => _openLivePocReconLab(),
               ),
@@ -5505,6 +5506,43 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                   ),
                 ),
               ],
+            ),
+          ),
+        if (result != null &&
+            ((result?["target_type"] ?? "")
+                    .toString()
+                    .toLowerCase()
+                    .contains("apk") ||
+                (result?["target_name"] ?? "")
+                    .toString()
+                    .toLowerCase()
+                    .endsWith(".apk") ||
+                selectedFileBytes != null))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
+            child: SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFFFDE68A),
+                  backgroundColor: const Color(0xFF151208),
+                  side: BorderSide(
+                      color: kAlertOrange.withOpacity(0.8), width: 1.3),
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                ),
+                onPressed: () => _openLivePocReconLab(
+                  initialTool: 'blueprint',
+                  autoRun: selectedFileBytes != null,
+                ),
+                icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+                label: const Text(
+                  "Build Admin Panel Prompt (EOF)",
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                ),
+              ),
             ),
           ),
 
