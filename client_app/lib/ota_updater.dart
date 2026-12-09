@@ -22,8 +22,8 @@ class OtaState {
   final String syncedAt;
 
   const OtaState({
-    this.currentVersion = '4.2.0',
-    this.latestVersion = '4.2.0',
+    this.currentVersion = '4.3.0',
+    this.latestVersion = '4.3.0',
     this.apkUrl = '',
     this.releaseNotes = '',
     this.updateAvailable = false,
@@ -84,7 +84,7 @@ class OtaUpdaterService {
     required String apiBase,
     required bool isAdminApp,
   }) async {
-    String curVer = '4.2.0';
+    String curVer = '4.3.0';
     try {
       final info = await PackageInfo.fromPlatform();
       if (info.version.isNotEmpty) curVer = info.version;

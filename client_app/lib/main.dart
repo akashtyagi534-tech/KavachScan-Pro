@@ -1109,13 +1109,14 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     }
   }
 
-  void _openLivePocReconLab() {
+  void _openLivePocReconLab({String initialTool = 'origin'}) {
     HapticFeedback.mediumImpact();
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => LiveHackerPocLabScreen(
           apiBase: widget.apiBase,
+          initialTool: initialTool,
           initialTargetUrl: urlCtrl.text.trim().isNotEmpty
               ? urlCtrl.text.trim()
               : (result?["target_name"] ?? "").toString(),
@@ -4177,27 +4178,54 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
           ],
         ),
         const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: kElectricEmerald,
-              backgroundColor: const Color(0xFF0A1424),
-              side: BorderSide(color: kElectricEmerald.withOpacity(0.65)),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16)),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kElectricEmerald,
+                  backgroundColor: const Color(0xFF0A1424),
+                  side: BorderSide(color: kElectricEmerald.withOpacity(0.65)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                ),
+                onPressed: scanning ? null : _openInstalledAppsPicker,
+                icon: const Icon(Icons.apps_rounded, size: 18),
+                label: Text(
+                  hi ? "Installed Apps Audit" : "Installed Apps Audit",
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w800, fontSize: 12),
+                ),
+              ),
             ),
-            onPressed: scanning ? null : _openInstalledAppsPicker,
-            icon: const Icon(Icons.apps_rounded, size: 19),
-            label: Text(
-              hi
-                  ? "Installed Apps Audit (Device APK Picker)"
-                  : "Installed Apps Audit (Pick Any App APK)",
-              style:
-                  const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kAlertOrange,
+                  backgroundColor: const Color(0xFF140D12),
+                  side: BorderSide(color: kAlertOrange.withOpacity(0.75)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                ),
+                onPressed: () =>
+                    _openLivePocReconLab(initialTool: 'repeater'),
+                icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                label: const Text(
+                  "Burp / MITM Lab",
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                ),
+              ),
             ),
-          ),
+          ],
         ),
         const SizedBox(height: 12),
 
@@ -4218,9 +4246,9 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             children: [
               _buildUltraQuickChip(
                 icon: Icons.security_rounded,
-                label: "Live PoC Recon Lab (6)",
+                label: "Live PoC Recon Lab (8)",
                 color: kElectricEmerald,
-                onTap: _openLivePocReconLab,
+                onTap: () => _openLivePocReconLab(),
               ),
               _buildUltraQuickChip(
                 icon: Icons.qr_code_scanner_rounded,

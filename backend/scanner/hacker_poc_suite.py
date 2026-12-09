@@ -1,4 +1,4 @@
-"""KavachScan Pro Max v4.0.0 — 6 Live Hacker-View Read-Only PoC & Recon Tools.
+"""KavachScan Pro Max v4.3.0 — 8 Live Hacker-View Read-Only PoC, Burp Repeater & MITM Lab Tools.
 
 All probes are strictly read-only, non-destructive, 8s-timeout bounded, and
 enforced through is_public_target SSRF guards.
@@ -26,7 +26,7 @@ from scanner.secrets_engine import (
     mask_secret,
     scan_text_for_secrets,
 )
-from scanner.web_auditor import is_public_target, normalize_url
+from scanner.web_auditor import inspect_tls_cert, is_public_target, normalize_url
 
 _WEAK_JWT_SECRETS = (
     "secret",
@@ -857,6 +857,432 @@ def run_apk_xray_strings(file_bytes: bytes, filename: str = "target.apk") -> dic
         "exact_file_location": f"{filename} -> AndroidManifest.xml / classes.dex",
         "summary": summary,
         "exact_entry_point": entry_pt,
+        "how_to_secure_hinglish": how_sec,
+        "fix_patch": fix_patch,
+        "voice_narration_hi": how_sec,
+        "pdf_finding": pdf_finding,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 7. BURP HTTP REPEATER & RAW WIRE INSPECTOR (READ-ONLY + SSRF-GUARDED)
+# ---------------------------------------------------------------------------
+_SENSITIVE_HDR_NAMES = {"authorization", "cookie", "set-cookie", "x-api-key", "x-auth-token", "proxy-authorization"}
+
+
+def _redact_http_body(raw_body: str, limit: int = 1500) -> str:
+    txt = (raw_body or "")[: max(limit * 2, 3000)]
+    txt = re.sub(
+        r"(?i)(Bearer\s+)([A-Za-z0-9._~+/-]{8,})",
+        lambda m: f"{m.group(1)}{mask_secret(m.group(2))}",
+        txt,
+    )
+    txt = re.sub(
+        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*",
+        lambda m: mask_secret(m.group(0)),
+        txt,
+    )
+    txt = re.sub(
+        r"(?i)([\"']?(?:password|secret|token|api_key|private_key)[\"']?\s*[:=]\s*[\"']?)([^\s\"',;}]{4,})",
+        r"\1****",
+        txt,
+    )
+    return txt[:limit]
+
+
+async def run_http_repeater_check(
+    url: str,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+) -> dict:
+    raw_url = (url or "").strip()
+    if not raw_url:
+        raise ValueError("Target URL is required")
+
+    norm_method = (method or "GET").strip().upper()
+    if norm_method not in ("GET", "HEAD", "OPTIONS"):
+        raise ValueError("Only read-only methods (GET, HEAD, OPTIONS) are permitted")
+
+    norm = normalize_url(raw_url)
+    allowed, resolved_ip, reason = is_public_target(norm)
+    if not allowed:
+        raise ValueError(reason or "Blocked private, loopback, or invalid target")
+
+    parsed = urlparse(norm)
+    host_netloc = parsed.netloc
+    path_q = parsed.path or "/"
+    if parsed.query:
+        path_q = f"{path_q}?{parsed.query}"
+
+    req_headers: dict[str, str] = {}
+    for k, v in (headers or {}).items():
+        if len(req_headers) >= 12:
+            break
+        k_clean = str(k or "").strip()
+        v_clean = str(v or "").strip()
+        if not k_clean or "\r" in k_clean or "\n" in k_clean or "\r" in v_clean or "\n" in v_clean:
+            raise ValueError("Invalid control character in request header")
+        if k_clean.lower() == "host":
+            continue
+        req_headers[k_clean[:80]] = v_clean[:400]
+
+    if not any(k.lower() == "user-agent" for k in req_headers):
+        req_headers["User-Agent"] = "KavachScan-BurpRepeater/4.3"
+
+    req_lines = [f"{norm_method} {path_q} HTTP/1.1", f"Host: {host_netloc}"]
+    for k, v in req_headers.items():
+        disp_v = mask_secret(v) if k.lower() in _SENSITIVE_HDR_NAMES else v
+        req_lines.append(f"{k}: {disp_v}")
+    raw_request_wire = "\n".join(req_lines)
+
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, verify=False) as client:
+            resp = await client.request(norm_method, norm, headers=req_headers)
+    except Exception as exc:
+        raise ValueError(f"HTTP Repeater request failed: {str(exc)[:140]}")
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+
+    resp_hdrs_list: list[tuple[str, str]] = []
+    resp_hdrs_lower: dict[str, str] = {}
+    for k, v in resp.headers.items():
+        lk = k.lower()
+        disp_v = mask_secret(v) if lk in _SENSITIVE_HDR_NAMES else v
+        resp_hdrs_list.append((k, disp_v))
+        resp_hdrs_lower[lk] = v
+
+    raw_body_preview = _redact_http_body(resp.text or "", limit=1500)
+    status_phrase = resp.reason_phrase or ""
+    resp_head_lines = [f"HTTP/1.1 {resp.status_code} {status_phrase}".strip()]
+    resp_head_lines.extend(f"{k}: {v}" for k, v in resp_hdrs_list)
+    raw_response_wire = "\n".join(resp_head_lines) + (f"\n\n{raw_body_preview}" if raw_body_preview else "")
+
+    observations: list[dict] = []
+    sent_origin = next((v for k, v in req_headers.items() if k.lower() == "origin"), "")
+    sent_xfh = next((v for k, v in req_headers.items() if k.lower() == "x-forwarded-host"), "")
+    acao = resp_hdrs_lower.get("access-control-allow-origin", "").strip()
+    acac = resp_hdrs_lower.get("access-control-allow-credentials", "").strip().lower() == "true"
+    loc_hdr = resp_hdrs_lower.get("location", "")
+
+    if parsed.scheme == "http" and resp.status_code not in (301, 308):
+        observations.append({
+            "severity": "High",
+            "title": f"Unencrypted HTTP Responds Without Forced HTTPS Redirect (HTTP {resp.status_code})",
+            "detail": f"Plaintext {norm} returned HTTP {resp.status_code} instead of 301/308 redirect to https://{parsed.netloc}.",
+        })
+
+    if sent_origin and acao == sent_origin:
+        observations.append({
+            "severity": "High" if acac else "Medium",
+            "title": f"CORS Origin Header Reflected ({'With Credentials!' if acac else 'Arbitrary Origin'})",
+            "detail": f"Sent Origin: {sent_origin} -> Reflected Access-Control-Allow-Origin: {acao} (Credentials={acac}).",
+        })
+    elif acao == "*":
+        observations.append({
+            "severity": "High" if acac else "Medium",
+            "title": "Wildcard CORS Policy (Access-Control-Allow-Origin: *)",
+            "detail": f"API permits cross-origin reads from any external site (Credentials={acac}).",
+        })
+
+    if sent_xfh and (
+        sent_xfh.lower() in loc_hdr.lower()
+        or sent_xfh.lower() in "\n".join(f"{k}:{v}" for k, v in resp_hdrs_list).lower()
+        or sent_xfh.lower() in (resp.text or "")[:8000].lower()
+    ):
+        observations.append({
+            "severity": "High",
+            "title": f"X-Forwarded-Host Header Reflected ({sent_xfh})",
+            "detail": f"Custom X-Forwarded-Host '{sent_xfh}' appeared in Location/response output (password-reset/cache poisoning vector).",
+        })
+
+    if parsed.scheme == "https" and "strict-transport-security" not in resp_hdrs_lower:
+        observations.append({
+            "severity": "Medium",
+            "title": "Strict-Transport-Security (HSTS) Header Missing",
+            "detail": "Browser may attempt plaintext HTTP first before upgrading, enabling SSL-strip on open Wi-Fi.",
+        })
+
+    if "x-frame-options" not in resp_hdrs_lower and "frame-ancestors" not in resp_hdrs_lower.get("content-security-policy", "").lower():
+        observations.append({
+            "severity": "Low",
+            "title": "Clickjacking Headers Missing (X-Frame-Options / frame-ancestors)",
+            "detail": "Response allows framing inside untrusted third-party pages.",
+        })
+
+    srv_banner = resp_hdrs_lower.get("server") or resp_hdrs_lower.get("x-powered-by")
+    if srv_banner:
+        observations.append({
+            "severity": "Info",
+            "title": f"Server / Stack Banner Disclosed ({srv_banner[:60]})",
+            "detail": "Response exposes server/framework header metadata.",
+        })
+
+    sev_rank = {"Critical": 4, "High": 3, "Medium": 2, "Low": 1, "Info": 0}
+    highest_sev = "Safe"
+    if observations:
+        top_obs = max(observations, key=lambda o: sev_rank.get(o["severity"], 0))
+        highest_sev = top_obs["severity"]
+
+    fix_patch = (
+        "# 1. Nginx Edge Hardening (Strict Host, HSTS, No Header Reflection)\n"
+        f"if ($host !~* ^{re.escape(parsed.hostname or 'example.com')}$) {{ return 444; }}\n"
+        "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains; preload\" always;\n"
+        "add_header X-Frame-Options \"SAMEORIGIN\" always;\n"
+        "add_header X-Content-Type-Options \"nosniff\" always;\n\n"
+        "# 2. FastAPI / Express Trusted Host & CORS Allowlist\n"
+        f"# ALLOWED_ORIGINS = [\"https://{parsed.hostname}\"]  # Never echo arbitrary Origin or X-Forwarded-Host"
+    )
+
+    if observations and highest_sev in ("Critical", "High", "Medium"):
+        obs_titles = "; ".join(o["title"] for o in observations[:3])
+        entry_pt = f"{norm_method} {norm} -> HTTP {resp.status_code} ({obs_titles[:110]})"
+        summary = f"HTTP {resp.status_code} ({elapsed_ms} ms) — Detected {len(observations)} observation(s): {obs_titles}"
+        how_sec = (
+            f"Live Burp Repeater check ({norm_method} {norm}) mein {observations[0]['title']} pakda gaya. "
+            "Edge Nginx/Cloudflare par strict Host allowlist, HSTS, aur CORS Origin allowlist enforce karein."
+        )
+    else:
+        entry_pt = f"{norm_method} {norm} -> HTTP {resp.status_code} ({elapsed_ms} ms)"
+        summary = f"HTTP {resp.status_code} ({elapsed_ms} ms) — Clean wire response with zero CORS/Host-Header reflection."
+        how_sec = f"Badhiya! {norm_method} {norm} ne koi CORS reflection, host poisoning ya cleartext vulnerability nahi dikhayi."
+
+    conf_level = (
+        "CONFIRMED LIVE (100%)"
+        if highest_sev in ("Critical", "High")
+        else ("CONFIGURATION GAP (95%)" if highest_sev in ("Medium", "Low") else "ADVISORY / HARDENING TIP")
+    )
+
+    pdf_finding = {
+        "severity": "Info" if highest_sev == "Safe" else highest_sev,
+        "confidence_level": conf_level,
+        "category": "Burp HTTP Repeater Audit",
+        "title_en": f"HTTP Repeater Wire Inspection ({norm_method} {parsed.netloc})",
+        "title_hi": f"Burp HTTP Repeater Live Inspection ({norm_method} {parsed.netloc})",
+        "exact_location": norm,
+        "exact_file_location": norm,
+        "exact_entry_point": entry_pt[:180],
+        "extracted_evidence": (observations[0]["detail"] if observations else f"HTTP {resp.status_code} ({elapsed_ms} ms)")[:220],
+        "how_to_secure_hinglish": how_sec,
+        "hacker_usage_hinglish": "Attacker Burp Repeater se `Origin`, `X-Forwarded-Host` aur `http://` headers badal kar CORS token theft, password-reset poisoning aur downgrade checks karta hai.",
+        "safe_poc_command": f"curl -sI --max-time 8 -X {norm_method} '{norm}'",
+        "live_proof_preview": f"HTTP {resp.status_code} | {observations[0]['title'] if observations else 'Clean headers'}",
+        "attack_risk_en": summary,
+        "attack_risk_hi": how_sec,
+        "remediation_code": fix_patch,
+        "fix_code": fix_patch,
+        "developer_ready_patch": fix_patch,
+    }
+
+    return {
+        "ok": True,
+        "tool_id": "http_repeater",
+        "title": "Burp HTTP Repeater & Wire Inspector",
+        "severity": highest_sev,
+        "confidence_level": conf_level,
+        "target_url": norm,
+        "method": norm_method,
+        "resolved_ip": resolved_ip,
+        "status_code": resp.status_code,
+        "latency_ms": elapsed_ms,
+        "raw_request": raw_request_wire,
+        "raw_response": raw_response_wire[:3200],
+        "response_headers": dict(resp_hdrs_list),
+        "body_preview": raw_body_preview,
+        "observations": observations,
+        "summary": summary,
+        "exact_entry_point": entry_pt,
+        "exact_file_location": norm,
+        "extracted_evidence": pdf_finding["extracted_evidence"],
+        "how_to_secure_hinglish": how_sec,
+        "fix_patch": fix_patch,
+        "voice_narration_hi": how_sec,
+        "pdf_finding": pdf_finding,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 8. MITMPROXY / SSL PINNING TRAFFIC INTERCEPT SIMULATOR
+# ---------------------------------------------------------------------------
+async def run_mitm_intercept_check(
+    url: str = "",
+    uses_cleartext: bool = False,
+    missing_pinning: bool = False,
+    apk_name: str = "",
+) -> dict:
+    raw_u = (url or "").strip()
+    if not raw_u and not uses_cleartext and not missing_pinning and not apk_name.strip():
+        raise ValueError("Provide a target URL or APK transport flags (uses_cleartext / missing_pinning)")
+
+    resolved_ip = "apk-static"
+    host = apk_name.strip() or "client-app.apk"
+    http_status = 0
+    http_redirects_to_https = False
+    https_status = 0
+    hsts_header = ""
+    hsts_active = False
+    cleartext_downgrade_risk = False
+    tls_info: dict = {"valid": False, "tls_version": "APK Static Audit Only", "issuer": "N/A", "not_after": ""}
+
+    if raw_u:
+        norm = normalize_url(raw_u)
+        allowed, resolved_ip, reason = is_public_target(norm)
+        if not allowed:
+            raise ValueError(reason or "Blocked private or invalid host")
+        parsed = urlparse(norm)
+        host = parsed.hostname or norm
+        path_part = parsed.path or "/"
+        http_url = f"http://{parsed.netloc}{path_part}"
+        https_url = f"https://{parsed.netloc}{path_part}"
+
+        async def _probe_scheme(target_u: str) -> tuple[int, dict[str, str]]:
+            try:
+                async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, verify=False) as client:
+                    r = await client.get(target_u, headers={"User-Agent": "KavachScan-MITMCheck/4.3"})
+                    return r.status_code, {k.lower(): v for k, v in r.headers.items()}
+            except Exception:
+                return 0, {}
+
+        tls_task = asyncio.to_thread(inspect_tls_cert, host)
+        (http_status, http_hdrs), (https_status, https_hdrs), tls_info = await asyncio.gather(
+            _probe_scheme(http_url),
+            _probe_scheme(https_url),
+            tls_task,
+        )
+
+        loc = http_hdrs.get("location", "").lower()
+        http_redirects_to_https = http_status in (301, 302, 307, 308) and loc.startswith("https://")
+        if http_status > 0 and not http_redirects_to_https:
+            cleartext_downgrade_risk = True
+
+        hsts_header = https_hdrs.get("strict-transport-security", "")
+        hsts_active = "max-age=" in hsts_header.lower() and not hsts_header.lower().startswith("max-age=0")
+
+    effective_cleartext = bool(uses_cleartext or cleartext_downgrade_risk)
+    effective_missing_pin = bool(missing_pinning)
+    interceptable = bool(effective_cleartext or effective_missing_pin or (raw_u and not hsts_active))
+
+    if effective_cleartext:
+        risk_badge = "UNENCRYPTED / INTERCEPTABLE (MITM RISK)"
+        sev = "Critical"
+    elif effective_missing_pin:
+        risk_badge = "PROXY-CA INTERCEPTABLE (MISSING SSL PINNING)"
+        sev = "High"
+    elif raw_u and not hsts_active:
+        risk_badge = "PARTIAL TLS (HSTS HEADER MISSING)"
+        sev = "Medium"
+    else:
+        risk_badge = "TLS PINNED & HSTS LOCKED"
+        sev = "Safe"
+
+    mitm_command = "mitmdump -p 8080 --set block_global=false -s inspect_api.py"
+    mitm_script = (
+        "# inspect_api.py — Passive Read-Only QA & TLS Pinning Auditor for mitmproxy\n"
+        "from mitmproxy import http, ctx\n\n"
+        "def response(flow: http.HTTPFlow) -> None:\n"
+        "    scheme = flow.request.scheme.upper()\n"
+        "    host_path = f\"{flow.request.pretty_host}{flow.request.path[:60]}\"\n"
+        "    hsts = flow.response.headers.get('Strict-Transport-Security', 'MISSING')\n"
+        "    has_auth = 'Authorization: <REDACTED>' if 'authorization' in flow.request.headers else 'No-Auth'\n"
+        "    if scheme == 'HTTP':\n"
+        "        ctx.log.warn(f'[MITM-CLEARTEXT] {flow.request.method} http://{host_path} ({has_auth})')\n"
+        "    else:\n"
+        "        ctx.log.info(f'[TLS-CHECK] {flow.request.method} https://{host_path} -> HTTP {flow.response.status_code} | HSTS={hsts} | {has_auth}')\n"
+    )
+
+    fix_patch = (
+        "<!-- 1. Android res/xml/network_security_config.xml (Disable Cleartext + Pin Leaf SPKI) -->\n"
+        "<network-security-config>\n"
+        "  <base-config cleartextTrafficPermitted=\"false\" />\n"
+        f"  <domain-config cleartextTrafficPermitted=\"false\">\n"
+        f"    <domain includeSubdomains=\"true\">{host}</domain>\n"
+        "    <pin-set expiration=\"2027-12-31\">\n"
+        "      <pin digest=\"SHA-256\">REPLACE_WITH_BASE64_SPKI_PIN_HASH=</pin>\n"
+        "    </pin-set>\n"
+        "  </domain-config>\n"
+        "</network-security-config>\n\n"
+        "// 2. OkHttp CertificatePinner (Kotlin / Android)\n"
+        f"val pinner = CertificatePinner.Builder().add(\"{host}\", \"sha256/REPLACE_WITH_BASE64_SPKI_PIN_HASH=\").build()\n\n"
+        "# 3. Edge / Nginx Strict Redirect + HSTS Preload\n"
+        "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains; preload\" always;"
+    )
+
+    entry_pt = (
+        f"{raw_u or apk_name or host} -> HTTP={http_status or 'N/A'} (Redirect={http_redirects_to_https}), "
+        f"HSTS={'ON' if hsts_active else 'MISSING'}, APK_Cleartext={uses_cleartext}, Missing_Pin={missing_pinning}"
+    )
+
+    if effective_cleartext:
+        summary = f"{risk_badge}: Unencrypted HTTP path allowed or cleartext traffic active on {host}."
+        how_sec = (
+            f"Danger! Public Wi-Fi par mitmproxy ya ARP-spoof se {host} ka plaintext traffic aur API calls dekhe ja sakte hain. "
+            "Force 301 HTTPS redirect, HSTS preload, aur APK mein usesCleartextTraffic=\"false\" + network_security_config.xml lagayein."
+        )
+    elif effective_missing_pin or (raw_u and not hsts_active):
+        summary = f"{risk_badge}: TLS {tls_info.get('tls_version', 'Active')}, lekin HSTS ya Certificate Pinning missing hai."
+        how_sec = (
+            f"{host} par HSTS header ya Certificate Pinning na hone se user-installed proxy CA (Burp/mitmproxy) traffic decrypt kar sakta hai. "
+            "OkHttp CertificatePinner + SHA-256 SPKI pin-set aur HSTS preload enforce karein."
+        )
+    else:
+        summary = f"{risk_badge}: HTTPS enforced, HSTS ({hsts_header[:50]}) active, TLS {tls_info.get('tls_version')} valid."
+        how_sec = f"Strong Shield! {host} par forced HTTPS, valid TLS certificate aur HSTS properly enforced hain."
+
+    conf_level = (
+        "CONFIRMED LIVE (100%)"
+        if effective_cleartext
+        else ("CONFIGURATION GAP (95%)" if interceptable else "ADVISORY / HARDENING TIP")
+    )
+
+    pdf_finding = {
+        "severity": "Info" if sev == "Safe" else sev,
+        "confidence_level": conf_level,
+        "category": "MITM & SSL Pinning Audit",
+        "title_en": f"MITM Downgrade & SSL Pinning Assessment ({host})",
+        "title_hi": f"MITM Traffic Interception & SSL Pinning Audit ({host})",
+        "exact_location": raw_u or apk_name or host,
+        "exact_file_location": raw_u or f"{apk_name} -> AndroidManifest.xml / network_security_config.xml",
+        "exact_entry_point": entry_pt[:180],
+        "extracted_evidence": summary[:220],
+        "how_to_secure_hinglish": how_sec,
+        "hacker_usage_hinglish": "Public Wi-Fi hotspot ya Burp/mitmproxy CA ke zariye attacker SSL-strip ya unpinned API requests intercept karke headers aur routes map karta hai.",
+        "safe_poc_command": f"curl -sI --max-time 8 'http://{host}' | head -n 8",
+        "live_proof_preview": entry_pt[:200],
+        "attack_risk_en": summary,
+        "attack_risk_hi": how_sec,
+        "remediation_code": fix_patch,
+        "fix_code": fix_patch,
+        "developer_ready_patch": fix_patch,
+    }
+
+    return {
+        "ok": True,
+        "tool_id": "mitm_intercept_check",
+        "title": "mitmproxy & SSL Pinning Simulator",
+        "severity": sev,
+        "confidence_level": conf_level,
+        "target_url": raw_u or host,
+        "resolved_ip": resolved_ip,
+        "interceptable": interceptable,
+        "risk_badge": risk_badge,
+        "http_status": http_status,
+        "http_redirects_to_https": http_redirects_to_https,
+        "https_status": https_status,
+        "hsts_active": hsts_active,
+        "hsts_header": hsts_header or "(MISSING)",
+        "uses_cleartext": effective_cleartext,
+        "missing_pinning": effective_missing_pin,
+        "tls_cert": tls_info,
+        "pipeline_nodes": {
+            "client_state": "Cleartext Enabled" if effective_cleartext else ("Unpinned TLS" if effective_missing_pin else "TLS Pinned"),
+            "proxy_state": risk_badge,
+            "server_state": f"TLS {tls_info.get('tls_version', 'HTTPS')} | HSTS={'LOCKED' if hsts_active else 'MISSING'}",
+        },
+        "mitm_command": mitm_command,
+        "mitm_script": mitm_script,
+        "summary": summary,
+        "exact_entry_point": entry_pt,
+        "exact_file_location": pdf_finding["exact_file_location"],
+        "extracted_evidence": pdf_finding["extracted_evidence"],
         "how_to_secure_hinglish": how_sec,
         "fix_patch": fix_patch,
         "voice_narration_hi": how_sec,

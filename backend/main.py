@@ -63,7 +63,9 @@ from scanner.hacker_poc_suite import (
     run_apk_xray_strings,
     run_clickjack_check,
     run_email_spoof_check,
+    run_http_repeater_check,
     run_jwt_auditor,
+    run_mitm_intercept_check,
     run_origin_ip_mapper,
     run_sensitive_paths_check,
 )
@@ -85,7 +87,7 @@ from scanner.voice_ai import (
 )
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 
-APP_VERSION = "4.2.0"
+APP_VERSION = "4.3.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -478,6 +480,19 @@ class PocUrlPayload(BaseModel):
 
 class PocJwtPayload(BaseModel):
     token: str
+
+
+class PocHttpRepeaterPayload(BaseModel):
+    url: str
+    method: str = "GET"
+    headers: dict[str, str] = {}
+
+
+class PocMitmCheckPayload(BaseModel):
+    url: str = ""
+    uses_cleartext: bool = False
+    missing_pinning: bool = False
+    apk_name: str = ""
 
 
 class TelemetryEventPayload(BaseModel):
@@ -1029,8 +1044,8 @@ async def _fetch_cached_release_meta() -> dict:
 
     latest_version = env_ver or APP_VERSION
     release_notes = (
-        f"KavachScan Pro Max v{APP_VERSION}: True 1-Tap GitHub Release OTA Updater, "
-        "Installed Apps APK Audit Picker, 1% Micro-Leak Detector & 6 Interactive PoC Recon Tools."
+        f"KavachScan Pro Max v{APP_VERSION}: Burp HTTP Repeater & MITM Traffic Lab, "
+        "1,000-Check Audit Engine, Installed Apps APK Audit Picker & 8 Interactive PoC Tools."
     )
     client_url = env_client or _DEFAULT_CLIENT_APK_URL
     admin_url = env_admin or _DEFAULT_ADMIN_APK_URL
@@ -1114,6 +1129,7 @@ async def app_live_config():
             "two_way_voice_copilot": True,
             "client_poc_sandbox": True,
             "hacker_poc_suite_6": True,
+            "http_repeater_mitm_lab": True,
             "installed_apps_picker": True,
             "enterprise_modules_6": True,
             "ultra_features_10": True,
@@ -1798,6 +1814,51 @@ async def poc_apk_xray_strings_endpoint(file: UploadFile = File(...)):
         target_name=fname[:140],
         ai_reply_summary=res.get("summary", "")[:220],
         threat_score=45 if res.get("masked_secrets") else 90,
+    )
+    return res
+
+
+@app.post("/api/poc/http-repeater")
+async def poc_http_repeater_endpoint(payload: PocHttpRepeaterPayload):
+    check_not_locked_down()
+    target = (payload.url or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Target URL is required")
+    try:
+        res = await run_http_repeater_check(
+            url=target,
+            method=payload.method,
+            headers=payload.headers,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    sev = res.get("severity", "Safe")
+    _record_telemetry(
+        event_type="poc_http_repeater",
+        target_name=f"{res.get('method', 'GET')} {target[:120]}",
+        ai_reply_summary=res.get("summary", "")[:220],
+        threat_score=50 if sev in ("Critical", "High") else (75 if sev == "Medium" else 95),
+    )
+    return res
+
+
+@app.post("/api/poc/mitm-intercept-check")
+async def poc_mitm_intercept_check_endpoint(payload: PocMitmCheckPayload):
+    check_not_locked_down()
+    try:
+        res = await run_mitm_intercept_check(
+            url=payload.url,
+            uses_cleartext=payload.uses_cleartext,
+            missing_pinning=payload.missing_pinning,
+            apk_name=payload.apk_name,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    _record_telemetry(
+        event_type="poc_mitm_intercept_check",
+        target_name=(payload.url or payload.apk_name or "APK Transport").strip()[:140],
+        ai_reply_summary=res.get("summary", "")[:220],
+        threat_score=35 if res.get("uses_cleartext") else (70 if res.get("interceptable") else 100),
     )
     return res
 

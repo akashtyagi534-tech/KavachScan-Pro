@@ -12,6 +12,7 @@ import 'ultra_widgets.dart';
 class LiveHackerPocLabScreen extends StatefulWidget {
   final String apiBase;
   final String initialTargetUrl;
+  final String initialTool;
   final Uint8List? initialApkBytes;
   final String? initialApkName;
   final void Function(String question)? onAskVoiceCopilot;
@@ -22,6 +23,7 @@ class LiveHackerPocLabScreen extends StatefulWidget {
     super.key,
     required this.apiBase,
     this.initialTargetUrl = '',
+    this.initialTool = 'origin',
     this.initialApkBytes,
     this.initialApkName,
     this.onAskVoiceCopilot,
@@ -37,6 +39,13 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
   String _selectedTool = 'origin';
   late final TextEditingController _urlCtrl;
   final TextEditingController _jwtCtrl = TextEditingController();
+  final TextEditingController _repeaterHeadersCtrl = TextEditingController(
+    text:
+        "Origin: https://untrusted-audit-check.example\nUser-Agent: KavachScan-BurpRepeater/4.3",
+  );
+  String _repeaterMethod = 'GET';
+  bool _simCleartext = false;
+  bool _simMissingPinning = false;
   bool _running = false;
   String? _error;
   Map<String, dynamic>? _toolResult;
@@ -52,11 +61,15 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
     {'id': 'paths', 'label': 'Sensitive Paths', 'icon': Icons.folder_off_rounded},
     {'id': 'email', 'label': 'Email Spoof', 'icon': Icons.mark_email_unread_rounded},
     {'id': 'apk', 'label': 'APK X-Ray Map', 'icon': Icons.android_rounded},
+    {'id': 'repeater', 'label': 'Burp Repeater', 'icon': Icons.swap_horiz_rounded},
+    {'id': 'mitm', 'label': 'MITM / Proxy Lab', 'icon': Icons.wifi_tethering_rounded},
   ];
 
   @override
   void initState() {
     super.initState();
+    _selectedTool =
+        widget.initialTool.trim().isNotEmpty ? widget.initialTool.trim() : 'origin';
     _urlCtrl = TextEditingController(
       text: widget.initialTargetUrl.trim().isNotEmpty
           ? widget.initialTargetUrl.trim()
@@ -70,7 +83,54 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
   void dispose() {
     _urlCtrl.dispose();
     _jwtCtrl.dispose();
+    _repeaterHeadersCtrl.dispose();
     super.dispose();
+  }
+
+  void _applyRepeaterPreset(String preset) {
+    HapticFeedback.selectionClick();
+    final cur = _urlCtrl.text.trim().isNotEmpty
+        ? _urlCtrl.text.trim()
+        : 'https://example.com';
+    setState(() {
+      if (preset == 'cors') {
+        _repeaterMethod = 'GET';
+        _urlCtrl.text = cur.replaceFirst(RegExp(r'^http://'), 'https://');
+        _repeaterHeadersCtrl.text =
+            "Origin: https://untrusted-audit-check.example\nUser-Agent: KavachScan-BurpRepeater/4.3";
+      } else if (preset == 'host') {
+        _repeaterMethod = 'GET';
+        _urlCtrl.text = cur.replaceFirst(RegExp(r'^http://'), 'https://');
+        _repeaterHeadersCtrl.text =
+            "X-Forwarded-Host: attacker-poison-check.example\nUser-Agent: KavachScan-BurpRepeater/4.3";
+      } else if (preset == 'headers') {
+        _repeaterMethod = 'HEAD';
+        _urlCtrl.text = cur.replaceFirst(RegExp(r'^http://'), 'https://');
+        _repeaterHeadersCtrl.text = "User-Agent: KavachScan-BurpRepeater/4.3";
+      } else if (preset == 'downgrade') {
+        _repeaterMethod = 'GET';
+        if (cur.startsWith('https://')) {
+          _urlCtrl.text = cur.replaceFirst('https://', 'http://');
+        } else if (!cur.startsWith('http://')) {
+          _urlCtrl.text = 'http://$cur';
+        }
+        _repeaterHeadersCtrl.text = "User-Agent: KavachScan-BurpRepeater/4.3";
+      }
+      _error = null;
+    });
+  }
+
+  Map<String, String> _parseRepeaterHeaders() {
+    final hdrs = <String, String>{};
+    for (final line in _repeaterHeadersCtrl.text.split('\n')) {
+      final t = line.trim();
+      if (t.isEmpty || !t.contains(':')) continue;
+      final idx = t.indexOf(':');
+      final k = t.substring(0, idx).trim();
+      final v = t.substring(idx + 1).trim();
+      if (k.isNotEmpty) hdrs[k] = v;
+    }
+    return hdrs;
   }
 
   void _snack(String msg) {
@@ -179,6 +239,21 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
       } else if (_selectedTool == 'paths') {
         endpoint = "/api/poc/sensitive-paths";
         payload = {"url": _urlCtrl.text.trim()};
+      } else if (_selectedTool == 'repeater') {
+        endpoint = "/api/poc/http-repeater";
+        payload = {
+          "url": _urlCtrl.text.trim(),
+          "method": _repeaterMethod,
+          "headers": _parseRepeaterHeaders(),
+        };
+      } else if (_selectedTool == 'mitm') {
+        endpoint = "/api/poc/mitm-intercept-check";
+        payload = {
+          "url": _urlCtrl.text.trim(),
+          "uses_cleartext": _simCleartext,
+          "missing_pinning": _simMissingPinning,
+          "apk_name": _apkName ?? "",
+        };
       } else {
         endpoint = "/api/poc/email-spoof-check";
         payload = {"domain": _urlCtrl.text.trim()};
@@ -238,7 +313,7 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
               ),
             ),
             Text(
-              "Client Demo Mode • 6 Read-Only SSRF-Guarded Tools",
+              "Client Demo Mode • 8 Read-Only PoC, Burp & MITM Tools",
               style: TextStyle(fontSize: 11, color: Colors.white60),
             ),
           ],
@@ -374,6 +449,145 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
                       ],
                     ],
                   ),
+                ] else if (_selectedTool == 'repeater') ...[
+                  const Text(
+                    "Burp HTTP Repeater (Read-Only Wire Inspector)",
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
+                      color: kElectricEmerald,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final p in const [
+                          ['cors', 'Check CORS Reflection'],
+                          ['host', 'Test Host Header'],
+                          ['headers', 'Inspect Raw Headers'],
+                          ['downgrade', 'Check HTTP Downgrade'],
+                        ])
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ActionChip(
+                              backgroundColor: const Color(0xFF0A1424),
+                              side: BorderSide(color: kCyberCyan.withOpacity(0.55)),
+                              label: Text(
+                                p[1],
+                                style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: kCyberCyan),
+                              ),
+                              onPressed: () => _applyRepeaterPreset(p[0]),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: ['GET', 'HEAD', 'OPTIONS'].map((m) {
+                      final active = _repeaterMethod == m;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          selected: active,
+                          selectedColor: kElectricEmerald.withOpacity(0.22),
+                          backgroundColor: const Color(0xFF050B14),
+                          side: BorderSide(
+                            color: active ? kElectricEmerald : Colors.white12,
+                          ),
+                          label: Text(
+                            m,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: active ? kElectricEmerald : Colors.white70,
+                            ),
+                          ),
+                          onSelected: (_) => setState(() => _repeaterMethod = m),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _urlCtrl,
+                    style: const TextStyle(fontSize: 13),
+                    decoration: InputDecoration(
+                      hintText: "https://example.com",
+                      prefixIcon: const Icon(Icons.language_rounded, color: kCyberCyan),
+                      filled: true,
+                      fillColor: const Color(0xFF050B14),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _repeaterHeadersCtrl,
+                    maxLines: 3,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+                    decoration: InputDecoration(
+                      labelText: "Custom Request Headers (Key: Value)",
+                      labelStyle: const TextStyle(fontSize: 11.5, color: Colors.white70),
+                      filled: true,
+                      fillColor: const Color(0xFF050B14),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ] else if (_selectedTool == 'mitm') ...[
+                  const Text(
+                    "mitmproxy / SSL Pinning Live Simulator",
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
+                      color: kElectricEmerald,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _urlCtrl,
+                    style: const TextStyle(fontSize: 13),
+                    decoration: InputDecoration(
+                      hintText: "https://example.com (optional if APK only)",
+                      prefixIcon: const Icon(Icons.wifi_tethering_rounded, color: kCyberCyan),
+                      filled: true,
+                      fillColor: const Color(0xFF050B14),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  SwitchListTile.adaptive(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: kAlertOrange,
+                    title: const Text(
+                      "Simulate APK usesCleartextTraffic=true",
+                      style: TextStyle(fontSize: 12, color: Colors.white70),
+                    ),
+                    value: _simCleartext,
+                    onChanged: (v) => setState(() => _simCleartext = v),
+                  ),
+                  SwitchListTile.adaptive(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: kAlertOrange,
+                    title: const Text(
+                      "Simulate APK Missing SSL Pinning",
+                      style: TextStyle(fontSize: 12, color: Colors.white70),
+                    ),
+                    value: _simMissingPinning,
+                    onChanged: (v) => setState(() => _simMissingPinning = v),
+                  ),
                 ] else ...[
                   Text(
                     _selectedTool == 'email'
@@ -421,7 +635,13 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
                           )
                         : const Icon(Icons.play_arrow_rounded),
                     label: Text(
-                      _running ? "Running Read-Only PoC Check..." : "Run Live Hacker-View Check",
+                      _running
+                          ? "Running Read-Only PoC Check..."
+                          : (_selectedTool == 'repeater'
+                              ? "Send & Intercept (1-Click)"
+                              : (_selectedTool == 'mitm'
+                                  ? "Run MITM & Proxy Check"
+                                  : "Run Live Hacker-View Check")),
                       style: const TextStyle(fontWeight: FontWeight.w900),
                     ),
                   ),
@@ -887,6 +1107,333 @@ class _LiveHackerPocLabScreenState extends State<LiveHackerPocLabScreen> {
             return Text("🔑 ${sm['title']}: ${sm['masked']}", style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: kAlertOrange));
           }),
           ...urls.take(6).map((u) => Text("🌐 $u", style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: Colors.white70))),
+        ],
+      );
+    }
+
+    if (id == 'http_repeater') {
+      final obs = (res["observations"] as List<dynamic>?) ?? [];
+      final rawReq = (res["raw_request"] ?? "").toString();
+      final rawRes = (res["raw_response"] ?? "").toString();
+      final sc = res["status_code"] ?? 0;
+      final ms = res["latency_ms"] ?? 0;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: kCyberCyan.withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: kCyberCyan.withOpacity(0.6)),
+                ),
+                child: Text(
+                  "HTTP $sc • $ms ms",
+                  style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                      color: kCyberCyan),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.white10,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  "IP: ${res['resolved_ip'] ?? ''}",
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: Colors.white70),
+                ),
+              ),
+            ],
+          ),
+          if (obs.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            const Text(
+              "Live Wire Observations:",
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: kAlertOrange),
+            ),
+            const SizedBox(height: 4),
+            ...obs.map((o) {
+              final m = Map<String, dynamic>.from(o as Map);
+              final oClr = _sevColor((m["severity"] ?? "Info").toString());
+              return Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 5),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: oClr.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: oClr.withOpacity(0.55)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "[${m['severity']}] ${m['title']}",
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: oClr),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      "${m['detail']}",
+                      style: const TextStyle(fontSize: 10.5, color: Colors.white70),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  "RAW REQUEST (BURP WIRE)",
+                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900, color: kElectricEmerald),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: rawReq));
+                  _snack("Raw Request Copied ✅");
+                },
+                icon: const Icon(Icons.copy, size: 13, color: kCyberCyan),
+                label: const Text("Copy", style: TextStyle(fontSize: 10.5, color: kCyberCyan)),
+              ),
+            ],
+          ),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF04070C),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: SelectableText(
+              rawReq,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: kElectricEmerald),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  "RAW RESPONSE (HEADERS + REDACTED BODY)",
+                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900, color: kCyberCyan),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: rawRes));
+                  _snack("Raw Response Copied ✅");
+                },
+                icon: const Icon(Icons.copy, size: 13, color: kCyberCyan),
+                label: const Text("Copy", style: TextStyle(fontSize: 10.5, color: kCyberCyan)),
+              ),
+            ],
+          ),
+          Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(maxHeight: 240),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF04070C),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                rawRes,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: Color(0xFFFDE68A)),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (id == 'mitm_intercept_check') {
+      final interceptable = res["interceptable"] == true;
+      final riskBadge = (res["risk_badge"] ?? "TLS CHECK").toString();
+      final tls = res["tls_cert"] is Map
+          ? Map<String, dynamic>.from(res["tls_cert"] as Map)
+          : const <String, dynamic>{};
+      final nodes = res["pipeline_nodes"] is Map
+          ? Map<String, dynamic>.from(res["pipeline_nodes"] as Map)
+          : const <String, dynamic>{};
+      final mitmCmd = (res["mitm_command"] ?? "").toString();
+      final mitmScript = (res["mitm_script"] ?? "").toString();
+      final Color pipeColor = res["uses_cleartext"] == true
+          ? kAlertCrimson
+          : (interceptable ? kAlertOrange : kElectricEmerald);
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(11),
+            decoration: BoxDecoration(
+              color: const Color(0xFF04070C),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: pipeColor.withOpacity(0.75)),
+            ),
+            child: Column(
+              children: [
+                Text(
+                  riskBadge,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w900,
+                      color: pipeColor),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.all(7),
+                        decoration: BoxDecoration(
+                          color: Colors.white10,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Column(
+                          children: [
+                            const Icon(Icons.phone_android_rounded, size: 18, color: kCyberCyan),
+                            const SizedBox(height: 3),
+                            const Text("Client App", style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800)),
+                            Text(
+                              "${nodes['client_state'] ?? ''}",
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 9, color: Colors.white70),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Icon(Icons.arrow_forward_rounded, size: 16, color: pipeColor),
+                    ),
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.all(7),
+                        decoration: BoxDecoration(
+                          color: pipeColor.withOpacity(0.16),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: pipeColor),
+                        ),
+                        child: Column(
+                          children: [
+                            Icon(
+                              interceptable ? Icons.wifi_tethering_error_rounded : Icons.verified_user_rounded,
+                              size: 18,
+                              color: pipeColor,
+                            ),
+                            const SizedBox(height: 3),
+                            const Text("Wi-Fi / Proxy", style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800)),
+                            Text(
+                              interceptable ? "MITM EXPOSED" : "TLS PINNED",
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: pipeColor),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Icon(Icons.arrow_forward_rounded, size: 16, color: pipeColor),
+                    ),
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.all(7),
+                        decoration: BoxDecoration(
+                          color: Colors.white10,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Column(
+                          children: [
+                            const Icon(Icons.dns_rounded, size: 18, color: kElectricEmerald),
+                            const SizedBox(height: 3),
+                            const Text("Server", style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800)),
+                            Text(
+                              "${nodes['server_state'] ?? ''}",
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 9, color: Colors.white70),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            "HTTP->HTTPS Redirect: ${res['http_redirects_to_https']} (HTTP ${res['http_status']})  •  HSTS: ${res['hsts_header']}\n"
+            "TLS: ${tls['tls_version'] ?? 'N/A'}  •  Issuer: ${tls['issuer'] ?? 'N/A'}  •  Expiry: ${tls['not_after'] ?? 'N/A'}",
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: kCyberCyan),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: kCyberCyan,
+                    side: const BorderSide(color: kCyberCyan),
+                  ),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: mitmCmd));
+                    _snack("mitmdump Command Copied ✅");
+                  },
+                  icon: const Icon(Icons.terminal_rounded, size: 14),
+                  label: const Text("Copy mitmdump Cmd", style: TextStyle(fontSize: 10.5)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: kElectricEmerald,
+                    side: const BorderSide(color: kElectricEmerald),
+                  ),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: mitmScript));
+                    _snack("inspect_api.py Addon Copied ✅");
+                  },
+                  icon: const Icon(Icons.code_rounded, size: 14),
+                  label: const Text("Copy inspect_api.py", style: TextStyle(fontSize: 10.5)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(9),
+            decoration: BoxDecoration(
+              color: const Color(0xFF04070C),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: SelectableText(
+              "# $mitmCmd\n\n$mitmScript",
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 10, color: Color(0xFFFDE68A)),
+            ),
+          ),
         ],
       );
     }
