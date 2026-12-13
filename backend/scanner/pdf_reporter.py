@@ -188,6 +188,49 @@ def generate_executive_pdf(
     for action in (ai.get("next_actions") or [])[:5]:
         w.line(f"- {_safe(action, 180)}", size=8.5, color=CYAN)
 
+    # ---- v4.7.0 Unified App + Server + Wallet verdict ----------------------
+    if ai.get("unified"):
+        w.heading("Unified App + Server + Wallet Verdict", EMERALD)
+        app_st = ai.get("app_status") or {}
+        srv_st = ai.get("server_status") or {}
+        wal_st = ai.get("wallet_status") or {}
+        if app_st.get("applicable"):
+            w.line(
+                "App Security: {}/100 (Grade {}) - {} finding(s)".format(
+                    app_st.get("score", "--"),
+                    app_st.get("grade", "-"),
+                    app_st.get("finding_count", 0),
+                ),
+                "Helvetica-Bold",
+                9,
+                EMERALD,
+            )
+            w.line(_safe(ai.get("app_risk_en") or app_st.get("app_risk_en") or "", 600), size=8.5)
+        if srv_st.get("applicable"):
+            origins = ", ".join([_safe(o, 70) for o in (srv_st.get("discovered_origins") or [])[:3]])
+            w.line(
+                "Live Server: {}/100 (Grade {}) - origin(s): {}".format(
+                    srv_st.get("score", "--"),
+                    srv_st.get("grade", "-"),
+                    origins or "n/a",
+                ),
+                "Helvetica-Bold",
+                9,
+                CYAN,
+            )
+            w.line(_safe(ai.get("server_risk_en") or srv_st.get("server_risk_en") or "", 600), size=8.5)
+        w.line(
+            "Wallet / Withdrawal / Game Logic: {} risk".format(
+                _safe(wal_st.get("risk") or "UNKNOWN", 30)
+            ),
+            "Helvetica-Bold",
+            9,
+            CRIMSON if str(wal_st.get("risk", "")).upper() in ("HIGH", "MEDIUM-HIGH") else ORANGE,
+        )
+        w.line(_safe(ai.get("wallet_risk_en") or wal_st.get("verdict_en") or "", 900), size=8.5)
+        if ai.get("overall_verdict_en"):
+            w.line(_safe(ai["overall_verdict_en"], 700), size=8.5, color=SLATE)
+
     # ---- Exposed secrets ----------------------------------------------------
     w.heading("Exposed Secrets & Key Rotation Action Plan", CRIMSON)
     if not exposed_keys:

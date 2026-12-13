@@ -19,8 +19,8 @@ import 'audit_500_screen.dart';
 import 'consultancy_screens.dart';
 import 'enterprise_screens.dart';
 import 'hacker_eye_screens.dart';
+import 'in_app_updater.dart';
 import 'one_click_agent_screen.dart';
-import 'ota_updater.dart';
 import 'poc_recon_lab_screen.dart';
 import 'theme.dart';
 import 'tools_catalog.dart';
@@ -633,6 +633,62 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) showKavachOtaUpdateDialog(context, next);
       });
+    }
+  }
+
+  void _openUnifiedAudit() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => OneClickDeepAgentScreen(
+          apiBase: widget.apiBase,
+          isHindi: widget.isHindi,
+          unifiedMode: true,
+          initialTarget: urlCtrl.text.trim().isNotEmpty
+              ? urlCtrl.text.trim()
+              : (result?["target_name"] ?? "").toString(),
+        ),
+      ),
+    );
+  }
+
+  /// Handles server-driven cards without shipping a new APK.
+  void _handleDynamicAction(Map<String, dynamic> card) {
+    final action = (card['action'] ?? '').toString();
+    switch (action) {
+      case 'one_click_unified':
+        _openUnifiedAudit();
+        break;
+      case 'check_update':
+        _syncOta();
+        break;
+      case 'executive_pdf':
+        if (result == null) {
+          showKavachSnack(
+            context,
+            "Pehle ek scan chalao — phir Executive PDF banega.",
+          );
+        } else {
+          _downloadFullAuditPdf();
+        }
+        break;
+      case 'auto_heal':
+        if (result == null) {
+          _openUnifiedAudit();
+        } else {
+          showAutoHealPrSheet(
+            context: context,
+            apiBase: widget.apiBase,
+            initialTarget: (result?["target_name"] ?? "").toString(),
+            findings: (result?["findings"] as List<dynamic>?) ?? [],
+          );
+        }
+        break;
+      case 'watchtower':
+        setState(() => bottomDockIndex = 3);
+        break;
+      default:
+        showKavachSnack(context, (card['title'] ?? 'Live action').toString());
     }
   }
 
@@ -4066,8 +4122,22 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             ),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 10),
+        Align(
+          alignment: Alignment.centerRight,
+          child: LiveSyncBadge(
+            ota: otaState,
+            checking: checkingOta,
+            onTap: _syncOta,
+          ),
+        ),
+        const SizedBox(height: 4),
         OtaUpdateBanner(ota: otaState, onManualCheck: _syncOta),
+        DynamicActionCardsStrip(
+          cards: otaState.dynamicActionCards,
+          onAction: _handleDynamicAction,
+        ),
+        LiveModuleStrip(modules: otaState.dynamicModules),
 
         // 3-Ring Cyber Health Gauge
         SizedBox(
@@ -4305,6 +4375,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                       : (result?["target_name"] ?? "").toString(),
                   findings: (result?["findings"] as List<dynamic>?) ?? [],
                 ),
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.bolt_rounded,
+                label: "1-Click Full Audit",
+                color: kElectricEmerald,
+                onTap: _openUnifiedAudit,
               ),
               _buildUltraQuickChip(
                 icon: Icons.psychology_alt_rounded,

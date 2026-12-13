@@ -781,6 +781,17 @@ DEEP_AGENT_SPECS: list[tuple[str, str, str, str, str]] = [
     ("APK, DEX & Native Binary", "APK Manifest / Binary Secret Indicator", "HIGH", "deep_manifest_secret", "# Remove debug secrets from manifest and native string tables."),
     ("Mobile Binary Deep Checks", "APK Deep Agent Pass Completed", "INFO", "deep_apk_audit", "# Schedule periodic re-scans after every APK release."),
     ("AI & LLM Security", "AI-Brained Deep Audit Summary Generated", "INFO", "ai_brain_summary", "# Review AI summary alongside deterministic findings before sign-off."),
+    # v4.7.0 additive Unified App + Server + Wallet/Game-Logic checks (CHK-1021..CHK-1030).
+    ("FinTech & Business Logic", "Wallet / Withdraw Endpoint Missing Bearer Auth Gate", "CRITICAL", "wallet_auth_gate", "# Require server-side session/JWT validation and object-level ownership on every wallet route."),
+    ("FinTech & Business Logic", "Sensitive Financial API Reachable Over Cleartext HTTP", "CRITICAL", "wallet_cleartext", "# Force HTTPS with HSTS and remove usesCleartextTraffic=true from release builds."),
+    ("Mobile Binary Deep Checks", "Missing Certificate Pinning on Financial / Gaming APK", "HIGH", "wallet_no_pinning", "<!-- network_security_config.xml pin-set -->\n<domain-config><domain includeSubdomains=\"true\">api.yourdomain.com</domain><pin-set><pin digest=\"SHA-256\">BASE64_SPKI_PIN=</pin></pin-set></domain-config>"),
+    ("FinTech & Business Logic", "Permissive CORS on Wallet / Withdrawal API", "HIGH", "wallet_cors_wildcard", "# Replace Access-Control-Allow-Origin: * with a strict server-side origin allowlist."),
+    ("Auth, Session & Token Security", "Missing Rate-Limit Headers on Auth / OTP / Withdrawal API", "MEDIUM", "wallet_no_rate_limit", "# Add per-IP + per-account rate limits and return X-RateLimit-* / Retry-After headers."),
+    ("Auth, Session & Token Security", "JWT Algorithm / Expiry Hygiene Gap on Session Token", "HIGH", "wallet_jwt_hygiene", "# Reject alg=none, pin RS256/ES256, enforce short exp and server-side revocation."),
+    ("API & GraphQL Deep Checks", "Exposed Swagger / OpenAPI Reveals Wallet Transaction Schema", "MEDIUM", "wallet_openapi_schema", "# Disable /docs and /openapi.json in production or protect them behind admin SSO."),
+    ("FinTech & Business Logic", "Game Result / Bonus Endpoint Accepts Unauthenticated Payload", "CRITICAL", "game_logic_authz", "# Validate session, game round signature and server-side result state before crediting rewards."),
+    ("FinTech & Business Logic", "Withdrawal Amount / Currency Trusted From Client Payload", "HIGH", "wallet_payload_tamper", "# Recompute amount, fee and currency server-side from the ledger; never trust client totals."),
+    ("FinTech & Business Logic", "Financial API Inventory & Money-Flow Audit Coverage", "INFO", "wallet_inventory_audit", "# Keep wallet endpoint inventory and re-run the unified audit after every release."),
 ]
 
 CATALOG_DEEP: list[dict] = [

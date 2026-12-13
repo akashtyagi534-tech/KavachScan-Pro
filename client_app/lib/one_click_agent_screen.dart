@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -20,12 +21,14 @@ class OneClickDeepAgentScreen extends StatefulWidget {
   final String apiBase;
   final String initialTarget;
   final bool isHindi;
+  final bool unifiedMode;
 
   const OneClickDeepAgentScreen({
     super.key,
     required this.apiBase,
     this.initialTarget = '',
     this.isHindi = true,
+    this.unifiedMode = false,
   });
 
   @override
@@ -45,6 +48,11 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
   bool watchtowerAdded = false;
   Map<String, dynamic>? healPatch;
 
+  // v4.7.0 unified audit progress
+  Timer? _stageTimer;
+  int unifiedStage = 0;
+  bool unifiedScan = false;
+
   @override
   void initState() {
     super.initState();
@@ -53,6 +61,7 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
 
   @override
   void dispose() {
+    _stageTimer?.cancel();
     targetCtrl.dispose();
     super.dispose();
   }
@@ -76,6 +85,7 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
       scanning = true;
       errorMsg = null;
       report = null;
+      unifiedStage = 0;
     });
     try {
       final body = <String, dynamic>{
@@ -121,6 +131,7 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
       scanning = true;
       errorMsg = null;
       report = null;
+      unifiedStage = 0;
       targetCtrl.text = pickedFile.name;
     });
     try {
@@ -148,6 +159,441 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
     } finally {
       if (mounted) setState(() => scanning = false);
     }
+  }
+
+  // ==========================================================================
+  // v4.7.0 — 1-Click Unified (APK + Server + Wallet) flow
+  // ==========================================================================
+  void _startUnifiedStages() {
+    _stageTimer?.cancel();
+    setState(() {
+      unifiedStage = 1;
+      unifiedScan = true;
+    });
+    _stageTimer = Timer.periodic(const Duration(seconds: 3), (timer) {
+      if (!mounted || !unifiedScan) {
+        timer.cancel();
+        return;
+      }
+      setState(() {
+        if (unifiedStage < 3) unifiedStage += 1;
+      });
+    });
+  }
+
+  void _finishUnifiedStages() {
+    _stageTimer?.cancel();
+    _stageTimer = null;
+    if (!mounted) return;
+    setState(() {
+      unifiedStage = 4;
+      unifiedScan = false;
+    });
+  }
+
+  Future<void> runUnifiedAudit() async {
+    FocusScope.of(context).unfocus();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kMidnightNavy,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 42,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.white24,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const ListTile(
+              title: Text(
+                '1-Click Full Audit',
+                style: TextStyle(
+                  color: kElectricEmerald,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              subtitle: Text(
+                'APK + auto server discovery + wallet/game-logic check',
+                style: TextStyle(color: Colors.white60, fontSize: 11.5),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.upload_file_rounded,
+                  color: kCyberCyan),
+              title: const Text('APK / OBB / ZIP chuno'),
+              subtitle: const Text(
+                'Manifest, DEX, secrets aur embedded backend URLs',
+                style: TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickUnifiedFile();
+              },
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.language_rounded, color: kElectricEmerald),
+              title: const Text('Website / API URL scan karo'),
+              subtitle: Text(
+                targetCtrl.text.trim().isEmpty
+                    ? 'Upar URL field me public URL daalein'
+                    : targetCtrl.text.trim(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _runUnifiedUrl();
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _runUnifiedUrl() async {
+    final target = targetCtrl.text.trim();
+    if (target.isEmpty) {
+      setState(() => errorMsg = widget.isHindi
+          ? 'Website URL daalein ya APK upload karein'
+          : 'Enter a website URL or upload an APK');
+      return;
+    }
+    await _sendUnified(targetUrl: target);
+  }
+
+  Future<void> _pickUnifiedFile() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['apk', 'obb', 'zip', 'aab'],
+      withData: true,
+    );
+    if (picked == null || picked.files.isEmpty) return;
+    final pickedFile = picked.files.first;
+    Uint8List? bytes = pickedFile.bytes;
+    if (bytes == null) {
+      if (pickedFile.path == null) return;
+      bytes = await PlatformFileReader.read(pickedFile.path!);
+    }
+    targetCtrl.text = pickedFile.name;
+    await _sendUnified(bytes: bytes, filename: pickedFile.name);
+  }
+
+  Future<void> _sendUnified({
+    Uint8List? bytes,
+    String filename = '',
+    String targetUrl = '',
+  }) async {
+    setState(() {
+      scanning = true;
+      errorMsg = null;
+      report = null;
+      watchtowerAdded = false;
+      healPatch = null;
+    });
+    _startUnifiedStages();
+    try {
+      final req = http.MultipartRequest(
+        'POST',
+        Uri.parse('${widget.apiBase}/api/scan/one-click-unified'),
+      );
+      _userPayload().forEach((k, v) => req.fields[k] = '$v');
+      if (targetUrl.isNotEmpty) req.fields['target_url'] = targetUrl;
+      if (bytes != null) {
+        req.files.add(http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: filename,
+        ));
+      }
+      final streamed = await req.send().timeout(const Duration(seconds: 300));
+      final res = await http.Response.fromStream(streamed);
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode >= 400) {
+        throw Exception(data['detail'] ?? 'HTTP ${res.statusCode}');
+      }
+      if (!mounted) return;
+      setState(() => report = data);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => errorMsg = e.toString().replaceAll('Exception: ', ''));
+    } finally {
+      if (mounted) {
+        setState(() => scanning = false);
+        _finishUnifiedStages();
+      }
+    }
+  }
+
+  Map<String, dynamic> _mapOf(dynamic value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return <String, dynamic>{};
+  }
+
+  List<dynamic> _listOf(dynamic value) => value is List ? value : const [];
+
+  Widget _unifiedStageIndicator() {
+    const labels = [
+      'APK & Manifest Scan',
+      'Auto-Extract Backend Server URLs',
+      'Live Server & Wallet/API Security Check',
+      'Generate Unified Report',
+    ];
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        color: kGlassSurface,
+        border: Border.all(
+          color: (unifiedStage >= 4 ? kElectricEmerald : kCyberCyan)
+              .withOpacity(0.55),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                unifiedStage >= 4
+                    ? Icons.verified_rounded
+                    : Icons.bolt_rounded,
+                size: 15,
+                color: unifiedStage >= 4 ? kElectricEmerald : kCyberCyan,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                widget.isHindi
+                    ? 'Unified Audit Progress'
+                    : 'Unified Audit Progress',
+                style: TextStyle(
+                  color: unifiedStage >= 4 ? kElectricEmerald : kCyberCyan,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          for (int i = 0; i < labels.length; i++) ...[
+            Builder(
+              builder: (_) {
+                final done = unifiedStage > i + 1 || unifiedStage >= 4;
+                final active = unifiedStage == i + 1;
+                return Row(
+                  children: [
+                    Icon(
+                      done
+                          ? Icons.check_circle_rounded
+                          : (active
+                              ? Icons.radio_button_checked_rounded
+                              : Icons.radio_button_unchecked_rounded),
+                      size: 13,
+                      color: done
+                          ? kElectricEmerald
+                          : (active ? kCyberCyan : Colors.white30),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '${i + 1}. ${labels[i]}',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: done
+                              ? Colors.white70
+                              : (active ? Colors.white : Colors.white38),
+                          fontWeight:
+                              active ? FontWeight.w800 : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (active)
+                      const SizedBox(
+                        width: 10,
+                        height: 10,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.4,
+                          color: kCyberCyan,
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+            if (i != labels.length - 1) const SizedBox(height: 5),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _unifiedResultCards() {
+    final data = report;
+    if (data == null) return const SizedBox.shrink();
+    final app = _mapOf(data['app_security_status']);
+    final server = _mapOf(data['server_security_status']);
+    final wallet = _mapOf(data['wallet_security_status']);
+    final origins = _listOf(data['discovered_backend_origins']);
+    final walletRisk = (wallet['risk'] ?? 'UNKNOWN').toString();
+    final walletRiskHigh = walletRisk == 'HIGH' || walletRisk == 'MEDIUM-HIGH';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _card(
+          title: widget.isHindi ? 'App Security Status' : 'App Security Status',
+          accent: kElectricEmerald,
+          children: [
+            if (app['applicable'] == true) ...[
+              Text(
+                'Score ${app['score'] ?? '--'}/100  •  Grade ${app['grade'] ?? '-'}',
+                style: const TextStyle(
+                  color: kElectricEmerald,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              Text(
+                '${app['filename'] ?? ''}',
+                style: const TextStyle(color: Colors.white70, fontSize: 11),
+              ),
+              if ((app['sha256'] ?? '').toString().isNotEmpty)
+                Text(
+                  'SHA-256: ${app['sha256']}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style:
+                      const TextStyle(color: Colors.white38, fontSize: 9.5),
+                ),
+              const SizedBox(height: 4),
+              Text(
+                widget.isHindi
+                    ? '${app['app_risk_hi'] ?? ''}'
+                    : '${app['app_risk_en'] ?? ''}',
+                style: const TextStyle(color: Colors.white70, fontSize: 11),
+              ),
+              ..._listOf(app['top_risks']).take(4).map(
+                    (r) => Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(
+                        '• $r',
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 10.5),
+                      ),
+                    ),
+                  ),
+            ] else
+              Text(
+                widget.isHindi
+                    ? 'URL-only audit — APK stage skip hua.'
+                    : 'URL-only audit — APK stage skipped.',
+                style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        _card(
+          title: widget.isHindi
+              ? 'Live Server Security Status'
+              : 'Live Server Security Status',
+          accent: kCyberCyan,
+          children: [
+            if (server['applicable'] == true) ...[
+              Text(
+                'Score ${server['score'] ?? '--'}/100  •  Grade ${server['grade'] ?? '-'}  •  ${server['exposed_keys_count'] ?? 0} exposed keys',
+                style: const TextStyle(
+                  color: kCyberCyan,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                widget.isHindi
+                    ? '${server['server_risk_hi'] ?? ''}'
+                    : '${server['server_risk_en'] ?? ''}',
+                style: const TextStyle(color: Colors.white70, fontSize: 11),
+              ),
+              ...origins.take(4).map((o) {
+                final m = _mapOf(o);
+                return Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Text(
+                    '• ${m['origin'] ?? '-'}  (${m['cleartext_available'] == true ? 'HTTP+HTTPS' : 'HTTPS'})',
+                    style: const TextStyle(
+                        color: Colors.white54, fontSize: 10.5),
+                  ),
+                );
+              }),
+            ] else
+              Text(
+                widget.isHindi
+                    ? 'Koi public backend origin auto-discover nahi hua.'
+                    : 'No public backend origin was auto-discovered.',
+                style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        _card(
+          title: widget.isHindi
+              ? 'Wallet / Withdrawal & Game Logic Risk'
+              : 'Wallet / Withdrawal & Game Logic Risk',
+          accent: walletRiskHigh ? kAlertCrimson : kAlertOrange,
+          children: [
+            Text(
+              walletRisk,
+              style: TextStyle(
+                color: walletRiskHigh ? kAlertCrimson : kAlertOrange,
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              widget.isHindi
+                  ? '${wallet['verdict_hi'] ?? ''}'
+                  : '${wallet['verdict_en'] ?? ''}',
+              style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+            ),
+            if (_listOf(wallet['triggered_checks']).isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Triggered: ${_listOf(wallet['triggered_checks']).join(', ')}',
+                style:
+                    const TextStyle(color: kCyberCyan, fontSize: 10),
+              ),
+            ],
+            ..._listOf(wallet['money_flow_endpoints']).take(5).map((e) {
+              final m = _mapOf(e);
+              return Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  '• ${m['path'] ?? '-'}  HTTP ${m['status'] ?? '-'}',
+                  style: const TextStyle(
+                      color: Colors.white54, fontSize: 10.5),
+                ),
+              );
+            }),
+          ],
+        ),
+        const SizedBox(height: 12),
+      ],
+    );
   }
 
   /// POST /api/scan/auto-heal — fetch copy-paste fixes for one finding.
@@ -213,8 +659,19 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
 
   /// POST /api/watchtower/add — 24/7 monitoring for this target.
   Future<void> addToWatchtower() async {
-    final target = report?['target_name'] ?? targetCtrl.text.trim();
-    if (target.toString().isEmpty) return;
+    final origins = _listOf(report?['discovered_backend_origins']);
+    String target = report?['target_name']?.toString() ?? targetCtrl.text.trim();
+    if (origins.isNotEmpty) {
+      final first = _mapOf(origins.first);
+      final origin = (first['origin'] ?? '').toString();
+      if (origin.startsWith('http')) target = origin;
+    }
+    if (!target.startsWith('http')) {
+      setState(() => errorMsg = widget.isHindi
+          ? 'Watchtower ke liye public server URL chahiye (APK file monitor nahi hoti).'
+          : 'Watchtower needs a public server URL (APK files cannot be monitored).');
+      return;
+    }
     try {
       final res = await http
           .post(
@@ -279,6 +736,47 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
               style: const TextStyle(color: Colors.white70, fontSize: 13),
             ),
             const SizedBox(height: 12),
+            ElevatedButton(
+              onPressed: scanning ? null : runUnifiedAudit,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: kElectricEmerald,
+                foregroundColor: kObsidianBg,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.bolt_rounded, size: 20),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      widget.isHindi
+                          ? '⚡ 1-Click Full Audit (App + Server + Wallet Check)'
+                          : '⚡ 1-Click Full Audit (App + Server + Wallet Check)',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 5),
+            Center(
+              child: Text(
+                widget.isHindi
+                    ? 'APK chuno ya URL daalo — dono ek hi run me scan honge.'
+                    : 'Pick an APK or enter a URL — both run in one audit.',
+                style: const TextStyle(color: Colors.white38, fontSize: 10),
+              ),
+            ),
+            const SizedBox(height: 10),
             TextField(
               controller: targetCtrl,
               style: const TextStyle(color: Colors.white),
@@ -329,8 +827,15 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
               Text(errorMsg!,
                   style: const TextStyle(color: kAlertCrimson, fontSize: 12)),
             ],
+            if (unifiedScan || unifiedStage > 0) ...[
+              const SizedBox(height: 12),
+              _unifiedStageIndicator(),
+            ],
             if (report != null) ...[
               const SizedBox(height: 18),
+              if (report?['unified_chain_audit'] == true) ...[
+                _unifiedResultCards(),
+              ],
               _card(
                 title: widget.isHindi ? 'AI Summary' : 'AI Summary',
                 accent: kCyberCyan,
@@ -342,7 +847,7 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '${widget.isHindi ? (ai['summary_hi'] ?? ai['summary_en'] ?? '') : (ai['summary_en'] ?? ai['summary_hi'] ?? '')}',
+                    '${widget.isHindi ? (ai['summary_hi'] ?? ai['overall_verdict_hi'] ?? ai['wallet_risk_hi'] ?? ai['summary_en'] ?? '') : (ai['summary_en'] ?? ai['overall_verdict_en'] ?? ai['wallet_risk_en'] ?? ai['summary_hi'] ?? '')}',
                     style: const TextStyle(color: Colors.white70, fontSize: 12.5),
                   ),
                   const SizedBox(height: 6),
@@ -417,7 +922,13 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
                     child: ElevatedButton.icon(
                       onPressed: pdfLoading ? null : downloadPdf,
                       icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
-                      label: Text(pdfLoading ? 'PDF ban raha...' : 'Download Executive PDF'),
+                      label: Text(
+                        pdfLoading
+                            ? 'PDF ban raha...'
+                            : (report?['unified_chain_audit'] == true
+                                ? 'Download Unified PDF'
+                                : 'Download Executive PDF'),
+                      ),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: kElectricEmerald,
                         foregroundColor: kObsidianBg,

@@ -72,6 +72,7 @@ from scanner.watchtower import (
     is_due,
     score_delta,
 )
+from scanner.unified_chain_audit import run_unified_apk_and_server_audit
 from scanner.hacker_eye import (
     analyze_jwt_xray,
     crawl_deep_hacker_xray,
@@ -108,7 +109,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "4.6.0"
+APP_VERSION = "4.7.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -1170,6 +1171,56 @@ _RELEASE_CACHE: dict = {"ts": 0.0, "data": None}
 _DEFAULT_CLIENT_APK_URL = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases/latest/download/KavachScan-Client-arm64.apk"
 _DEFAULT_ADMIN_APK_URL = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases/latest/download/KavachScan-Admin-arm64.apk"
 
+# v4.7.0 — server-driven UI action cards. Update this list (or the DB-backed
+# config later) and every installed app renders it on the next live sync.
+DYNAMIC_ACTION_CARDS: list[dict] = [
+    {
+        "id": "unified_full_audit",
+        "title": "⚡ 1-Click Full Audit (App + Server + Wallet)",
+        "subtitle": "Pick an APK or URL — APK, auto-discovered servers and wallet/game logic in one run.",
+        "action": "one_click_unified",
+        "icon": "bolt",
+        "color": "#00F5A0",
+        "enabled": True,
+    },
+    {
+        "id": "watchtower_24x7",
+        "title": "24/7 Watchtower",
+        "subtitle": "Keep any scanned target under continuous regression monitoring.",
+        "action": "watchtower",
+        "icon": "sensors",
+        "color": "#00D9F5",
+        "enabled": True,
+    },
+    {
+        "id": "executive_pdf",
+        "title": "Unified Executive PDF",
+        "subtitle": "Boardroom report with app + server + wallet verdict and masked key rotation plan.",
+        "action": "executive_pdf",
+        "icon": "pdf",
+        "color": "#FF8A00",
+        "enabled": True,
+    },
+    {
+        "id": "auto_heal_patch",
+        "title": "AI Auto-Heal Patch",
+        "subtitle": "Copy-paste nginx / Vercel / Railway / .htaccess fixes for any finding.",
+        "action": "auto_heal",
+        "icon": "build",
+        "color": "#00F5A0",
+        "enabled": True,
+    },
+    {
+        "id": "live_sync_update",
+        "title": "Check Live Sync / Update",
+        "subtitle": "Pull new feature flags, action cards and in-app APK updates instantly.",
+        "action": "check_update",
+        "icon": "sync",
+        "color": "#00D9F5",
+        "enabled": True,
+    },
+]
+
 
 async def _fetch_cached_release_meta() -> dict:
     """Fetch latest GitHub Release APKs with 60s in-memory cache and APP_VERSION fallback."""
@@ -1189,7 +1240,10 @@ async def _fetch_cached_release_meta() -> dict:
     )
     client_url = env_client or _DEFAULT_CLIENT_APK_URL
     admin_url = env_admin or _DEFAULT_ADMIN_APK_URL
+    client_sha = ""
+    admin_sha = ""
     release_html = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases"
+    released_at = ""
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -1206,13 +1260,20 @@ async def _fetch_cached_release_meta() -> dict:
                     release_notes = str(rel["body"])[:600]
                 if rel.get("html_url"):
                     release_html = str(rel["html_url"])
+                if rel.get("published_at"):
+                    released_at = str(rel["published_at"])
                 for asset in rel.get("assets") or []:
                     aname = str(asset.get("name") or "").lower()
                     durl = str(asset.get("browser_download_url") or "")
+                    sha = str(asset.get("digest") or "").lower()
+                    if sha.startswith("sha256:"):
+                        sha = sha.split(":", 1)[1]
                     if "client" in aname and aname.endswith(".apk") and durl and not env_client:
                         client_url = durl
+                        client_sha = sha
                     elif "admin" in aname and aname.endswith(".apk") and durl and not env_admin:
                         admin_url = durl
+                        admin_sha = sha
     except Exception:
         pass
 
@@ -1220,8 +1281,14 @@ async def _fetch_cached_release_meta() -> dict:
         "latest_version": latest_version,
         "client_apk_url": client_url,
         "admin_apk_url": admin_url,
+        "client_apk_sha256": client_sha,
+        "admin_apk_sha256": admin_sha,
+        "apk_download_url": client_url,
+        "apk_sha256": client_sha,
+        "changelog": release_notes,
         "release_notes": release_notes,
         "release_page_url": release_html,
+        "released_at": released_at,
         "checked_at": datetime.utcnow().isoformat(),
     }
     _RELEASE_CACHE["ts"] = now
@@ -1268,7 +1335,7 @@ async def app_live_config():
     rel = await _fetch_cached_release_meta()
     return {
         "ok": True,
-        "schema_version": 3,
+        "schema_version": 4,
         "synced_at": datetime.utcnow().isoformat(),
         "active_ai_model": cfg.get("active_ai_model") or "gemini-3.5-flash-lite",
         "emergency_lockdown": cfg.get("emergency_lockdown", 0) == 1,
@@ -1276,6 +1343,12 @@ async def app_live_config():
         "latest_version": rel["latest_version"],
         "client_apk_url": rel["client_apk_url"],
         "admin_apk_url": rel["admin_apk_url"],
+        "apk_download_url": rel["apk_download_url"],
+        "apk_sha256": rel["apk_sha256"],
+        "client_apk_sha256": rel["client_apk_sha256"],
+        "admin_apk_sha256": rel["admin_apk_sha256"],
+        "changelog": rel["changelog"],
+        "released_at": rel["released_at"],
         "release_notes": rel["release_notes"],
         "release_page_url": rel["release_page_url"],
         "voice_profile": {
@@ -1302,6 +1375,31 @@ async def app_live_config():
             "watchtower": True,
             "pdf_executive_report": True,
             "auto_heal_patch": True,
+            "unified_chain_audit": True,
+            "wallet_game_logic_guard": True,
+            "in_app_ota_installer": True,
+            "dynamic_action_cards": True,
+        },
+        "dynamic_modules": [
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.7.0", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.7.0", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.7.0", "enabled": True},
+        ],
+        "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
+        "unified_audit": {
+            "stages": [
+                "APK & Manifest Scan",
+                "Auto-Extract Backend Server URLs",
+                "Live Server & Wallet/API Security Check",
+                "Generate Unified Report",
+            ],
+            "safe_probe_methods": ["OPTIONS", "HEAD", "GET"],
+            "max_discovered_origins": 3,
+            "sensitive_path_segments": [
+                "wallet", "withdraw", "balance", "payout", "deposit", "payment",
+                "order", "game", "result", "bonus", "auth", "otp",
+            ],
+            "checks": [f"CHK-{i}" for i in range(1021, 1031)],
         },
         "dynamic_rules": [
             {"id": "CHK-01", "name": "Exposed .env & .git Config Check", "severity": "Critical", "enabled": True},
@@ -1315,6 +1413,8 @@ async def app_live_config():
             {"id": "CHK-09", "name": "Origin IP, Clickjack & SPF/DMARC Recon Checks", "severity": "Medium", "enabled": True},
             {"id": "CHK-10", "name": "Deep-Crawl JS / APK Secret & Exposed-Key Ledger", "severity": "Critical", "enabled": True},
             {"id": "CHK-11", "name": "AI-Brained One-Click Audit Summary", "severity": "Info", "enabled": True},
+            {"id": "CHK-12", "name": "Unified APK -> Server -> Wallet Chained Audit", "severity": "Critical", "enabled": True},
+            {"id": "CHK-13", "name": "Wallet Auth-Gate, CORS, JWT & Payload-Tamper Guard", "severity": "Critical", "enabled": True},
         ],
         "tools_count": len(TOOLS_CATALOG),
         "tools_catalog": TOOLS_CATALOG,
@@ -1821,6 +1921,118 @@ async def one_click_deep_file_endpoint(
         ai_reply_summary=str(agent["ai_summary"].get("headline_hi", ""))[:350],
         threat_score=int(report.get("security_score") or 100),
     )
+    return report
+
+
+@app.post("/api/scan/one-click-unified")
+async def one_click_unified_endpoint(
+    request: Request,
+    file: UploadFile | None = File(None),
+    target_url: str = Form(""),
+    user_name: str = Form("Kavach Auditor"),
+    user_mobile: str = Form("9876543210"),
+    user_email: str = Form("user@kavachscan.pro"),
+    authorized: bool = Form(True),
+    model: str = Form(""),
+):
+    """v4.7.0 — 1-Click chained APK -> auto-discovered Server -> Wallet audit.
+
+    Accepts an APK/OBB/ZIP upload and/or a target URL. Wallet probes are strictly
+    read-only OPTIONS / HEAD / GET requests; no write, login or payment is made.
+    """
+    check_not_locked_down()
+    if not authorized:
+        raise HTTPException(status_code=403, detail="Authorization confirmation required")
+    check_and_increment_quota(user_mobile)
+
+    content = b""
+    fname = ""
+    if file is not None:
+        content = await file.read()
+        if len(content) > 80 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Target file exceeds 80 MB limit")
+        fname = file.filename or "uploaded_target.apk"
+
+    target_url = (target_url or "").strip()
+    if not content and not target_url:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide an APK/OBB/ZIP file or a target_url",
+        )
+    if target_url:
+        allowed, _resolved, reason = is_public_target(normalize_url(target_url))
+        if not allowed:
+            _record_security_event("ssrf_blocked", _client_ip(request), target_url[:180], reason)
+            raise HTTPException(status_code=400, detail=reason)
+
+    cfg = _get_cfg_row()
+    agent = await run_unified_apk_and_server_audit(
+        content or None,
+        fname or target_url,
+        {
+            "name": user_name,
+            "mobile": user_mobile,
+            "email": user_email,
+        },
+        authorized=True,
+        api_keys=[key for _, key in get_server_ai_keys()],
+        model=(model or "").strip() or cfg.get("active_ai_model") or "",
+        target_url=target_url,
+    )
+
+    scan_mode = "Unified App+Server Wallet Audit" if content else "Unified Server+Wallet Audit"
+    target_name = fname or target_url
+    ai_summary = dict(agent.get("ai_summary") or {})
+    ai_summary["unified"] = True
+    ai_summary["app_status"] = agent.get("app_security_status")
+    ai_summary["server_status"] = agent.get("server_security_status")
+    ai_summary["wallet_status"] = agent.get("wallet_security_status")
+
+    report = evaluate_and_record(
+        user_name,
+        user_mobile,
+        user_email,
+        scan_mode,
+        target_name,
+        agent["findings"],
+        xray_modules=agent.get("xray_modules") or {},
+        ai_summary=ai_summary,
+    )
+    report["unified_chain_audit"] = True
+    report["stages"] = agent.get("stages") or []
+    report["ai_summary"] = ai_summary
+    report["app_security_status"] = agent.get("app_security_status")
+    report["server_security_status"] = agent.get("server_security_status")
+    report["wallet_security_status"] = agent.get("wallet_security_status")
+    report["discovered_backend_origins"] = agent.get("discovered_backend_origins") or []
+    report["exposed_keys"] = agent.get("exposed_keys") or []
+    report["exposed_keys_count"] = len(report["exposed_keys"])
+    report["crawl_stats"] = agent.get("crawl_stats") or {}
+    report["extracted_urls"] = agent.get("extracted_urls") or []
+    report["file_metadata"] = agent.get("file_metadata") or {}
+    report["audit_500_summary"] = _summarize_audit_500(
+        target_name,
+        {
+            "findings": agent["findings"],
+            "xray_modules": agent.get("xray_modules") or {},
+            "extra_telemetry": agent.get("extra_telemetry") or {},
+            "exposed_keys": report["exposed_keys"],
+            "is_apk": bool(content),
+        },
+    )
+    _store_exposed_keys(report["scan_id"], target_name, scan_mode, report["exposed_keys"])
+    _record_telemetry(
+        user_mobile=user_mobile,
+        event_type="one_click_unified_audit",
+        target_name=target_name,
+        ai_reply_summary=str(ai_summary.get("headline_hi", ""))[:350],
+        threat_score=int(report.get("security_score") or 100),
+    )
+    if report["exposed_keys"]:
+        await push_telegram_alert(
+            f"🔑 KavachScan UNIFIED AUDIT: {target_name[:120]} | "
+            f"{len(report['exposed_keys'])} exposed key(s) | Score {report['security_score']}/100"
+        )
     return report
 
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,15 +21,25 @@ class OtaState {
   final bool updateAvailable;
   final List<dynamic> dynamicRules;
   final String syncedAt;
+  final String apkSha256;
+  final String changelog;
+  final List<dynamic> dynamicActionCards;
+  final List<dynamic> dynamicModules;
+  final Map<String, dynamic> featureFlags;
 
   const OtaState({
-    this.currentVersion = '4.4.0',
-    this.latestVersion = '4.4.0',
+    this.currentVersion = '4.7.0',
+    this.latestVersion = '4.7.0',
     this.apkUrl = '',
     this.releaseNotes = '',
     this.updateAvailable = false,
     this.dynamicRules = const [],
     this.syncedAt = '',
+    this.apkSha256 = '',
+    this.changelog = '',
+    this.dynamicActionCards = const [],
+    this.dynamicModules = const [],
+    this.featureFlags = const {},
   });
 }
 
@@ -51,10 +62,11 @@ int compareSemver(String a, String b) {
 
 Future<void> _downloadAndInstallClientApk({
   required String apkUrl,
+  String sha256Expected = '',
   required void Function(double progress, String status) onProgress,
 }) async {
   onProgress(0.0, "Downloading APK update...");
-  final dir = await getApplicationDocumentsDirectory();
+  final dir = await getTemporaryDirectory();
   final savePath = "${dir.path}/kavachscan_ota_update.apk";
   await Dio().download(
     apkUrl,
@@ -65,6 +77,17 @@ Future<void> _downloadAndInstallClientApk({
       }
     },
   );
+  if (sha256Expected.trim().isNotEmpty) {
+    onProgress(1.0, "Verifying SHA-256 integrity...");
+    final bytes = await File(savePath).readAsBytes();
+    final digest = sha256.convert(bytes).toString().toLowerCase();
+    if (digest != sha256Expected.trim().toLowerCase()) {
+      try {
+        await File(savePath).delete();
+      } catch (_) {}
+      throw Exception("APK checksum mismatch — update blocked for safety");
+    }
+  }
   onProgress(1.0, "Launching Android Installer...");
   try {
     final ok = await _updaterChannel.invokeMethod<bool>(
@@ -84,17 +107,22 @@ class OtaUpdaterService {
     required String apiBase,
     required bool isAdminApp,
   }) async {
-    String curVer = '4.4.0';
+    String curVer = '4.7.0';
     try {
       final info = await PackageInfo.fromPlatform();
       if (info.version.isNotEmpty) curVer = info.version;
     } catch (_) {}
 
     List<dynamic> rules = [];
+    List<dynamic> actionCards = [];
+    List<dynamic> modules = [];
+    Map<String, dynamic> flags = {};
     String syncedAt = '';
     String latestVer = curVer;
     String apkUrl = '';
+    String apkSha = '';
     String notes = '';
+    String changelog = '';
 
     // 1. Read cached live config first for instant startup
     try {
@@ -103,6 +131,11 @@ class OtaUpdaterService {
       if (await cacheFile.exists()) {
         final cached = jsonDecode(await cacheFile.readAsString());
         rules = (cached["dynamic_rules"] as List<dynamic>?) ?? [];
+        actionCards = (cached["dynamic_action_cards"] as List<dynamic>?) ?? [];
+        modules = (cached["dynamic_modules"] as List<dynamic>?) ?? [];
+        flags = (cached["feature_flags"] is Map)
+            ? Map<String, dynamic>.from(cached["feature_flags"] as Map)
+            : {};
         syncedAt = (cached["synced_at"] ?? "").toString();
       }
     } catch (_) {}
@@ -115,6 +148,12 @@ class OtaUpdaterService {
       if (cfgRes.statusCode == 200) {
         final cfg = jsonDecode(cfgRes.body) as Map<String, dynamic>;
         rules = (cfg["dynamic_rules"] as List<dynamic>?) ?? rules;
+        actionCards =
+            (cfg["dynamic_action_cards"] as List<dynamic>?) ?? actionCards;
+        modules = (cfg["dynamic_modules"] as List<dynamic>?) ?? modules;
+        if (cfg["feature_flags"] is Map) {
+          flags = Map<String, dynamic>.from(cfg["feature_flags"] as Map);
+        }
         syncedAt = (cfg["synced_at"] ?? "").toString();
         if ((cfg["latest_version"] ?? "").toString().isNotEmpty) {
           latestVer = cfg["latest_version"].toString();
@@ -123,7 +162,12 @@ class OtaUpdaterService {
                 ? (cfg["admin_apk_url"] ?? "")
                 : (cfg["client_apk_url"] ?? ""))
             .toString();
+        apkSha = (isAdminApp
+                ? (cfg["admin_apk_sha256"] ?? "")
+                : (cfg["client_apk_sha256"] ?? ""))
+            .toString();
         notes = (cfg["release_notes"] ?? "").toString();
+        changelog = (cfg["changelog"] ?? notes).toString();
         final dir = await getApplicationDocumentsDirectory();
         await File("${dir.path}/kavach_live_config.json")
             .writeAsString(cfgRes.body);
@@ -143,7 +187,12 @@ class OtaUpdaterService {
                   ? (rel["admin_apk_url"] ?? "")
                   : (rel["client_apk_url"] ?? ""))
               .toString();
+          apkSha = (isAdminApp
+                  ? (rel["admin_apk_sha256"] ?? "")
+                  : (rel["client_apk_sha256"] ?? ""))
+              .toString();
           notes = (rel["release_notes"] ?? notes).toString();
+          changelog = (rel["changelog"] ?? notes).toString();
         }
       } catch (_) {}
     }
@@ -159,6 +208,11 @@ class OtaUpdaterService {
       updateAvailable: hasUpdate,
       dynamicRules: rules,
       syncedAt: syncedAt,
+      apkSha256: apkSha,
+      changelog: changelog,
+      dynamicActionCards: actionCards,
+      dynamicModules: modules,
+      featureFlags: flags,
     );
   }
 }
@@ -254,6 +308,7 @@ Future<void> showKavachOtaUpdateDialog(BuildContext context, OtaState ota) async
                     try {
                       await _downloadAndInstallClientApk(
                         apkUrl: ota.apkUrl,
+                        sha256Expected: ota.apkSha256,
                         onProgress: (p, msg) {
                           if (!ctx.mounted) return;
                           setDlgState(() {
@@ -312,6 +367,7 @@ class _OtaUpdateBannerState extends State<OtaUpdateBanner> {
     try {
       await _downloadAndInstallClientApk(
         apkUrl: widget.ota.apkUrl,
+        sha256Expected: widget.ota.apkSha256,
         onProgress: (p, msg) {
           if (!mounted) return;
           setState(() {

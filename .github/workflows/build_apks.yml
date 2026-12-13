@@ -128,6 +128,12 @@ jobs:
           '''
           if 'READ_EXTERNAL_STORAGE' not in m:
               m = m.replace('<application', perms + '\n    <application', 1)
+          if 'REQUEST_INSTALL_PACKAGES' not in m:
+              m = m.replace(
+                  '<application',
+                  '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n    <application',
+                  1,
+              )
           if 'requestLegacyExternalStorage' not in m:
               m = m.replace('<application', '<application android:requestLegacyExternalStorage="true"', 1)
           if 'android:roundIcon=' not in m:
