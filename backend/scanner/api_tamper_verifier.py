@@ -1882,7 +1882,8 @@ async def build_auto_fill_tamper_config(
     origin_list: list[str] = []
     for raw in (origins or []):
         candidate = _flexible_url(str(raw))
-        if candidate and _surface_url_allowed(candidate):
+        host = (urlparse(candidate).hostname or "").lower()
+        if candidate and _plausible_host(host):
             origin_list.append(candidate.rstrip("/"))
     if not origin_list:
         for entry in extract_backend_origins(raw_urls, limit=3):
@@ -1895,7 +1896,8 @@ async def build_auto_fill_tamper_config(
     endpoint_list: list[str] = []
     for raw in (endpoints or []):
         candidate = _flexible_url(str(raw))
-        if candidate and _surface_url_allowed(candidate):
+        host = (urlparse(candidate).hostname or "").lower()
+        if candidate and _plausible_host(host):
             endpoint_list.append(candidate)
     for url in raw_urls:
         low = url.lower()
