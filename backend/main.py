@@ -1242,6 +1242,8 @@ async def _fetch_cached_release_meta() -> dict:
     admin_url = env_admin or _DEFAULT_ADMIN_APK_URL
     client_sha = ""
     admin_sha = ""
+    client_size = 0
+    admin_size = 0
     release_html = "https://github.com/akashtyagi534-tech/KavachScan-Pro/releases"
     released_at = ""
 
@@ -1271,9 +1273,11 @@ async def _fetch_cached_release_meta() -> dict:
                     if "client" in aname and aname.endswith(".apk") and durl and not env_client:
                         client_url = durl
                         client_sha = sha
+                        client_size = int(asset.get("size") or 0)
                     elif "admin" in aname and aname.endswith(".apk") and durl and not env_admin:
                         admin_url = durl
                         admin_sha = sha
+                        admin_size = int(asset.get("size") or 0)
     except Exception:
         pass
 
@@ -1283,6 +1287,8 @@ async def _fetch_cached_release_meta() -> dict:
         "admin_apk_url": admin_url,
         "client_apk_sha256": client_sha,
         "admin_apk_sha256": admin_sha,
+        "client_apk_size": client_size,
+        "admin_apk_size": admin_size,
         "apk_download_url": client_url,
         "apk_sha256": client_sha,
         "changelog": release_notes,
@@ -1329,10 +1335,11 @@ def health():
 
 
 @app.get("/api/app/live-config")
-async def app_live_config():
+async def app_live_config(request: Request):
     """OTA Live Config, GitHub Release APK URLs (60s TTL cached) & Dynamic Security Rule Sync."""
     cfg = _get_cfg_row()
     rel = await _fetch_cached_release_meta()
+    base = _public_base_url(request)
     return {
         "ok": True,
         "schema_version": 4,
@@ -1343,7 +1350,12 @@ async def app_live_config():
         "latest_version": rel["latest_version"],
         "client_apk_url": rel["client_apk_url"],
         "admin_apk_url": rel["admin_apk_url"],
-        "apk_download_url": rel["apk_download_url"],
+        "apk_download_url": f"{base}/api/app/download/client.apk",
+        "apk_mirror_url": f"{base}/api/app/download/client.apk",
+        "admin_apk_mirror_url": f"{base}/api/app/download/admin.apk",
+        "install_page_url": f"{base}/download",
+        "client_apk_size": rel["client_apk_size"],
+        "admin_apk_size": rel["admin_apk_size"],
         "apk_sha256": rel["apk_sha256"],
         "client_apk_sha256": rel["client_apk_sha256"],
         "admin_apk_sha256": rel["admin_apk_sha256"],
@@ -1419,6 +1431,212 @@ async def app_live_config():
         "tools_count": len(TOOLS_CATALOG),
         "tools_catalog": TOOLS_CATALOG,
     }
+
+
+def _public_base_url(request: Request) -> str:
+    """Resolve the public https base URL for shareable links."""
+    base = os.environ.get("PUBLIC_BASE_URL", "").strip() or str(request.base_url)
+    base = base.rstrip("/")
+    try:
+        parsed = urlparse(base)
+        host = (parsed.hostname or "").lower()
+    except Exception:
+        parsed = None
+        host = ""
+    if parsed is not None and host and host not in ("localhost", "127.0.0.1", "testserver"):
+        base = f"https://{parsed.netloc}"
+    return base
+
+
+_DOWNLOAD_CSS = """
+:root{--em:#00F5A0;--cy:#00D9F5;--or:#FF8A00;--bg:#06090F;--card:#0B1220;--line:#17324D}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(circle at 20% 0%,#0B1B2A 0%,#06090F 55%);color:#E6F1FF;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;min-height:100vh}
+.wrap{max-width:760px;margin:0 auto;padding:22px 16px 48px}
+.hero{display:flex;align-items:center;gap:12px;margin-bottom:6px}
+.logo{width:46px;height:46px;border-radius:12px;background:linear-gradient(145deg,#0F2B3B,#0A1522);border:1.5px solid var(--em);display:flex;align-items:center;justify-content:center;font-size:24px}
+h1{font-size:21px;margin:0;letter-spacing:.2px}
+.sub{color:#8FA9C4;font-size:12.5px;margin:2px 0 18px}
+.badge{display:inline-block;padding:3px 9px;border:1px solid var(--em);border-radius:999px;color:var(--em);font-size:11px;font-weight:800;margin-left:6px}
+.card{background:linear-gradient(180deg,rgba(15,28,46,.92),rgba(8,14,24,.92));border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px 0}
+.card.client{border-color:rgba(0,245,160,.55)}
+.card.admin{border-color:rgba(0,217,245,.45)}
+.card h2{font-size:15.5px;margin:0 0 4px}
+.card p{margin:0 0 10px;color:#9FB6CE;font-size:12.5px;line-height:1.45}
+.meta{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px}
+.chip{font-size:10.5px;color:#9FB6CE;background:#0A1826;border:1px solid #14304A;padding:3px 8px;border-radius:8px}
+.btn{display:block;text-align:center;text-decoration:none;font-weight:900;font-size:14.5px;padding:14px 12px;border-radius:13px;letter-spacing:.2px}
+.btn.client{background:linear-gradient(90deg,#00F5A0,#00D9A0);color:#03140D;box-shadow:0 6px 22px rgba(0,245,160,.20)}
+.btn.admin{background:linear-gradient(90deg,#00D9F5,#009EDB);color:#02141B;box-shadow:0 6px 22px rgba(0,217,245,.18)}
+.btn.ghost{background:transparent;border:1px dashed #2A4A66;color:#9FB6CE;font-size:12px;padding:10px;margin-top:8px}
+.sha{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;color:#7FD9B0;word-break:break-all;background:#08131E;border:1px solid #14304A;border-radius:8px;padding:8px;margin-top:10px;line-height:1.5}
+h3{font-size:13.5px;color:var(--cy);margin:22px 0 8px}
+ol{margin:0;padding-left:20px;color:#B9CCDE;font-size:12.5px;line-height:1.75}
+ol b{color:#E6F1FF}
+.warn{margin-top:14px;border-left:3px solid var(--or);background:rgba(255,138,0,.08);color:#FFC98A;font-size:12px;line-height:1.55;padding:10px 12px;border-radius:8px}
+.foot{color:#5F7892;font-size:11px;margin-top:22px;text-align:center}
+"""
+
+
+def _render_download_page(rel: dict, base: str) -> str:
+    def mb(size: int) -> str:
+        return f"{size / (1024 * 1024):.2f} MB" if size else "—"
+
+    def bytes_txt(size: int) -> str:
+        return f"{size:,} bytes" if size else "size n/a"
+
+    def card(flavor: str, title: str, desc: str, sha: str, size: int, url: str, cls: str) -> str:
+        return f"""
+    <div class="card {cls}">
+      <h2>{title}</h2>
+      <p>{desc}</p>
+      <div class="meta">
+        <span class="chip">Version v{rel.get('latest_version', APP_VERSION)}</span>
+        <span class="chip">{mb(size)}</span>
+        <span class="chip">{bytes_txt(size)}</span>
+      </div>
+      <a class="btn {cls}" href="{url}" download>⬇ Download {title}</a>
+      <div class="sha">SHA-256: {sha or 'digest pending'}</div>
+    </div>"""
+
+    client_size = int(rel.get("client_apk_size") or 0)
+    admin_size = int(rel.get("admin_apk_size") or 0)
+    client_card = card(
+        "client",
+        "KavachScan Client APK",
+        "Main audit app — 1,030 checks, 1-Click App + Server + Wallet audit, PDF, Auto-Heal aur in-app updater.",
+        str(rel.get("client_apk_sha256") or ""),
+        client_size,
+        f"{base}/api/app/download/client.apk",
+        "client",
+    )
+    admin_card = card(
+        "admin",
+        "KavachScan Admin APK",
+        "Admin console — PIN-locked control panel, license manager, Watchtower aur exposed-key rotation.",
+        str(rel.get("admin_apk_sha256") or ""),
+        admin_size,
+        f"{base}/api/app/download/admin.apk",
+        "admin",
+    )
+    return f"""<!DOCTYPE html>
+<html lang="hi"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KavachScan Pro Max v{rel.get('latest_version', APP_VERSION)} — Install</title>
+<style>{_DOWNLOAD_CSS}</style>
+</head><body><div class="wrap">
+  <div class="hero">
+    <div class="logo">🛡️</div>
+    <div>
+      <h1>KavachScan Pro Max <span class="badge">v{rel.get('latest_version', APP_VERSION)}</span></h1>
+      <div class="sub">Authorized App + Server + Wallet security audit · Direct APK install</div>
+    </div>
+  </div>
+  {client_card}
+  {admin_card}
+  <a class="btn ghost" href="{rel.get('release_page_url', 'https://github.com/akashtyagi534-tech/KavachScan-Pro/releases')}" target="_blank" rel="noopener">GitHub Release mirror (agar upar wala link slow lage)</a>
+
+  <h3>Install kaise karein (30 second)</h3>
+  <ol>
+    <li><b>Download</b> button dabao — <b>Chrome</b> me kholna best hai.</li>
+    <li>File ka naam <b>KavachScan-Client-arm64.apk</b> hona chahiye, size upar chip me diya hai.</li>
+    <li>Agar file <b>.zip</b> dikhe ya size aadha ho, to woh <b>partial download</b> hai — usko delete karke dobara download karo. Wi-Fi par try karo.</li>
+    <li>Settings → <b>Install unknown apps</b> → Chrome → <b>Allow</b>.</li>
+    <li>Downloaded APK kholo → <b>Install</b> → Open.</li>
+  </ol>
+  <div class="warn">⚠️ Security: install se pehle SHA-256 match karo. Sirf isi page ya official GitHub release se download karo. App Play Store par nahi hai, isliye “unknown apps” permission normal hai.</div>
+  <div class="foot">KavachScan Pro Max · v{rel.get('latest_version', APP_VERSION)} · {rel.get('released_at', '')}<br>Authorized defensive security only.</div>
+</div></body></html>"""
+
+
+_APK_FLAVORS = {
+    "client": "KavachScan-Client-arm64.apk",
+    "admin": "KavachScan-Admin-arm64.apk",
+}
+
+
+@app.api_route("/api/app/download/{flavor}", methods=["GET", "HEAD"])
+async def app_apk_download(flavor: str, request: Request):
+    """Stable APK mirror with correct headers + Range passthrough for resumable downloads."""
+    key = flavor.lower().replace(".apk", "").strip("/")
+    if key not in _APK_FLAVORS:
+        raise HTTPException(status_code=404, detail="Unknown APK flavor")
+    rel = await _fetch_cached_release_meta()
+    src = rel.get(f"{key}_apk_url") or ""
+    if not src:
+        raise HTTPException(status_code=404, detail="APK unavailable")
+    out_headers = {
+        "Content-Disposition": f'attachment; filename="{_APK_FLAVORS[key]}"',
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+    }
+    upstream = {"User-Agent": "KavachScan-APK-Mirror/4.7", "Accept": "*/*"}
+    rng = request.headers.get("range")
+    if rng:
+        upstream["Range"] = rng
+
+    if request.method == "HEAD":
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=True
+            ) as client:
+                resp = await client.head(src, headers=upstream)
+        except Exception:
+            raise HTTPException(status_code=502, detail="APK upstream unavailable")
+        size = resp.headers.get("content-length") or str(rel.get(f"{key}_apk_size") or "")
+        if size:
+            out_headers["Content-Length"] = size
+        return Response(
+            status_code=200,
+            headers=out_headers,
+            media_type="application/vnd.android.package-archive",
+        )
+
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(300.0, connect=20.0), follow_redirects=True
+    )
+    try:
+        req = client.build_request("GET", src, headers=upstream)
+        resp = await client.send(req, stream=True)
+    except Exception:
+        await client.aclose()
+        raise HTTPException(status_code=502, detail="APK upstream unavailable")
+    if resp.status_code >= 400:
+        await resp.aclose()
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"APK upstream error {resp.status_code}")
+
+    for header in ("content-length", "content-range"):
+        if resp.headers.get(header):
+            out_headers[header.title()] = resp.headers[header]
+    if "Content-Length" not in out_headers and resp.status_code == 200:
+        size = int(rel.get(f"{key}_apk_size") or 0)
+        if size:
+            out_headers["Content-Length"] = str(size)
+
+    async def _stream():
+        try:
+            async for chunk in resp.aiter_bytes(256 * 1024):
+                yield chunk
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        _stream(),
+        status_code=resp.status_code,
+        headers=out_headers,
+        media_type="application/vnd.android.package-archive",
+    )
+
+
+@app.get("/download", response_class=HTMLResponse)
+@app.get("/install", response_class=HTMLResponse)
+async def app_download_page(request: Request):
+    rel = await _fetch_cached_release_meta()
+    return HTMLResponse(_render_download_page(rel, _public_base_url(request)))
 
 
 @app.get("/api/app/latest-release")

@@ -3,6 +3,10 @@ name: Build KavachScan Client & Admin APKs
 on:
   push:
     branches: [ main, master ]
+    paths:
+      - 'client_app/**'
+      - 'admin_app/**'
+      - '.github/workflows/build_apks.yml'
   workflow_dispatch:
 
 permissions:
