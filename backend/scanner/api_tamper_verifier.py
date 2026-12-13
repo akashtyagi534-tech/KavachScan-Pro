@@ -1166,7 +1166,8 @@ def _host_placeholder_penalty(host: str) -> int:
     h = (host or "").lower()
     if any(hint in h for hint in PLACEHOLDER_HOST_HINTS):
         return 10
-    if h.split(".")[0] in ("client", "target", "example", "test"):
+    labels = h.split(".")
+    if any(label in ("client", "target", "example", "test", "sample", "dummy", "yourdomain") for label in labels):
         return 5
     return 0
 
@@ -1493,10 +1494,17 @@ async def run_all_in_one_tamper_poc(
         if not target_url and raw_surface.get("origins"):
             target_url = raw_surface["origins"][0]
         if not balance_check_url:
+            target_host = (urlparse(target_url).hostname or "").lower()
             for endpoint in raw_surface.get("endpoints") or []:
-                if any(hint in endpoint.lower() for hint in BALANCE_HINTS):
-                    balance_check_url = endpoint
-                    break
+                if not any(hint in endpoint.lower() for hint in BALANCE_HINTS):
+                    continue
+                host = (urlparse(endpoint).hostname or "").lower()
+                if target_host and host != target_host:
+                    continue
+                if _host_placeholder_penalty(host):
+                    continue
+                balance_check_url = endpoint
+                break
 
     token_source = "user"
     if not auth_token and raw_tokens:
