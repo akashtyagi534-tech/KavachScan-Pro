@@ -95,6 +95,32 @@ class LocalApkExtractor {
     'doubleclick.net',
     'googletagmanager.com',
     'google-analytics.com',
+    'openoffice.org',
+    'oasis-open.org',
+    'libreoffice.org',
+    'mozilla.org',
+    'w3c.org',
+    'ietf.org',
+    'iana.org',
+    'ieee.org',
+    'iso.org',
+    'gnu.org',
+    'linux.org',
+    'python.org',
+    'openjdk.org',
+    'oracle.com',
+    'sun.com',
+    'jetbrains.com',
+    'gradle.org',
+    'maven.org',
+    'npmjs.com',
+    'reactjs.org',
+    'vuejs.org',
+    'flutter.dev',
+    'dart.dev',
+    'sqlite.org',
+    'openssl.org',
+    'curl.se',
   ];
 
   static const _assetExtensions = {
@@ -111,6 +137,19 @@ class LocalApkExtractor {
 
   static final _urlRegex =
       RegExp(r'https?://[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%\-]{4,300}');
+
+  static const _ignoreExtensions = [
+    '.dtd', '.xsd', '.xsl', '.xslt', '.svg', '.ttf', '.otf', '.png', '.jpg',
+    '.jpeg', '.gif', '.webp', '.mp3', '.ogg', '.ico', '.woff', '.woff2',
+  ];
+  static const _ignorePathParts = ['/licenses/', '/schemas/', '/tr/', '/xml/', '/schema/'];
+
+  static bool _ignoreUrl(String url) {
+    final low = url.toLowerCase();
+    final pathOnly = low.split('?').first;
+    if (_ignoreExtensions.any((ext) => pathOnly.endsWith(ext))) return true;
+    return _ignorePathParts.any((part) => low.contains(part));
+  }
 
   static bool isNoiseHost(String host) {
     final h = host.toLowerCase().trim();
@@ -155,6 +194,7 @@ class LocalApkExtractor {
     if (n == 'androidmanifest.xml') return true;
     if (n.endsWith('.dex')) return true;
     if (n.endsWith('/values/strings.xml') || n == 'res/values/strings.xml') return true;
+    if (n.startsWith('lib/') && n.endsWith('.so')) return true;
     if (n.startsWith('assets/')) {
       return _assetExtensions.any((ext) => n.endsWith(ext));
     }
@@ -217,8 +257,9 @@ class LocalApkExtractor {
     final found = <String>{};
     var scanned = 0;
     var processedBytes = 0;
-    const maxProcessedBytes = 28 * 1024 * 1024;
+    const maxProcessedBytes = 44 * 1024 * 1024;
     const maxEntryBytes = 8 * 1024 * 1024;
+    const maxNativeEntryBytes = 24 * 1024 * 1024;
 
     Archive archive;
     try {
@@ -229,7 +270,8 @@ class LocalApkExtractor {
 
     for (final file in archive.files) {
       if (!file.isFile || !_looksRelevant(file.name)) continue;
-      if (file.size > maxEntryBytes) continue;
+      final isNative = file.name.toLowerCase().endsWith('.so');
+      if (file.size > (isNative ? maxNativeEntryBytes : maxEntryBytes)) continue;
       if (processedBytes > maxProcessedBytes) break;
       List<int>? data;
       try {
@@ -246,7 +288,7 @@ class LocalApkExtractor {
         final url = _normalizeUrl(match.group(0) ?? '');
         if (url.isEmpty) continue;
         final host = Uri.tryParse(url)?.host ?? '';
-        if (host.isEmpty || isNoiseHost(host)) continue;
+        if (host.isEmpty || isNoiseHost(host) || _ignoreUrl(url)) continue;
         found.add(url);
         if (found.length >= 400) break;
       }

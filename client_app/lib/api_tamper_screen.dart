@@ -50,6 +50,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   final originalCtrl = TextEditingController(text: '10');
   final tamperedCtrl = TextEditingController(text: '500');
   final payloadCtrl = TextEditingController();
+  final webReconCtrl = TextEditingController();
 
   String method = 'POST';
   bool authorized = false;
@@ -70,6 +71,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   String? apkTokenHint;
   String scenarioType = 'full_capability_matrix';
   bool panelLoading = false;
+  bool webReconLoading = false;
+  Map<String, dynamic>? webReconResult;
   List<String> extractedEndpoints = [];
   List<String> discoveredOrigins = [];
   int localExtractMs = 0;
@@ -109,6 +112,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     originalCtrl.dispose();
     tamperedCtrl.dispose();
     payloadCtrl.dispose();
+    webReconCtrl.dispose();
     super.dispose();
   }
 
@@ -271,18 +275,23 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     }
   }
 
-  Future<void> _openSessionGrabber() async {
+  Future<void> _openSessionGrabber({String exactUrl = ''}) async {
     var loginUrl = '';
-    final rawTarget = targetCtrl.text.trim();
-    if (rawTarget.isNotEmpty) {
-      final withScheme = rawTarget.contains('://') ? rawTarget : 'https://$rawTarget';
-      final uri = Uri.tryParse(withScheme);
-      if (uri != null && uri.host.isNotEmpty) {
-        loginUrl = '${uri.scheme}://${uri.host}/';
+    final direct = exactUrl.trim();
+    if (direct.isNotEmpty) {
+      loginUrl = direct.contains('://') ? direct : 'https://$direct';
+    } else {
+      final rawTarget = targetCtrl.text.trim();
+      if (rawTarget.isNotEmpty) {
+        final withScheme = rawTarget.contains('://') ? rawTarget : 'https://$rawTarget';
+        final uri = Uri.tryParse(withScheme);
+        if (uri != null && uri.host.isNotEmpty) {
+          loginUrl = '${uri.scheme}://${uri.host}/';
+        }
       }
-    }
-    if (loginUrl.isEmpty && discoveredOrigins.isNotEmpty) {
-      loginUrl = '${discoveredOrigins.first}/';
+      if (loginUrl.isEmpty && discoveredOrigins.isNotEmpty) {
+        loginUrl = '${discoveredOrigins.first}/';
+      }
     }
     final session = await Navigator.push<GrabbedSession>(
       context,
@@ -313,6 +322,198 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     _snack(hi
         ? 'Session auto-fill ho gaya. Ab ₹10 → ₹500 check chalao.'
         : 'Session auto-filled. Now run the ₹10 → ₹500 check.');
+  }
+
+  Future<void> _runWebRecon() async {
+    final target = webReconCtrl.text.trim();
+    if (target.isEmpty) {
+      _snack(hi ? 'Website / H5 URL daalo.' : 'Enter a website / H5 URL.', isError: true);
+      return;
+    }
+    setState(() => webReconLoading = true);
+    try {
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/scan/deep-web-recon'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'target_url': target,
+              'auth_token': tokenCtrl.text.trim(),
+              'authorized': true,
+              'user_mobile': '9876543210',
+            }),
+          )
+          .timeout(const Duration(seconds: 240));
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(decoded is Map ? (decoded['detail'] ?? 'HTTP ${res.statusCode}') : 'HTTP ${res.statusCode}');
+      }
+      if (!mounted) return;
+      setState(() => webReconResult = decoded is Map<String, dynamic> ? decoded : null);
+      final cfg = decoded is Map ? decoded['auto_fill_tamper_config'] : null;
+      if (cfg is Map) {
+        final m = Map<String, dynamic>.from(cfg);
+        final txn = (m['suggested_transaction_url'] ?? m['primary_origin'] ?? '').toString();
+        final bal = (m['suggested_balance_url'] ?? '').toString();
+        setState(() {
+          if (txn.isNotEmpty) targetCtrl.text = txn;
+          if (bal.isNotEmpty) balanceCtrl.text = bal;
+        });
+      }
+      _snack(hi ? 'Deep web recon complete.' : 'Deep web recon complete.');
+    } catch (e) {
+      _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    } finally {
+      if (mounted) setState(() => webReconLoading = false);
+    }
+  }
+
+  Widget _webReconCard() {
+    return FrostedGlassCard(
+      borderColor: kCyberCyan.withOpacity(0.55),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '🔍 Direct Website / H5 URL Deep Recon',
+            style: TextStyle(color: kCyberCyan, fontWeight: FontWeight.w900, fontSize: 12.5),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'APK ke bagair bhi: JS bundles, .js.map, hidden APIs, admin paths, GraphQL aur WebSockets.',
+            style: TextStyle(color: Colors.white54, fontSize: 10.5, height: 1.35),
+          ),
+          const SizedBox(height: 8),
+          _field(webReconCtrl, 'https://client-site.com  /  https://game.com/h5'),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: webReconLoading ? null : _runWebRecon,
+                  icon: webReconLoading
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: kObsidianBg),
+                        )
+                      : const Icon(Icons.travel_explore_rounded, size: 16),
+                  label: const Text(
+                    'Deep Scan Website',
+                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kCyberCyan,
+                    foregroundColor: kObsidianBg,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => _openSessionGrabber(exactUrl: webReconCtrl.text.trim()),
+                  icon: const Icon(Icons.login_rounded, size: 15),
+                  label: const Text(
+                    '🔑 Login Test ID',
+                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: kElectricEmerald,
+                    side: const BorderSide(color: kElectricEmerald),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (webReconResult != null) ...[
+            const SizedBox(height: 8),
+            _webReconResults(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _webReconResults() {
+    final data = webReconResult;
+    if (data == null) return const SizedBox.shrink();
+    final engines = (data['engines'] as Map?) ?? const {};
+    final js = (engines['js_bundles'] as Map?) ?? const {};
+    final paths = (engines['path_prober'] as Map?) ?? const {};
+    final gql = (engines['graphql'] as Map?) ?? const {};
+    final idor = (engines['idor'] as Map?) ?? const {};
+    final routes = (js['hidden_api_routes'] as List?) ?? const [];
+    final maps = (js['sourcemaps_found'] as List?) ?? const [];
+    final adminPaths = (js['admin_paths'] as List?) ?? const [];
+    final ws = (js['websocket_endpoints'] as List?) ?? const [];
+    final exposed = (paths['exposed'] as List?) ?? const [];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'JS bundles ${js['bundles_fetched'] ?? 0} • maps ${maps.length} • APIs ${routes.length} • WS ${ws.length} • paths ${exposed.length}',
+          style: const TextStyle(color: Colors.white70, fontSize: 10),
+        ),
+        const SizedBox(height: 4),
+        ...routes.take(8).map((u) => _clickableEndpoint(u.toString(), 'API')),
+        ...ws.take(5).map((u) => _clickableEndpoint(u.toString(), 'WS')),
+        ...maps.take(3).map((u) => _clickableEndpoint(u.toString(), 'MAP')),
+        ...adminPaths.take(4).map((u) => _clickableEndpoint(u.toString(), 'ADMIN')),
+        ...exposed.take(5).map((entry) {
+          final m = entry is Map ? entry : const {};
+          return _clickableEndpoint((m['url'] ?? '').toString(), 'PATH ${m['status'] ?? ''}');
+        }),
+        Text(
+          'GraphQL introspection: ${gql['introspection'] == true ? 'ENABLED' : 'not found'}  •  IDOR: ${idor['vulnerable'] == true ? 'VULNERABLE' : (idor['tested'] == true ? 'tested' : 'n/a')}',
+          style: TextStyle(
+            color: (gql['introspection'] == true || idor['vulnerable'] == true)
+                ? kAlertCrimson
+                : kElectricEmerald,
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _clickableEndpoint(String url, String label) {
+    if (url.isEmpty) return const SizedBox.shrink();
+    return GestureDetector(
+      onTap: () => setState(() {
+        targetCtrl.text = url;
+        webReconCtrl.text = url;
+      }),
+      onLongPress: () => _openSessionGrabber(exactUrl: url),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        decoration: BoxDecoration(
+          color: kGlassSurface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: kCyberCyan.withOpacity(0.35)),
+        ),
+        child: Row(
+          children: [
+            Text(
+              label,
+              style: const TextStyle(
+                  color: kCyberCyan, fontSize: 8.5, fontWeight: FontWeight.w900),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                url,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white70, fontSize: 9.5),
+              ),
+            ),
+            const Icon(Icons.touch_app_rounded, size: 13, color: Colors.white38),
+          ],
+        ),
+      ),
+    );
   }
 
   void _quickAmount(int amount) {
@@ -835,6 +1036,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           const SizedBox(height: 12),
           _apkPickerSection(),
           const SizedBox(height: 12),
+          _webReconCard(),
+          const SizedBox(height: 12),
           _label(hi ? 'Transaction / Add-Money / Claim Endpoint URL' : 'Transaction / Add-Money / Claim Endpoint URL'),
           _field(targetCtrl, 'https://api.client.com/api/wallet/credit'),
           const SizedBox(height: 12),
@@ -1039,8 +1242,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           const SizedBox(height: 8),
           Text(
             hi
-                ? '🌐 Discovered Target Domains & APIs'
-                : '🌐 Discovered Target Domains & APIs',
+                ? '🌐 Discovered Real Target Servers (Tap to Select)'
+                : '🌐 Discovered Real Target Servers (Tap to Select)',
             style: const TextStyle(
                 color: kCyberCyan, fontSize: 10.5, fontWeight: FontWeight.w800),
           ),
@@ -1055,7 +1258,10 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                           style: const TextStyle(fontSize: 9.5)),
                       backgroundColor: kGlassSurface,
                       side: BorderSide(color: kElectricEmerald.withOpacity(0.45)),
-                      onPressed: () => setState(() => targetCtrl.text = origin),
+                      onPressed: () => setState(() {
+                        targetCtrl.text = origin;
+                        webReconCtrl.text = origin;
+                      }),
                     ),
                   ),
               ...extractedEndpoints.take(5).map(
@@ -1064,7 +1270,10 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                           style: const TextStyle(fontSize: 9.5)),
                       backgroundColor: kGlassSurface,
                       side: BorderSide(color: kCyberCyan.withOpacity(0.4)),
-                      onPressed: () => setState(() => targetCtrl.text = endpoint),
+                      onPressed: () => setState(() {
+                        targetCtrl.text = endpoint;
+                        webReconCtrl.text = endpoint;
+                      }),
                     ),
                   ),
             ],

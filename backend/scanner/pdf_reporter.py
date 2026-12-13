@@ -372,6 +372,57 @@ def generate_executive_pdf(
             if panel.get("server_fix_hi"):
                 w.line("Panel fix (HI): " + _safe(panel.get("server_fix_hi"), 400), size=7.6, color=SLATE)
 
+    # ---- v4.9.6 Deep Website Recon (JS / source maps / paths / GraphQL) ------
+    deep = ai.get("deep_web_recon") or (poc.get("deep_web_recon") if poc else {}) or {}
+    if deep:
+        engines = deep.get("engines") or {}
+        js = engines.get("js_bundles") or {}
+        paths = engines.get("path_prober") or {}
+        gql = engines.get("graphql") or {}
+        idor = engines.get("idor") or {}
+        w.heading("Deep Website Recon (JS / Source Maps / Paths / GraphQL)", CYAN)
+        w.line(
+            "Target: {}  |  Bundles: {}  |  Source maps: {}  |  Hidden routes: {}  |  WebSockets: {}".format(
+                _safe(deep.get("target_url") or "-", 120),
+                _safe(js.get("bundles_fetched"), 8),
+                len(js.get("sourcemaps_found") or []),
+                len(js.get("hidden_api_routes") or []),
+                len(js.get("websocket_endpoints") or []),
+            ),
+            size=8,
+            color=SLATE,
+        )
+        for route in (js.get("hidden_api_routes") or [])[:8]:
+            w.line("  API: " + _safe(route, 150), size=7.5)
+        for ws in (js.get("websocket_endpoints") or [])[:4]:
+            w.line("  WS: " + _safe(ws, 150), size=7.5, color=CYAN)
+        for key in (js.get("client_keys_masked") or [])[:4]:
+            w.line("  CLIENT KEY: " + _safe(key, 40), size=7.5, color=CRIMSON)
+        for entry in (paths.get("exposed") or [])[:6]:
+            w.line(
+                "  EXPOSED: {} -> HTTP {} ({})".format(
+                    _safe(entry.get("path"), 60),
+                    _safe(entry.get("status"), 8),
+                    _safe(entry.get("content_type") or "-", 30),
+                ),
+                size=7.5,
+                color=CRIMSON,
+            )
+        w.line(
+            "GraphQL introspection: {} ({} types)  |  IDOR check: {} ({})".format(
+                "ENABLED" if gql.get("introspection") else "disabled/not found",
+                _safe(gql.get("types"), 8),
+                "VULNERABLE" if idor.get("vulnerable") else ("tested" if idor.get("tested") else "not tested"),
+                _safe(idor.get("detail"), 100),
+            ),
+            size=8,
+            color=EMERALD if not idor.get("vulnerable") else CRIMSON,
+        )
+        if deep.get("server_fix_en"):
+            w.line("Recon fix (EN): " + _safe(deep.get("server_fix_en"), 400), size=7.6, color=CYAN)
+        if deep.get("server_fix_hi"):
+            w.line("Recon fix (HI): " + _safe(deep.get("server_fix_hi"), 400), size=7.6, color=SLATE)
+
     # ---- Exposed secrets ----------------------------------------------------
     w.heading("Exposed Secrets & Key Rotation Action Plan", CRIMSON)
     if not exposed_keys:

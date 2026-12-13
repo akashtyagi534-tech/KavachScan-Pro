@@ -80,6 +80,7 @@ from scanner.api_tamper_verifier import (
     mask_token,
     run_all_in_one_tamper_poc,
 )
+from scanner.deep_web_recon import run_deep_web_recon
 from scanner.hacker_eye import (
     analyze_jwt_xray,
     crawl_deep_hacker_xray,
@@ -116,7 +117,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "4.9.4"
+APP_VERSION = "4.9.6"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -799,6 +800,16 @@ class TestAccountTamperPayload(BaseModel):
 class RankExtractedUrlsPayload(BaseModel):
     urls: list[str] = []
     text: str = ""
+
+
+class DeepWebReconPayload(BaseModel):
+    target_url: str
+    auth_token: str = ""
+    secondary_test_token: str = ""
+    authorized: bool = True
+    user_name: str = "Kavach Auditor"
+    user_mobile: str = "9876543210"
+    user_email: str = "user@kavachscan.pro"
 
 
 class BuildAdminPanelPayload(BaseModel):
@@ -1546,14 +1557,17 @@ async def app_live_config(request: Request):
             "capability_matrix": True,
             "local_apk_extractor": True,
             "rank_extracted_urls": True,
+            "deep_web_recon": True,
+            "websocket_sniffer": True,
         },
         "dynamic_modules": [
-            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.4", "enabled": True},
-            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.4", "enabled": True},
-            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.4", "enabled": True},
-            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.4", "enabled": True},
-            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "4.9.4", "enabled": True},
-            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "4.9.4", "enabled": True},
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.6", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.6", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.6", "enabled": True},
+            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.6", "enabled": True},
+            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "4.9.6", "enabled": True},
+            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "4.9.6", "enabled": True},
+            {"id": "deep_web_recon", "name": "Deep Website Recon (JS / Maps / Paths / GraphQL)", "version": "4.9.6", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -2021,6 +2035,16 @@ async def scan_website_endpoint(payload: WebScanPayload, request: Request):
         text=json.dumps(detailed["xray_modules"], ensure_ascii=False, default=str),
         origins=[normalize_url(payload.url.strip()).rstrip("/")],
     )
+    try:
+        report["deep_web_recon"] = await run_deep_web_recon(
+            payload.url.strip(),
+            auth_token=(session_hdrs.get("Authorization") or session_hdrs.get("Cookie") or ""),
+            authorized=True,
+            max_scripts=4,
+            max_paths=4,
+        )
+    except Exception:
+        report["deep_web_recon"] = {}
     return report
 
 
@@ -2692,6 +2716,83 @@ async def rank_extracted_urls_endpoint(payload: RankExtractedUrlsPayload):
     return {"ok": True, "input_url_count": len(urls), **config}
 
 
+@app.post("/api/scan/deep-web-recon")
+async def deep_web_recon_endpoint(payload: DeepWebReconPayload, request: Request):
+    """v4.9.6 - JS bundles/.js.map, sensitive paths, GraphQL and safe IDOR recon."""
+    check_not_locked_down()
+    if not payload.authorized:
+        raise HTTPException(status_code=403, detail="Authorization confirmation required")
+    if not (payload.target_url or "").strip():
+        raise HTTPException(status_code=400, detail="target_url is required")
+    check_and_increment_quota(payload.user_mobile)
+    try:
+        recon = await run_deep_web_recon(
+            payload.target_url.strip(),
+            auth_token=(payload.auth_token or "").strip(),
+            secondary_test_token=(payload.secondary_test_token or "").strip(),
+            authorized=True,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Deep web recon failed: {exc}")
+
+    try:
+        recon["auto_fill_tamper_config"] = await build_auto_fill_tamper_config(
+            urls=recon.get("discovered_urls") or [],
+            text=json.dumps(recon.get("engines") or {}, ensure_ascii=False, default=str),
+            origins=[recon.get("origin") or ""],
+            run_precheck=False,
+        )
+    except Exception:
+        recon["auto_fill_tamper_config"] = {}
+
+    _record_audit_trail(
+        event_type="deep_web_recon",
+        run_id=uuid.uuid4().hex,
+        endpoint=recon.get("target_url", ""),
+        method="GET",
+        target_url=recon.get("target_url", ""),
+        token_masked=mask_token(payload.auth_token),
+        detail=(
+            f"js={len((recon.get('engines') or {}).get('js_bundles', {}).get('hidden_api_routes') or [])} "
+            f"paths={(recon.get('engines') or {}).get('path_prober', {}).get('probed')} "
+            f"findings={len(recon.get('findings') or [])}"
+        ),
+        source_ip=_client_ip(request),
+    )
+
+    ai_summary = {
+        "engine": "rule-based (deep web recon)",
+        "headline_en": f"Deep web recon complete: {len(recon.get('findings') or [])} finding(s).",
+        "headline_hi": f"Deep web recon complete: {len(recon.get('findings') or [])} finding(s).",
+        "summary_en": recon.get("server_fix_en"),
+        "summary_hi": recon.get("server_fix_hi"),
+        "next_actions": [recon.get("server_fix_en") or ""],
+        "deep_web_recon": recon,
+    }
+    target_name = urlparse(recon.get("target_url") or payload.target_url).netloc or payload.target_url
+    report = evaluate_and_record(
+        payload.user_name or "Kavach Auditor",
+        payload.user_mobile or "9876543210",
+        payload.user_email or "user@kavachscan.pro",
+        "Deep Website Recon",
+        target_name,
+        recon.get("findings") or [],
+        xray_modules={"deep_web_recon": recon},
+        ai_summary=ai_summary,
+    )
+    return {
+        "ok": True,
+        "scan_id": report.get("scan_id"),
+        "security_score": report.get("security_score"),
+        "summary": report.get("summary"),
+        "pdf_url": f"/api/report/pdf/{report.get('scan_id')}",
+        "poc_bundle_url": f"/api/report/poc-bundle/{report.get('scan_id')}",
+        **recon,
+    }
+
+
 @app.post("/api/scan/build-admin-panel")
 async def build_admin_panel_endpoint(payload: BuildAdminPanelPayload, request: Request):
     """v4.9.2 - 1-click dynamic Target Admin & Exposure Panel on an authorized test ID."""
@@ -2735,6 +2836,16 @@ async def build_admin_panel_endpoint(payload: BuildAdminPanelPayload, request: R
 
     matrix = panel.get("capability_matrix") or {}
     first_green = (matrix.get("manageable_vulnerable") or [{}])[0]
+    try:
+        deep_recon = await run_deep_web_recon(
+            panel.get("target_origin") or payload.target_url,
+            auth_token=(payload.auth_token or "").strip(),
+            authorized=True,
+            max_scripts=4,
+            max_paths=4,
+        )
+    except Exception:
+        deep_recon = {}
     tamper_poc = {
         "verdict": (
             "VULNERABLE_AMOUNT_CREDITED"
@@ -2778,6 +2889,7 @@ async def build_admin_panel_endpoint(payload: BuildAdminPanelPayload, request: R
         "server_fix": panel.get("server_fix_en"),
         "run_id": uuid.uuid4().hex,
         "admin_panel": panel,
+        "deep_web_recon": deep_recon,
     }
     ai_summary = {
         "engine": "rule-based (admin panel matrix)",
@@ -2810,6 +2922,7 @@ async def build_admin_panel_endpoint(payload: BuildAdminPanelPayload, request: R
         "ok": True,
         "generated_admin_panel": panel,
         "capability_matrix": matrix,
+        "deep_web_recon": deep_recon,
         "scan_id": report.get("scan_id"),
         "security_score": report.get("security_score"),
         "pdf_url": f"/api/report/pdf/{report.get('scan_id')}",

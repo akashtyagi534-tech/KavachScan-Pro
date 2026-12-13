@@ -57,6 +57,7 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
   Map<String, dynamic>? _payload;
   String _method = 'POST';
   int _capturedCount = 0;
+  final List<Map<String, dynamic>> _capturedCalls = [];
 
   bool get hi => widget.isHindi;
 
@@ -149,6 +150,7 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (url) {
+            _injectHooks();
             if (mounted) {
               setState(() {
                 _loading = true;
@@ -290,14 +292,31 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
     final low = url.toLowerCase();
     final isMoney = _moneyHints.any(low.contains);
     final isBalance = _balanceHints.any(low.contains) || _hasBalanceKey(respJson);
+    final extractedPayload = _extractPayload(bodyJson, respJson);
 
     if (isMoney && method != 'GET') {
       _transactionUrl = url;
-      _method = method;
-      _payload = _extractPayload(bodyJson, respJson) ?? _payload;
+      _method = method == 'WS' ? 'POST' : method;
+      _payload = extractedPayload ?? _payload;
     }
     if (isBalance) {
       _balanceUrl = url;
+    }
+
+    final dedupeKey = '$url|$method|${bodyRaw.length}';
+    if (!_capturedCalls.any((entry) => entry['key'] == dedupeKey) &&
+        _capturedCalls.length < 40) {
+      _capturedCalls.add({
+        'key': dedupeKey,
+        'url': url,
+        'method': method,
+        'token': tokenCandidate ?? '',
+        'token_masked': _mask(tokenCandidate),
+        'payload': extractedPayload,
+        'body_preview': bodyRaw.length > 180 ? '${bodyRaw.substring(0, 180)}...' : bodyRaw,
+        'response_preview':
+            responseRaw.length > 180 ? '${responseRaw.substring(0, 180)}...' : responseRaw,
+      });
     }
     if (isMoney || isBalance || tokenCandidate != null) {
       _bumpCount();
@@ -423,6 +442,92 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
   bool get _hasCapture =>
       _token != null || _cookie != null || _transactionUrl != null || _balanceUrl != null;
 
+  void _applyCaptured(Map<String, dynamic> call) {
+    setState(() {
+      final url = (call['url'] ?? '').toString();
+      if (url.isNotEmpty) _transactionUrl = url;
+      final method = (call['method'] ?? 'POST').toString();
+      if (method != 'WS' && method != 'GET') _method = method;
+      final token = (call['token'] ?? '').toString();
+      if (token.isNotEmpty) _token = token;
+      final payload = call['payload'];
+      if (payload is Map) _payload = Map<String, dynamic>.from(payload);
+    });
+    _autoFill();
+  }
+
+  void _showCapturedDrawer() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kMidnightNavy,
+      isScrollControlled: true,
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.70,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text(
+                '📡 Captured Live APIs & WebSockets (${_capturedCalls.length})',
+                style: const TextStyle(
+                    color: kElectricEmerald, fontWeight: FontWeight.w900, fontSize: 14),
+              ),
+            ),
+            Expanded(
+              child: _capturedCalls.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'Abhi koi call capture nahi hui. Test ID login karke wallet page kholo.',
+                        style: TextStyle(color: Colors.white54, fontSize: 12),
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  : ListView.separated(
+                      itemCount: _capturedCalls.length,
+                      separatorBuilder: (_, __) =>
+                          const Divider(height: 1, color: Colors.white12),
+                      itemBuilder: (_, i) {
+                        final call = _capturedCalls[i];
+                        final method = (call['method'] ?? '').toString();
+                        final payload = call['payload'];
+                        return ListTile(
+                          dense: true,
+                          leading: Icon(
+                            method == 'WS'
+                                ? Icons.wifi_tethering_rounded
+                                : Icons.api_rounded,
+                            color: method == 'WS' ? kAlertOrange : kCyberCyan,
+                            size: 20,
+                          ),
+                          title: Text(
+                            '$method ${call['url']}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white, fontSize: 11.5),
+                          ),
+                          subtitle: Text(
+                            'token ${call['token_masked'] ?? '--'}'
+                            '${payload is Map && payload.isNotEmpty ? ' • ${jsonEncode(payload)}' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white54, fontSize: 10),
+                          ),
+                          trailing: const Icon(Icons.north_east_rounded,
+                              size: 15, color: kElectricEmerald),
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _applyCaptured(call);
+                          },
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _autoFill() {
     Navigator.pop(
       context,
@@ -482,6 +587,11 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
                   onPressed: () => _controller.reload(),
                   icon: const Icon(Icons.refresh_rounded, color: kCyberCyan),
                   tooltip: 'Reload',
+                ),
+                IconButton(
+                  onPressed: _showCapturedDrawer,
+                  icon: const Icon(Icons.dynamic_feed_rounded, color: kAlertOrange),
+                  tooltip: 'Captured APIs & WebSockets',
                 ),
               ],
             ),
@@ -651,6 +761,29 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
     try { self.addEventListener('load', function(){ grabApi(self.__k_u, self.__k_m, b, self.__k_h, self.responseText); }); } catch(e) {}
     return XS.apply(this, arguments);
   };
+  if (window.WebSocket) {
+    var OWS = window.WebSocket;
+    window.WebSocket = function(url, protocols){
+      var ws = protocols ? new OWS(url, protocols) : new OWS(url);
+      try {
+        post({type:'api', url:String(url), method:'WS', body:'', headers:{}, response:'websocket open'});
+        ws.addEventListener('message', function(ev){
+          try { post({type:'api', url:String(url), method:'WS', body:'', headers:{}, response:'WS IN: ' + String(ev.data).slice(0,2000)}); } catch(e) {}
+        });
+        var origSend = ws.send;
+        ws.send = function(data){
+          try { post({type:'api', url:String(url), method:'WS', body:'WS OUT: ' + String(data).slice(0,2000), headers:{}, response:''}); } catch(e) {}
+          return origSend.apply(ws, arguments);
+        };
+      } catch(e) {}
+      return ws;
+    };
+    window.WebSocket.prototype = OWS.prototype;
+    window.WebSocket.CONNECTING = OWS.CONNECTING;
+    window.WebSocket.OPEN = OWS.OPEN;
+    window.WebSocket.CLOSING = OWS.CLOSING;
+    window.WebSocket.CLOSED = OWS.CLOSED;
+  }
   window.kavachSnap = function(){
     var st = {};
     try { for (var i=0;i<localStorage.length;i++){ var k=localStorage.key(i); st['localStorage.'+k]=localStorage.getItem(k); } } catch(e) {}

@@ -28,8 +28,8 @@ class OtaState {
   final Map<String, dynamic> featureFlags;
 
   const OtaState({
-    this.currentVersion = '4.9.4',
-    this.latestVersion = '4.9.4',
+    this.currentVersion = '4.9.6',
+    this.latestVersion = '4.9.6',
     this.apkUrl = '',
     this.releaseNotes = '',
     this.updateAvailable = false,
@@ -107,7 +107,7 @@ class OtaUpdaterService {
     required String apiBase,
     required bool isAdminApp,
   }) async {
-    String curVer = '4.9.4';
+    String curVer = '4.9.6';
     try {
       final info = await PackageInfo.fromPlatform();
       if (info.version.isNotEmpty) curVer = info.version;
