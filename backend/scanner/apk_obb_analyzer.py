@@ -595,9 +595,20 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                     secret_count += len(sec_hits)
                     findings.extend(sec_hits)
 
-                    if "CertificatePinner" in decoded or "sha256/" in decoded or "pin-set" in decoded:
+                    if (
+                        "Lokhttp3/CertificatePinner;" in decoded
+                        or "CertificatePinner(" in decoded
+                        or re.search(r"sha256/[A-Za-z0-9+/=]{20,}", decoded)
+                        or "<pin-set" in decoded
+                    ):
                         ssl_pinning_present = True
-                    if "TrustAllCerts" in decoded or "ALLOW_ALL_HOSTNAME_VERIFIER" in decoded:
+                    if (
+                        ("TrustAllCerts" in decoded or "ALLOW_ALL_HOSTNAME_VERIFIER" in decoded)
+                        and any(
+                            k in decoded
+                            for k in ("checkServerTrusted", "X509TrustManager", "HostnameVerifier", "SSLContext")
+                        )
+                    ):
                         has_trust_all_verifier = True
                         trust_all_source = f"{filename} -> {member}"
 
@@ -624,7 +635,7 @@ def analyze_archive_bundle_detailed(file_bytes: bytes, filename: str) -> dict:
                                 internal_ips.append(ip_m)
                                 internal_ip_files.append(f"{filename} -> {member}")
                         for pat_label, pat_re in (
-                            ("AES/ECB Weak Cipher", r"AES/ECB(?:/[A-Za-z0-9]+)?"),
+                            ("AES/ECB Weak Cipher", r"AES/ECB/(?:PKCS\d?Padding|NoPadding)"),
                             ("Legacy DES Cipher", r"\bDES(?:ede)?/[A-Za-z0-9]+"),
                             ("Hardcoded Admin PIN", r"(?i)admin_?pin['\"\s:=]{1,6}\d{4,8}"),
                         ):

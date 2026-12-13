@@ -787,11 +787,11 @@ DEEP_AGENT_SPECS: list[tuple[str, str, str, str, str]] = [
     ("Mobile Binary Deep Checks", "Missing Certificate Pinning on Financial / Gaming APK", "HIGH", "wallet_no_pinning", "<!-- network_security_config.xml pin-set -->\n<domain-config><domain includeSubdomains=\"true\">api.yourdomain.com</domain><pin-set><pin digest=\"SHA-256\">BASE64_SPKI_PIN=</pin></pin-set></domain-config>"),
     ("FinTech & Business Logic", "Permissive CORS on Wallet / Withdrawal API", "HIGH", "wallet_cors_wildcard", "# Replace Access-Control-Allow-Origin: * with a strict server-side origin allowlist."),
     ("Auth, Session & Token Security", "Missing Rate-Limit Headers on Auth / OTP / Withdrawal API", "MEDIUM", "wallet_no_rate_limit", "# Add per-IP + per-account rate limits and return X-RateLimit-* / Retry-After headers."),
-    ("Auth, Session & Token Security", "JWT Algorithm / Expiry Hygiene Gap on Session Token", "HIGH", "wallet_jwt_hygiene", "# Reject alg=none, pin RS256/ES256, enforce short exp and server-side revocation."),
-    ("API & GraphQL Deep Checks", "Exposed Swagger / OpenAPI Reveals Wallet Transaction Schema", "MEDIUM", "wallet_openapi_schema", "# Disable /docs and /openapi.json in production or protect them behind admin SSO."),
-    ("FinTech & Business Logic", "Game Result / Bonus Endpoint Accepts Unauthenticated Payload", "CRITICAL", "game_logic_authz", "# Validate session, game round signature and server-side result state before crediting rewards."),
-    ("FinTech & Business Logic", "Withdrawal Amount / Currency Trusted From Client Payload", "HIGH", "wallet_payload_tamper", "# Recompute amount, fee and currency server-side from the ledger; never trust client totals."),
-    ("FinTech & Business Logic", "Financial API Inventory & Money-Flow Audit Coverage", "INFO", "wallet_inventory_audit", "# Keep wallet endpoint inventory and re-run the unified audit after every release."),
+    ("API & GraphQL Deep Checks", "Exposed Swagger / OpenAPI / GraphQL Reveals Wallet or Game Mutation Schema", "MEDIUM", "wallet_openapi_schema", "# Disable /docs, /openapi.json and GraphQL introspection in production or protect them behind admin SSO."),
+    ("Auth, Session & Token Security", "Weak or Unverified JWT / Session Token Handling", "HIGH", "wallet_jwt_hygiene", "# Reject alg=none, pin RS256/ES256, enforce short exp, issuer/audience checks and server-side revocation."),
+    ("Mobile Binary Deep Checks", "Unprotected Exported Components / Deep Links Triggering Payment or Reward Flows", "HIGH", "wallet_exported_components", "<!-- android:exported=\"false\" + signature permission on money components; validate every deep-link parameter -->"),
+    ("Mobile Binary Deep Checks", "Debuggable App or ADB Backup Enabled (Wallet / Session Storage Exposure)", "MEDIUM", "wallet_debug_backup", "# Set android:debuggable=\"false\" and android:allowBackup=\"false\" with dataExtractionRules in release builds."),
+    ("FinTech & Business Logic", "Missing Anti-Replay / Idempotency Headers on Transaction or Reward Endpoints", "MEDIUM", "wallet_no_antireplay", "# Require Idempotency-Key / signed nonce + timestamp on every transaction and reward mutation; reject duplicates server-side."),
 ]
 
 CATALOG_DEEP: list[dict] = [

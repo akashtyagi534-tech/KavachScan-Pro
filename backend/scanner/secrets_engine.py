@@ -113,6 +113,25 @@ def scan_text_for_secrets(text: str, source_name: str) -> list[dict]:
         for secret_type, pattern, severity in SECRET_PATTERNS:
             for match in re.finditer(pattern, line):
                 raw = match.group(0)
+                if secret_type in ("Razorpay Live Key", "Razorpay Test Key", "Stripe Live Secret Key"):
+                    # Real gateway keys are random alphanumerics that always carry
+                    # digits; a concatenated SDK symbol (e.g. rzp_live_getIntrinsicSize)
+                    # is a string-table artifact, not a credential.
+                    suffix = raw.split("_", 2)[-1]
+                    if not any(ch.isdigit() for ch in suffix):
+                        continue
+                if secret_type == "Firebase Realtime DB URL":
+                    try:
+                        fb_host = (urlparse(raw).hostname or "").lower()
+                    except Exception:
+                        fb_host = ""
+                    label = fb_host.split(".")[0] if fb_host else ""
+                    if (
+                        not label
+                        or label.startswith(("your-", "your_", "example", "sample", "test", "demo", "my-app", "xxx"))
+                        or label in {"app", "project", "firebase", "myproject", "my-project"}
+                    ):
+                        continue
                 if secret_type in ("Hardcoded Password / Secret", "Hardcoded Authorization Header"):
                     inner = (match.group(1) if match.groups() else raw).strip()
                     low_in = inner.lower()

@@ -118,6 +118,48 @@ AUTO_EXTRACT_IGNORE_SUFFIXES = ANALYTICS_SUFFIXES + (
     "npmjs.com",
     "pub.dev",
     "maven.org",
+    "tensorflow.org",
+    "googlesource.com",
+    "google.com",
+    "google.dev",
+    "golang.org",
+    "python.org",
+    "nodejs.org",
+    "rust-lang.org",
+    "openssl.org",
+    "bouncycastle.org",
+    "oracle.com",
+    "microsoft.com",
+    "apple.com",
+    "adobe.com",
+    "ietf.org",
+    "rfc-editor.org",
+    "iana.org",
+    "creativecommons.org",
+    "gnu.org",
+    "kernel.org",
+    "amazon.com",
+    "s3.amazonaws.com",
+    "cloud.google.com",
+    "readthedocs.io",
+    "gitbook.io",
+    "medium.com",
+    "dev.to",
+    "client-site.com",
+    "target-webapp.com",
+    "yourdomain.com",
+    "your-domain.com",
+    "domain.com",
+    "test.com",
+    "site.com",
+    "website.com",
+    "company.com",
+    "acme.com",
+    "localhost",
+    "127.0.0.1",
+    "example",
+    "test",
+    "invalid",
 )
 
 WALLET_SEGMENTS = (
@@ -204,45 +246,55 @@ WALLET_RULES: dict[str, dict] = {
         "fix": "# Add per-IP + per-account limits and return X-RateLimit-* / Retry-After headers.",
         "check_id": "CHK-1025",
     },
-    "wallet_jwt_hygiene": {
-        "title_en": "JWT Algorithm / Expiry Hygiene Gap on Session Token",
-        "title_hi": "Session JWT mein algorithm ya expiry hygiene gap mila",
-        "category": "Auth, Session & Token Security",
-        "severity": "High",
-        "risk_en": "alg=none or non-expiring tokens can be replayed to withdraw funds long after logout.",
-        "risk_hi": "alg=none ya non-expiring token replay karke logout ke baad bhi wallet access ho sakta hai.",
-        "fix": "# Reject alg=none, pin RS256/ES256, enforce short exp and server-side revocation.",
-        "check_id": "CHK-1026",
-    },
     "wallet_openapi_schema": {
-        "title_en": "Exposed Swagger / OpenAPI Reveals Wallet Transaction Schema",
-        "title_hi": "Swagger / OpenAPI docs wallet transaction schema expose kar rahe hain",
+        "title_en": "Exposed Swagger / OpenAPI / GraphQL Reveals Wallet or Game Mutation Schema",
+        "title_hi": "Swagger / OpenAPI / GraphQL docs wallet ya game mutation schema expose kar rahe hain",
         "category": "API & GraphQL Deep Checks",
         "severity": "Medium",
-        "risk_en": "Public API docs hand attackers the exact wallet and bonus parameter names.",
-        "risk_hi": "Public docs se attacker ko wallet aur bonus parameters ke exact naam mil jaate hain.",
-        "fix": "# Disable /docs and /openapi.json in production or protect them behind admin SSO.",
+        "risk_en": "Public API docs hand attackers the exact wallet, bonus and result-mutation parameter names.",
+        "risk_hi": "Public docs se attacker ko wallet, bonus aur result-mutation parameters ke exact naam mil jaate hain.",
+        "fix": "# Disable /docs, /openapi.json and GraphQL introspection in production or protect them behind admin SSO.",
+        "check_id": "CHK-1026",
+    },
+    "wallet_jwt_hygiene": {
+        "title_en": "Weak or Unverified JWT / Session Token Handling",
+        "title_hi": "JWT / session token handling weak ya unverified mila",
+        "category": "Auth, Session & Token Security",
+        "severity": "High",
+        "risk_en": "alg=none, missing exp or unverified tokens can be replayed to withdraw funds after logout.",
+        "risk_hi": "alg=none, missing exp ya unverified token replay karke logout ke baad bhi wallet access ho sakta hai.",
+        "fix": "# Reject alg=none, pin RS256/ES256, enforce short exp, issuer/audience checks and server-side revocation.",
         "check_id": "CHK-1027",
     },
-    "game_logic_authz": {
-        "title_en": "Game Result / Bonus Endpoint Accepts Unauthenticated Payload",
-        "title_hi": "Game result / bonus endpoint bina auth ke payload accept kar raha hai",
-        "category": "FinTech & Business Logic",
-        "severity": "Critical",
-        "risk_en": "Attackers can claim rewards or forge results without a valid game session.",
-        "risk_hi": "Bina valid game session ke attacker reward claim ya result forge kar sakta hai.",
-        "fix": "# Validate session, game-round signature and server-side result state before crediting rewards.",
+    "wallet_exported_components": {
+        "title_en": "Unprotected Exported Components / Deep Links Triggering Payment or Reward Flows",
+        "title_hi": "Exported Android components / deep links se payment ya reward flow trigger ho sakta hai",
+        "category": "Mobile Binary Deep Checks",
+        "severity": "High",
+        "risk_en": "Another installed app can invoke exported activities/services or deep links to trigger reward or payment intents without permission.",
+        "risk_hi": "Phone par installed koi bhi dusra app exported activity/service ya deep link se reward/payment intent trigger kar sakta hai.",
+        "fix": "# Set android:exported=\"false\" + signature permission on money-related components and validate every deep-link parameter.",
         "check_id": "CHK-1028",
     },
-    "wallet_payload_tamper": {
-        "title_en": "Withdrawal Amount / Currency Trusted From Client Payload",
-        "title_hi": "Withdrawal amount / currency client payload se trust ho raha hai",
-        "category": "FinTech & Business Logic",
-        "severity": "High",
-        "risk_en": "Client-supplied amount or currency fields can be tampered to over-credit a wallet.",
-        "risk_hi": "Client se aaya amount/currency badal kar wallet over-credit ya currency swap ho sakta hai.",
-        "fix": "# Recompute amount, fee and currency server-side from the ledger; never trust client totals.",
+    "wallet_debug_backup": {
+        "title_en": "Debuggable App or ADB Backup Enabled (Wallet / Session Storage Exposure)",
+        "title_hi": "Debuggable app ya ADB backup ON hai (wallet / session storage expose)",
+        "category": "Mobile Binary Deep Checks",
+        "severity": "Medium",
+        "risk_en": "adb backup or run-as can dump local SQLite/SharedPreferences containing wallet and session tokens.",
+        "risk_hi": "adb backup ya run-as se local SQLite/SharedPreferences dump hokar wallet aur session tokens leak ho sakte hain.",
+        "fix": "# Set android:debuggable=\"false\" and android:allowBackup=\"false\" with dataExtractionRules in release builds.",
         "check_id": "CHK-1029",
+    },
+    "wallet_no_antireplay": {
+        "title_en": "Missing Anti-Replay / Idempotency Headers on Transaction or Reward Endpoints",
+        "title_hi": "Transaction / reward endpoints par anti-replay ya idempotency headers nahi mile",
+        "category": "FinTech & Business Logic",
+        "severity": "Medium",
+        "risk_en": "Without an idempotency key or replay guard, a captured transaction or reward request can be re-submitted multiple times.",
+        "risk_hi": "Idempotency key ya replay guard na hone se captured transaction/reward request ko baar-baar replay kiya ja sakta hai.",
+        "fix": "# Require Idempotency-Key / signed nonce + timestamp on every transaction and reward mutation; reject duplicates server-side.",
+        "check_id": "CHK-1030",
     },
 }
 
@@ -417,11 +469,6 @@ def _jwt_hygiene_flags(text: str) -> set[str]:
     return flags
 
 
-def _schema_mentions_money(openapi_text: str) -> bool:
-    low = (openapi_text or "").lower()
-    return any(word in low for word in ('"amount"', '"currency"', '"balance"', '"withdraw"'))
-
-
 async def _probe_origin(
     entry: dict,
 ) -> dict:
@@ -432,6 +479,8 @@ async def _probe_origin(
     money_flow: list[dict] = []
     openapi_urls: list[str] = []
     jwt_texts: list[str] = []
+    write_probe_seen = False
+    idempotency_seen = False
 
     headers = {
         "User-Agent": "KavachScan-Authorized-Audit/4.7 (+defensive-read-only)",
@@ -473,6 +522,9 @@ async def _probe_origin(
                     cors = True
                 if money and acao.strip() == "*":
                     flags.add("wallet_cors_wildcard")
+                opt_allow = str(opt_resp.headers.get("access-control-allow-headers") or "").lower()
+                if "idempotency" in opt_allow or "x-request-id" in opt_allow:
+                    idempotency_seen = True
 
             # Read-only routes use GET so response bodies can be inspected;
             # write-like routes are only ever touched with HEAD.
@@ -509,12 +561,10 @@ async def _probe_origin(
             if money and status in (200, 201, 202, 203):
                 json_like = "json" in ctype or body.strip().startswith(("{", "["))
                 wallet_like = any(seg in low for seg in ("wallet", "balance", "withdraw", "withdrawal", "payout"))
-                game_like = any(seg in low for seg in ("game", "result", "bonus", "reward", "bet", "spin"))
                 if _body_has_marker(body) or (json_like and wallet_like and len(body.strip()) > 2):
-                    if game_like and not wallet_like:
-                        flags.add("game_logic_authz")
-                    else:
-                        flags.add("wallet_auth_gate")
+                    # CHK-1021 covers every money-flow read surface, including
+                    # game result / bonus routes that answer without a session.
+                    flags.add("wallet_auth_gate")
                     money_flow.append(
                         {
                             "path": path,
@@ -523,6 +573,12 @@ async def _probe_origin(
                             "evidence": f"{path} -> HTTP {status} ({ctype.split(';')[0] or 'unknown'})",
                         }
                     )
+
+            if write_like and status not in (404, 410, 501):
+                write_probe_seen = True
+                resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
+                if any("idempotency" in k or k == "x-request-id" for k in resp_headers):
+                    idempotency_seen = True
 
             if (auth or "withdraw" in low) and status in (200, 401, 403, 429):
                 if status != 429 and not probe["rate_limit_present"]:
@@ -548,8 +604,6 @@ async def _probe_origin(
             if wallet_paths:
                 openapi_urls.append(origin + doc_path)
                 flags.add("wallet_openapi_schema")
-                if _schema_mentions_money(body):
-                    flags.add("wallet_payload_tamper")
                 break
 
         # JWT hygiene from observed HTML / JS / JSON (never logs raw tokens).
@@ -562,6 +616,11 @@ async def _probe_origin(
     has_money_surface = any(
         seg in sample_low for seg in MONEY_FLOW_SEGMENTS + AUTH_SEGMENTS
     ) or bool(money_flow)
+
+    # CHK-1030 — a live transaction/reward route exists but neither OPTIONS nor
+    # the response advertises any idempotency/replay guard.
+    if has_money_surface and write_probe_seen and not idempotency_seen:
+        flags.add("wallet_no_antireplay")
 
     return {
         "origin": origin,
@@ -743,7 +802,7 @@ def _wallet_status(
     else:
         risk = "LOW" if origins else "NOT_APPLICABLE"
 
-    if critical or any(r in flags for r in ("wallet_payload_tamper", "wallet_auth_gate", "game_logic_authz")):
+    if critical or "wallet_auth_gate" in flags:
         verdict_en = (
             "Wallet / game-logic risk: YES — an attacker may replay or intercept a token and "
             "read wallet data, forge game results or tamper client-supplied amount fields. "
@@ -814,12 +873,15 @@ def _wallet_findings(flags: set[str], wallet_status: dict, origins: list[dict]) 
         elif rule == "wallet_openapi_schema":
             location = (wallet_status.get("openapi_urls") or [first_origin])[0]
             evidence = "Public OpenAPI/Swagger document exposes wallet paths"
-        elif rule == "wallet_payload_tamper":
-            location = (wallet_status.get("openapi_urls") or [first_origin])[0]
-            evidence = "OpenAPI schema references amount/currency/balance fields without a server-side trust note"
-        elif rule == "game_logic_authz":
+        elif rule == "wallet_exported_components":
+            location = "APK -> AndroidManifest.xml"
+            evidence = "Unprotected exported components / deep links present in a wallet-enabled APK"
+        elif rule == "wallet_debug_backup":
+            location = "APK -> AndroidManifest.xml"
+            evidence = "android:debuggable=true or android:allowBackup=true with wallet/session storage"
+        elif rule == "wallet_no_antireplay":
             location = str((evidence_base[0] if evidence_base else {}).get("path") or first_origin)
-            evidence = "Game result/bonus route answered a safe unauthenticated read probe"
+            evidence = "Live transaction/reward route advertised no Idempotency-Key or replay guard"
         elif rule == "wallet_auth_gate":
             location = str((evidence_base[0] if evidence_base else {}).get("path") or first_origin)
             evidence = str((evidence_base[0] if evidence_base else {}).get("evidence") or "Wallet route answered without a bearer token")
@@ -1181,6 +1243,12 @@ async def run_unified_apk_and_server_audit(
         rev = xray.get("reverse_engineering") or {}
         if rev.get("dex_files") and rev.get("ssl_pinning_present") is False:
             flags.add("wallet_no_pinning")
+        # CHK-1028 / CHK-1029 — exported components and debuggable/ADB-backup
+        # only become wallet risk when the app actually talks to money APIs.
+        if "exported components" in app_flag_text:
+            flags.add("wallet_exported_components")
+        if "debuggable=true" in app_flag_text or "allowbackup=true" in app_flag_text:
+            flags.add("wallet_debug_backup")
 
     wallet = _wallet_status(flags, {}, probe_results, origins)
     wallet_findings = _wallet_findings(flags, wallet, origins)
