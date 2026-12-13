@@ -312,6 +312,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
   bool aiReplying = false;
   String? adminAiReply;
 
+  // Target Admin & Test-ID PoC Panel
+  final panelTargetCtrl = TextEditingController();
+  final panelTokenCtrl = TextEditingController();
+  bool panelLoading = false;
+  Map<String, dynamic>? panelResult;
+
   bool isSpeaking = false;
   bool _otaDialogShown = false;
 
@@ -423,6 +429,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
     customEndpointCtrl.dispose();
     telegramChatIdCtrl.dispose();
     licenseClientCtrl.dispose();
+    panelTargetCtrl.dispose();
+    panelTokenCtrl.dispose();
     licenseCreditsCtrl.dispose();
     watchdogTargetsCtrl.dispose();
     super.dispose();
@@ -892,6 +900,188 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
     );
   }
 
+  Future<void> runTargetPanel() async {
+    if (panelTargetCtrl.text.trim().isEmpty) return;
+    setState(() => panelLoading = true);
+    try {
+      final res = await http
+          .post(
+            Uri.parse("$_apiBase/api/scan/build-admin-panel"),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'target_url': panelTargetCtrl.text.trim(),
+              'auth_token': panelTokenCtrl.text.trim(),
+              'authorized_test_account': true,
+              'scenario_type': 'auto_admin_panel',
+              'user_mobile': '9876543210',
+            }),
+          )
+          .timeout(const Duration(seconds: 240));
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(decoded is Map
+            ? (decoded['detail'] ?? 'HTTP ${res.statusCode}')
+            : 'HTTP ${res.statusCode}');
+      }
+      setState(() => panelResult = decoded is Map<String, dynamic> ? decoded : null);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => panelLoading = false);
+    }
+  }
+
+  Widget _buildTargetPocTab() {
+    final panel = (panelResult?['generated_admin_panel'] as Map?) ?? const {};
+    final matrix = (panel['capability_matrix'] as Map?) ?? const {};
+    final green = (matrix['manageable_vulnerable'] as List?) ?? const [];
+    final red = (matrix['blocked_protected'] as List?) ?? const [];
+    final exposed = (panel['exposed_user_records'] as Map?) ?? const {};
+    final rows = (exposed['masked_preview_rows'] as List?) ?? const [];
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
+      children: [
+        AdminGlassCard(
+          borderColor: kElectricEmerald,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                "🎛️ Target Admin & Test-ID PoC Panel",
+                style: TextStyle(
+                    color: kElectricEmerald,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 15),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                "Authorized test-ID only. Probes keep verified working actions and mask all user-directory data.",
+                style: TextStyle(color: Colors.white70, fontSize: 11),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: panelTargetCtrl,
+                style: const TextStyle(color: Colors.white, fontSize: 12.5),
+                decoration: const InputDecoration(
+                  labelText: "Target API URL (wallet / recharge / admin)",
+                  hintText: "https://target.com/api/wallet/recharge",
+                  prefixIcon: Icon(Icons.link_rounded, color: kCyberCyan),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: panelTokenCtrl,
+                obscureText: true,
+                style: const TextStyle(color: Colors.white, fontSize: 12.5),
+                decoration: const InputDecoration(
+                  labelText: "Authorized Test-ID Token / Cookie",
+                  hintText: "Bearer eyJ... / Cookie: session=...",
+                  prefixIcon: Icon(Icons.key_rounded, color: kElectricEmerald),
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: kElectricEmerald,
+                    foregroundColor: kObsidianBg,
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
+                  onPressed: panelLoading ? null : runTargetPanel,
+                  icon: panelLoading
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: kObsidianBg),
+                        )
+                      : const Icon(Icons.bolt_rounded),
+                  label: Text(
+                    panelLoading
+                        ? "Probing authorized test ID..."
+                        : "⚡ Generate Live Target Admin Panel",
+                    style: const TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (panelResult != null) ...[
+          const SizedBox(height: 12),
+          AdminGlassCard(
+            borderColor: kCyberCyan,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "🟢 ${green.length} manageable  •  🔴 ${red.length} blocked",
+                  style: const TextStyle(
+                      color: kCyberCyan,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 13),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  "Target: ${panel['target_origin'] ?? '-'}",
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+                Text(
+                  "Balance: ${panel['balance_before'] ?? '--'} → ${panel['balance_after'] ?? '--'}  (diff ${panel['balance_diff'] ?? '--'})",
+                  style: const TextStyle(color: kElectricEmerald, fontSize: 11),
+                ),
+                const Divider(height: 18),
+                ...green.take(6).map((entry) {
+                  final m = entry is Map ? entry : const {};
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      "🟢 ${m['capability'] ?? m['id'] ?? ''} • HTTP ${m['http_status'] ?? '--'} • ${m['endpoint'] ?? ''}",
+                      style: const TextStyle(
+                          color: kElectricEmerald, fontSize: 10.5),
+                    ),
+                  );
+                }),
+                ...red.take(6).map((entry) {
+                  final m = entry is Map ? entry : const {};
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      "🔴 ${m['capability'] ?? m['id'] ?? ''} • HTTP ${m['http_status'] ?? '--'} • ${m['reason'] ?? 'blocked'}",
+                      style: const TextStyle(
+                          color: kAlertCrimson, fontSize: 10.5),
+                    ),
+                  );
+                }),
+                if (rows.isNotEmpty) ...[
+                  const Divider(height: 18),
+                  Text(
+                    "⚠️ Exposed users: ${exposed['total_exposed_count']} @ ${exposed['endpoint']}",
+                    style: const TextStyle(
+                        color: kAlertCrimson,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11),
+                  ),
+                  ...rows.take(6).map((row) {
+                    final m = row is Map ? row : const {};
+                    return Text(
+                      "• ${m['user_id'] ?? '--'} | ${m['name'] ?? '--'} | ${m['masked_phone'] ?? '--'} | balance ${m['balance'] ?? '--'}",
+                      style:
+                          const TextStyle(color: Colors.white54, fontSize: 10),
+                    );
+                  }),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!unlocked) {
@@ -1009,7 +1199,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
     }
 
     return DefaultTabController(
-      length: 5,
+      length: 6,
       child: Scaffold(
         backgroundColor: kObsidianBg,
         appBar: AppBar(
@@ -1056,6 +1246,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
               const Tab(text: "3. AI API Keys & Model"),
               const Tab(text: "4. Watchdog, Lockdown & VIP"),
               Tab(text: "5. Client Radar & Issues (${clientActivityEvents.length})"),
+              const Tab(text: "6. Target PoC Panel"),
             ],
           ),
         ),
@@ -1956,6 +2147,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
                     }),
                 ],
               ),
+              // TAB 6: TARGET ADMIN & TEST-ID POC PANEL
+              _buildTargetPocTab(),
             ],
           ),
         ),

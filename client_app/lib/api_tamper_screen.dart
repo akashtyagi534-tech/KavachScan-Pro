@@ -67,6 +67,9 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   String apkName = '';
   String apkPath = '';
   String? apkTokenHint;
+  String scenarioType = 'full_capability_matrix';
+  bool panelLoading = false;
+  List<String> extractedEndpoints = [];
 
   bool get hi => widget.isHindi;
 
@@ -286,8 +289,159 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
         : 'Session auto-filled. Now run the ₹10 → ₹500 check.');
   }
 
-  Future<void> _extractSurface() async {
-    if (apkBytes == null) return;
+  void _quickAmount(int amount) {
+    setState(() {
+      originalCtrl.text = '0';
+      tamperedCtrl.text = amount.toString();
+      payloadCtrl.text = '{"amount": $amount}';
+    });
+  }
+
+  void _applyScenario(String key) {
+    setState(() {
+      scenarioType = key;
+      if (key == 'balance_tamper') {
+        originalCtrl.text = '0';
+        tamperedCtrl.text = '10';
+        payloadCtrl.text = '{"amount": 10}';
+      } else if (key == 'game_result_tamper') {
+        payloadCtrl.text =
+            '{"result": "win", "win": true, "status": "won", "score": 9999, "amount": 10}';
+      } else if (key == 'voucher_bonus_tamper') {
+        payloadCtrl.text = '{"voucher_code": "TEST10", "amount": 10}';
+      } else if (key == 'admin_privilege_check') {
+        payloadCtrl.text = '{"role": "admin", "is_admin": true}';
+      } else {
+        scenarioType = 'full_capability_matrix';
+      }
+    });
+  }
+
+  Widget _scenarioSelector() {
+    final items = [
+      {'key': 'balance_tamper', 'label': '💰 ₹1 / ₹10 Balance'},
+      {'key': 'game_result_tamper', 'label': '🎮 Win / Loss'},
+      {'key': 'voucher_bonus_tamper', 'label': '🎁 Voucher Replay'},
+      {'key': 'admin_privilege_check', 'label': '🛡️ Admin Check'},
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _label(hi ? 'Scenario Selector' : 'Scenario Selector'),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: items.map((item) {
+            final key = item['key']!;
+            final selected = scenarioType == key;
+            return ChoiceChip(
+              label: Text(item['label']!, style: const TextStyle(fontSize: 10.5)),
+              selected: selected,
+              selectedColor: kElectricEmerald,
+              backgroundColor: kGlassSurface,
+              labelStyle: TextStyle(
+                color: selected ? kObsidianBg : Colors.white70,
+                fontWeight: FontWeight.w800,
+              ),
+              onSelected: (_) => _applyScenario(key),
+            );
+          }).toList(),
+        ),
+        if (scenarioType == 'balance_tamper') ...[
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            children: [1, 10, 500]
+                .map((amount) => ActionChip(
+                      label: Text('+₹$amount', style: const TextStyle(fontSize: 10.5)),
+                      backgroundColor: kGlassSurface,
+                      side: BorderSide(color: kAlertOrange.withOpacity(0.5)),
+                      onPressed: () => _quickAmount(amount),
+                    ))
+                .toList(),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _generateAdminPanel() async {
+    if (targetCtrl.text.trim().isEmpty) {
+      _snack(hi ? 'Pehle target URL daalo.' : 'Enter a target URL first.', isError: true);
+      return;
+    }
+    setState(() {
+      panelLoading = true;
+      errorMsg = null;
+    });
+    try {
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/scan/build-admin-panel'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'target_url': targetCtrl.text.trim(),
+              'balance_check_url': balanceCtrl.text.trim(),
+              'auth_token': tokenCtrl.text.trim(),
+              'discovered_endpoints': extractedEndpoints,
+              'authorized_test_account': true,
+              'scenario_type': 'auto_admin_panel',
+              'user_mobile': '9876543210',
+            }),
+          )
+          .timeout(const Duration(seconds: 240));
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(decoded is Map ? (decoded['detail'] ?? 'HTTP ${res.statusCode}') : 'HTTP ${res.statusCode}');
+      }
+      if (!mounted) return;
+      final panel = decoded['generated_admin_panel'];
+      final merged = <String, dynamic>{...Map<String, dynamic>.from(decoded)};
+      if (panel is Map) {
+        final panelMap = Map<String, dynamic>.from(panel);
+        final actions = (panelMap['active_panel_actions'] as List?) ?? const [];
+        merged['generated_admin_panel'] = panelMap;
+        merged['capability_matrix'] = panelMap['capability_matrix'];
+        merged['exposed_user_records'] = panelMap['exposed_user_records'];
+        merged['active_panel_actions'] = actions;
+        merged['before_balance'] = panelMap['balance_before'];
+        merged['after_balance'] = panelMap['balance_after'];
+        merged['diff_balance'] = panelMap['balance_diff'];
+        merged['verdict'] = actions.isNotEmpty ? 'VULNERABLE_AMOUNT_CREDITED' : 'PROTECTED_REJECTED';
+        merged['token_verdict'] = 'ADMIN_PANEL_MATRIX';
+        merged['proof_summary_en'] = panelMap['summary_en'];
+        merged['proof_summary_hi'] = panelMap['summary_hi'];
+        merged['server_fix'] = panelMap['server_fix_en'];
+      }
+      setState(() => result = merged);
+      _snack(hi ? 'Target Admin Panel generate ho gaya.' : 'Target admin panel generated.');
+    } catch (e) {
+      if (mounted) {
+        setState(() => errorMsg = e.toString().replaceAll('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => panelLoading = false);
+    }
+  }
+
+  Future<void> _downloadPocBundle() async {
+    final scanId = result?['scan_id'];
+    if (scanId == null) return;
+    try {
+      final res = await http
+          .get(Uri.parse('${widget.apiBase}/api/report/poc-bundle/$scanId'))
+          .timeout(const Duration(seconds: 90));
+      if (res.statusCode != 200) throw Exception('PoC bundle HTTP ${res.statusCode}');
+      final dir = await getTemporaryDirectory();
+      final path = '${dir.path}/kavachscan-poc-bundle-$scanId.json';
+      await File(path).writeAsBytes(res.bodyBytes);
+      await OpenFilex.open(path);
+    } catch (e) {
+      _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    }
+  }
+
+  Future<void> _extractSurface() async {    if (apkBytes == null) return;
     setState(() => extracting = true);
     try {
       final req = http.MultipartRequest(
@@ -331,6 +485,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
       final chosenTarget = target;
       final chosenBalance = balance;
       setState(() {
+        extractedEndpoints = endpoints.map((e) => e.toString()).toList();
         if (chosenTarget != null) targetCtrl.text = chosenTarget;
         if (chosenBalance != null) balanceCtrl.text = chosenBalance;
         apkTokenHint = tokens.isNotEmpty ? tokens.first.toString() : null;
@@ -426,6 +581,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           'original_amount': original.toString(),
           'tampered_amount': tampered.toString(),
           'authorized_test_account': 'true',
+          'scenario_type': scenarioType,
           if (payload != null) 'sample_payload': jsonEncode(payload),
         });
         req.files.add(http.MultipartFile.fromBytes(
@@ -449,6 +605,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                 'tampered_amount': tampered,
                 'sample_payload': payload,
                 'authorized_test_account': true,
+                'scenario_type': scenarioType,
               }),
             )
             .timeout(const Duration(seconds: 120));
@@ -593,6 +750,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          _scenarioSelector(),
+          const SizedBox(height: 12),
           _apkPickerSection(),
           const SizedBox(height: 12),
           _label(hi ? 'Transaction / Add-Money / Claim Endpoint URL' : 'Transaction / Add-Money / Claim Endpoint URL'),
@@ -740,6 +899,29 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
             ),
           ),
         ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: panelLoading ? null : _generateAdminPanel,
+            icon: panelLoading
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: kElectricEmerald),
+                  )
+                : const Icon(Icons.admin_panel_settings_rounded, size: 17),
+            label: Text(
+              hi ? '⚡ Generate Live Target Admin Panel' : '⚡ Generate Live Target Admin Panel',
+              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
+            ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: kElectricEmerald,
+              side: const BorderSide(color: kElectricEmerald),
+              padding: const EdgeInsets.symmetric(vertical: 10),
+            ),
+          ),
+        ),
         if (apkBytes != null) ...[
           const SizedBox(height: 8),
           Container(
@@ -865,10 +1047,14 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     final tokenAccepted = algNone['accepted'] == true ||
         badSig['accepted'] == true ||
         stripped['accepted'] == true;
-    final accent = (vulnerable || tokenAccepted)
+    final matrixRaw = data['capability_matrix'];
+    final matrixGreen = matrixRaw is Map &&
+        ((matrixRaw['manageable_vulnerable'] as List?)?.isNotEmpty ?? false);
+    final overallVulnerable = vulnerable || tokenAccepted || matrixGreen;
+    final accent = overallVulnerable
         ? kAlertCrimson
         : (partial ? kAlertOrange : kElectricEmerald);
-    final banner = (vulnerable || tokenAccepted)
+    final banner = overallVulnerable
         ? (hi
             ? '🚨 VULNERABLE — Token Accepted / ₹500 Added!'
             : '🚨 VULNERABLE — token accepted / ₹500 added!')
@@ -970,6 +1156,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                 'Token: ${data['token_masked'] ?? '(none)'}  •  Engine: ${data['engine'] ?? 'rule-based'}',
                 style: const TextStyle(color: Colors.white38, fontSize: 10.5),
               ),
+              const SizedBox(height: 8),
+              _matrixSection(data),
             ],
           ),
         ),
@@ -1009,8 +1197,132 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
             ),
           ],
         ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: result?['scan_id'] == null ? null : _downloadPocBundle,
+            icon: const Icon(Icons.download_rounded, size: 16),
+            label: const Text(
+              '📄 Download PoC Bundle (JSON)',
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+            ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: kAlertOrange,
+              side: const BorderSide(color: kAlertOrange),
+            ),
+          ),
+        ),
       ],
     );
+  }
+
+  Widget _matrixHeader(String text, Color color) => Padding(
+        padding: const EdgeInsets.only(top: 8, bottom: 4),
+        child: Text(
+          text,
+          style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w900),
+        ),
+      );
+
+  Widget _matrixRow(Map<String, dynamic> item, Color color, bool green) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.10),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withOpacity(0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${green ? '🟢' : '🔴'} ${item['capability'] ?? item['id'] ?? ''}',
+            style: TextStyle(color: color, fontSize: 10.5, fontWeight: FontWeight.w800),
+          ),
+          Text(
+            'HTTP ${item['http_status'] ?? '--'}'
+            '${green ? ' • before ${item['before'] ?? '--'} → after ${item['after'] ?? '--'}' : ' • ${item['reason'] ?? 'blocked'}'}'
+            '${(item['endpoint'] ?? '').toString().isNotEmpty ? ' • ${item['endpoint']}' : ''}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: Colors.white54, fontSize: 9.5),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _matrixSection(Map<String, dynamic> data) {
+    final children = <Widget>[];
+    final matrixRaw = data['capability_matrix'];
+    if (matrixRaw is Map) {
+      final green = (matrixRaw['manageable_vulnerable'] as List?) ?? const [];
+      final red = (matrixRaw['blocked_protected'] as List?) ?? const [];
+      if (green.isNotEmpty) {
+        children.add(_matrixHeader('🟢 MANAGEABLE / VULNERABLE ON TEST ID', kElectricEmerald));
+        for (final item in green.take(8)) {
+          children.add(_matrixRow(item is Map ? Map<String, dynamic>.from(item) : {}, kElectricEmerald, true));
+        }
+      }
+      if (red.isNotEmpty) {
+        children.add(_matrixHeader('🔴 BLOCKED / PROTECTED BY SERVER', kAlertCrimson));
+        for (final item in red.take(8)) {
+          children.add(_matrixRow(item is Map ? Map<String, dynamic>.from(item) : {}, kAlertCrimson, false));
+        }
+      }
+    }
+    final exposedRaw = data['exposed_user_records'];
+    if (exposedRaw is Map && ((exposedRaw['masked_preview_rows'] as List?)?.isNotEmpty ?? false)) {
+      children.add(_matrixHeader('⚠️ Exposed User Data (Read-Only, Masked)', kAlertOrange));
+      children.add(Text(
+        'API: ${exposedRaw['endpoint']}  •  total ${exposedRaw['total_exposed_count']}',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: Colors.white70, fontSize: 9.5),
+      ));
+      for (final row in (exposedRaw['masked_preview_rows'] as List).take(10)) {
+        final m = row is Map ? Map<String, dynamic>.from(row) : <String, dynamic>{};
+        children.add(Text(
+          '• ${m['user_id'] ?? '--'} | ${m['name'] ?? '--'} | ${m['masked_phone'] ?? '--'} | balance ${m['balance'] ?? '--'}',
+          style: const TextStyle(color: Colors.white54, fontSize: 9.5),
+        ));
+      }
+    }
+    final actionsRaw = data['active_panel_actions'];
+    if (actionsRaw is List && actionsRaw.isNotEmpty) {
+      children.add(_matrixHeader('🎛️ Verified Test-ID Actions (Tap to Re-run)', kCyberCyan));
+      for (final action in actionsRaw.take(6)) {
+        final m = action is Map ? Map<String, dynamic>.from(action) : <String, dynamic>{};
+        children.add(GestureDetector(
+          onTap: _generateAdminPanel,
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            decoration: BoxDecoration(
+              color: kCyberCyan.withOpacity(0.10),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: kCyberCyan.withOpacity(0.5)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${m['label'] ?? m['id'] ?? ''}  •  HTTP ${m['http_status'] ?? '--'}'
+                    '${m['verified_diff'] != null ? '  •  diff ${m['verified_diff']}' : ''}',
+                    style: const TextStyle(color: Colors.white70, fontSize: 9.8),
+                  ),
+                ),
+                const Icon(Icons.replay_rounded, size: 14, color: kCyberCyan),
+              ],
+            ),
+          ),
+        ));
+      }
+    }
+    if (children.isEmpty) return const SizedBox.shrink();
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: children);
   }
 
   Widget _metric(String label, String value, Color accent) {

@@ -297,6 +297,81 @@ def generate_executive_pdf(
             for line_no, fix_line in enumerate(_safe(fix, 700).splitlines()[:8], start=1):
                 w.line(f"  Fix {line_no}: {fix_line}", size=7.6, color=colors.HexColor("#1E293B"))
 
+        panel = poc.get("admin_panel") or {}
+        if panel:
+            w.heading("Target Admin & Exposure Panel (Authorized Test ID)", EMERALD)
+            w.line(
+                "Target: {}  |  Panel ready: {}  |  Active actions: {}  |  Blocked probes: {}".format(
+                    _safe(panel.get("target_origin") or "-", 120),
+                    "YES" if panel.get("panel_ready") else "NO",
+                    len(panel.get("active_panel_actions") or []),
+                    _safe(panel.get("skipped_blocked_count"), 12),
+                ),
+                size=8,
+                color=SLATE,
+            )
+            w.line(
+                "Balance: {} -> {}  (diff {})   |   Token: {}".format(
+                    _safe(panel.get("balance_before"), 24),
+                    _safe(panel.get("balance_after"), 24),
+                    _safe(panel.get("balance_diff"), 24),
+                    _safe(panel.get("token_masked") or "(none)", 24),
+                ),
+                "Helvetica-Bold",
+                9,
+            )
+            for action in (panel.get("active_panel_actions") or [])[:8]:
+                w.line(
+                    "GREEN [OK] {} -> HTTP {} | before {} -> after {} | {}".format(
+                        _safe(action.get("label"), 80),
+                        _safe(action.get("http_status"), 8),
+                        _safe(action.get("before_balance"), 16),
+                        _safe(action.get("after_balance"), 16),
+                        _safe(action.get("endpoint"), 140),
+                    ),
+                    size=7.8,
+                    color=EMERALD,
+                )
+            exposed = panel.get("exposed_user_records") or {}
+            if exposed.get("masked_preview_rows"):
+                w.line(
+                    "EXPOSED USER API: {} | total exposed: {}".format(
+                        _safe(exposed.get("endpoint"), 150),
+                        _safe(exposed.get("total_exposed_count"), 12),
+                    ),
+                    "Helvetica-Bold",
+                    8,
+                    CRIMSON,
+                )
+                for user_row in (exposed.get("masked_preview_rows") or [])[:10]:
+                    w.line(
+                        "  User: {} | {} | {} | balance {}".format(
+                            _safe(user_row.get("user_id"), 24),
+                            _safe(user_row.get("name"), 24),
+                            _safe(user_row.get("masked_phone"), 20),
+                            _safe(user_row.get("balance"), 20),
+                        ),
+                        size=7.4,
+                        color=colors.HexColor("#1E293B"),
+                    )
+            matrix = panel.get("capability_matrix") or {}
+            for blocked in (matrix.get("blocked_protected") or [])[:8]:
+                w.line(
+                    "RED [BLOCKED] {} -> HTTP {} | {}".format(
+                        _safe(blocked.get("capability"), 80),
+                        _safe(blocked.get("http_status"), 8),
+                        _safe(blocked.get("reason"), 90),
+                    ),
+                    size=7.6,
+                    color=CRIMSON,
+                )
+            w.line(_safe(panel.get("summary_en") or "", 600), size=8.2)
+            w.line(_safe(panel.get("summary_hi") or "", 600), size=8.2, color=SLATE)
+            if panel.get("server_fix_en"):
+                w.line("Panel fix (EN): " + _safe(panel.get("server_fix_en"), 400), size=7.6, color=CYAN)
+            if panel.get("server_fix_hi"):
+                w.line("Panel fix (HI): " + _safe(panel.get("server_fix_hi"), 400), size=7.6, color=SLATE)
+
     # ---- Exposed secrets ----------------------------------------------------
     w.heading("Exposed Secrets & Key Rotation Action Plan", CRIMSON)
     if not exposed_keys:

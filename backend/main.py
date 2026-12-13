@@ -75,6 +75,7 @@ from scanner.watchtower import (
 from scanner.unified_chain_audit import run_unified_apk_and_server_audit
 from scanner.api_tamper_verifier import (
     build_auto_fill_tamper_config,
+    build_dynamic_target_admin_panel,
     extract_apk_api_surface,
     mask_token,
     run_all_in_one_tamper_poc,
@@ -115,7 +116,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "4.9.1"
+APP_VERSION = "4.9.2"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -787,6 +788,21 @@ class TestAccountTamperPayload(BaseModel):
     tampered_amount: float = 500
     sample_payload: dict | None = None
     authorized_test_account: bool = False
+    scenario_type: str = "full_capability_matrix"
+    discovered_endpoints: list[str] = []
+    user_name: str = "Kavach Auditor"
+    user_mobile: str = "9876543210"
+    user_email: str = "user@kavachscan.pro"
+    model: str = ""
+
+
+class BuildAdminPanelPayload(BaseModel):
+    target_url: str = ""
+    balance_check_url: str = ""
+    auth_token: str = ""
+    discovered_endpoints: list[str] = []
+    authorized_test_account: bool = False
+    scenario_type: str = "auto_admin_panel"
     user_name: str = "Kavach Auditor"
     user_mobile: str = "9876543210"
     user_email: str = "user@kavachscan.pro"
@@ -1263,6 +1279,15 @@ _DEFAULT_ADMIN_APK_URL = "https://github.com/akashtyagi534-tech/KavachScan-Pro/r
 # config later) and every installed app renders it on the next live sync.
 DYNAMIC_ACTION_CARDS: list[dict] = [
     {
+        "id": "target_admin_panel",
+        "title": "🎛️ Target Admin Panel (Green/Red)",
+        "subtitle": "Only verified working Test-ID actions plus masked read-only user-data exposure.",
+        "action": "test_account_tamper",
+        "icon": "admin",
+        "color": "#FF2A5F",
+        "enabled": True,
+    },
+    {
         "id": "test_id_login_grabber",
         "title": "🔑 Login Test ID & Auto-Grab Session",
         "subtitle": "In-app WebView login captures bearer token, recharge API + payload and balance API.",
@@ -1512,13 +1537,16 @@ async def app_live_config(request: Request):
             "apk_surface_extractor": True,
             "test_id_session_grabber": True,
             "auto_fill_tamper_config": True,
+            "dynamic_admin_panel": True,
+            "capability_matrix": True,
         },
         "dynamic_modules": [
-            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.1", "enabled": True},
-            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.1", "enabled": True},
-            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.1", "enabled": True},
-            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.1", "enabled": True},
-            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "4.9.1", "enabled": True},
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.2", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.2", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.2", "enabled": True},
+            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.2", "enabled": True},
+            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "4.9.2", "enabled": True},
+            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "4.9.2", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -2525,6 +2553,8 @@ async def test_account_tamper_endpoint(request: Request):
             model=(payload.model or "").strip() or cfg.get("active_ai_model") or "",
             method=payload.method or "POST",
             filename=apk_name,
+            scenario_type=payload.scenario_type or "full_capability_matrix",
+            discovered_endpoints=payload.discovered_endpoints or [],
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -2590,6 +2620,8 @@ async def test_account_tamper_endpoint(request: Request):
             "proof_summary_hi": result.get("proof_summary_hi"),
             "server_fix": result.get("server_fix"),
             "run_id": result.get("run_id"),
+            "admin_panel": result.get("generated_admin_panel") or {},
+            "capability_matrix": result.get("capability_matrix") or {},
         },
     }
 
@@ -2633,6 +2665,199 @@ async def apk_extract_endpoint(file: UploadFile = File(...)):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"APK extraction failed: {exc}")
     return {"ok": True, "static_analysis_only": True, **surface}
+
+
+@app.post("/api/scan/build-admin-panel")
+async def build_admin_panel_endpoint(payload: BuildAdminPanelPayload, request: Request):
+    """v4.9.2 - 1-click dynamic Target Admin & Exposure Panel on an authorized test ID."""
+    check_not_locked_down()
+    if payload.authorized_test_account is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized_test_account=true confirmation is required",
+        )
+    if not (payload.target_url or "").strip():
+        raise HTTPException(status_code=400, detail="target_url is required")
+    check_and_increment_quota(payload.user_mobile)
+
+    try:
+        panel = await build_dynamic_target_admin_panel(
+            target_url=payload.target_url.strip(),
+            balance_check_url=(payload.balance_check_url or "").strip(),
+            auth_token=(payload.auth_token or "").strip(),
+            discovered_endpoints=payload.discovered_endpoints or [],
+            authorized_test_account=True,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Admin panel build failed: {exc}")
+
+    _record_audit_trail(
+        event_type="dynamic_target_admin_panel",
+        run_id=uuid.uuid4().hex,
+        endpoint=panel.get("target_origin", ""),
+        method="PROBE",
+        target_url=panel.get("target_origin", ""),
+        token_masked=panel.get("token_masked", ""),
+        detail=(
+            f"scenario={payload.scenario_type} actions={len(panel.get('active_panel_actions') or [])} "
+            f"exposed={((panel.get('exposed_user_records') or {}).get('total_exposed_count'))} "
+            f"blocked={panel.get('skipped_blocked_count')}"
+        ),
+        source_ip=_client_ip(request),
+    )
+
+    matrix = panel.get("capability_matrix") or {}
+    first_green = (matrix.get("manageable_vulnerable") or [{}])[0]
+    tamper_poc = {
+        "verdict": (
+            "VULNERABLE_AMOUNT_CREDITED"
+            if panel.get("active_panel_actions")
+            else "PROTECTED_REJECTED"
+        ),
+        "verdict_label_en": (
+            "VULNERABLE - active admin/test-ID actions verified"
+            if panel.get("active_panel_actions")
+            else "PROTECTED - no active admin/test-ID action verified"
+        ),
+        "verdict_label_hi": (
+            "VULNERABLE - admin/test-ID actions verified"
+            if panel.get("active_panel_actions")
+            else "PROTECTED - koi active admin/test-ID action verify nahi hua"
+        ),
+        "target_url": panel.get("target_origin"),
+        "balance_check_url": payload.balance_check_url,
+        "method": "PROBE",
+        "original_amount": 1,
+        "tampered_amount": 10,
+        "before_balance": panel.get("balance_before"),
+        "after_balance": panel.get("balance_after"),
+        "final_balance": panel.get("balance_after"),
+        "diff_balance": panel.get("balance_diff"),
+        "token_masked": panel.get("token_masked"),
+        "main_http_status": first_green.get("http_status"),
+        "unauth_status": None,
+        "replay_status": None,
+        "replay_guard_present": False,
+        "idor_applicable": bool((panel.get("exposed_user_records") or {}).get("masked_preview_rows")),
+        "token_verdict": "ADMIN_PANEL_MATRIX",
+        "token_source": "test_id",
+        "alg_none_status": None,
+        "alg_none_accepted": False,
+        "bad_signature_status": None,
+        "bad_signature_accepted": False,
+        "stripped_auth_status": None,
+        "proof_summary_en": panel.get("summary_en"),
+        "proof_summary_hi": panel.get("summary_hi"),
+        "server_fix": panel.get("server_fix_en"),
+        "run_id": uuid.uuid4().hex,
+        "admin_panel": panel,
+    }
+    ai_summary = {
+        "engine": "rule-based (admin panel matrix)",
+        "headline_en": panel.get("summary_en"),
+        "headline_hi": panel.get("summary_hi"),
+        "summary_en": panel.get("summary_en"),
+        "summary_hi": panel.get("summary_hi"),
+        "next_actions": [panel.get("server_fix_en") or ""],
+        "tamper_poc": tamper_poc,
+    }
+    target_name = urlparse(panel.get("target_origin") or payload.target_url).netloc or payload.target_url
+    report = evaluate_and_record(
+        payload.user_name or "Kavach Auditor",
+        payload.user_mobile or "9876543210",
+        payload.user_email or "user@kavachscan.pro",
+        "Authorized Test-ID Admin & Exposure Panel",
+        target_name,
+        panel.get("findings") or [],
+        xray_modules={"tamper_poc": tamper_poc},
+        ai_summary=ai_summary,
+    )
+    _record_telemetry(
+        user_mobile=payload.user_mobile,
+        event_type="dynamic_target_admin_panel",
+        target_name=target_name,
+        ai_reply_summary=str(panel.get("summary_en"))[:180],
+        threat_score=0 if panel.get("active_panel_actions") or panel.get("exposed_user_records") else 100,
+    )
+    return {
+        "ok": True,
+        "generated_admin_panel": panel,
+        "capability_matrix": matrix,
+        "scan_id": report.get("scan_id"),
+        "security_score": report.get("security_score"),
+        "pdf_url": f"/api/report/pdf/{report.get('scan_id')}",
+        "poc_bundle_url": f"/api/report/poc-bundle/{report.get('scan_id')}",
+    }
+
+
+@app.get("/api/report/poc-bundle/{scan_id}")
+async def poc_bundle_by_scan(scan_id: int, format: str = Query("json")):
+    """v4.9.2 - downloadable JSON/HTML PoC proof bundle (no raw tokens or full PII)."""
+    conn = get_db()
+    row = conn.execute("SELECT * FROM scan_history WHERE id = ?", (scan_id,)).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    try:
+        findings = json.loads(row["findings_json"] or "[]")
+    except Exception:
+        findings = []
+    try:
+        ai_summary = json.loads(row["ai_summary_json"] or "{}") if "ai_summary_json" in row.keys() else {}
+    except Exception:
+        ai_summary = {}
+    poc = ai_summary.get("tamper_poc") or {}
+    bundle = {
+        "bundle_version": "4.9.2",
+        "scan_id": scan_id,
+        "target_name": row["target_name"],
+        "target_type": row["target_type"],
+        "security_score": row["security_score"],
+        "created_at": row["created_at"],
+        "verdict": poc.get("verdict"),
+        "verdict_label_en": poc.get("verdict_label_en"),
+        "verdict_label_hi": poc.get("verdict_label_hi"),
+        "before_balance": poc.get("before_balance"),
+        "tampered_amount": poc.get("tampered_amount"),
+        "after_balance": poc.get("after_balance"),
+        "diff_balance": poc.get("diff_balance"),
+        "token_masked": poc.get("token_masked"),
+        "capability_matrix": (
+            (poc.get("admin_panel") or {}).get("capability_matrix")
+            or poc.get("capability_matrix")
+            or {}
+        ),
+        "active_panel_actions": (poc.get("admin_panel") or {}).get("active_panel_actions") or [],
+        "exposed_user_records": (poc.get("admin_panel") or {}).get("exposed_user_records") or {},
+        "proof_summary_en": poc.get("proof_summary_en"),
+        "proof_summary_hi": poc.get("proof_summary_hi"),
+        "server_fix": poc.get("server_fix"),
+        "findings": findings,
+        "disclaimer": "Authorized Test-ID PoC only. Masked evidence; no raw tokens or third-party account data.",
+    }
+    if (format or "").lower() == "html":
+        rows_html = "".join(
+            f"<li><b>{f.get('severity')}</b> - {f.get('title_en')} @ {f.get('exact_location')}</li>"
+            for f in findings[:40]
+        )
+        return HTMLResponse(
+            "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+            f"<title>KavachScan PoC Bundle #{scan_id}</title>"
+            "<style>body{font-family:system-ui,Arial;background:#06090F;color:#E6F1FF;padding:24px}"
+            "h1,h2{color:#00F5A0}li{margin:4px 0;color:#B9CCDE}.card{background:#0B1220;border:1px solid #17324D;"
+            "border-radius:12px;padding:16px;margin:12px 0}code{color:#00D9F5}</style></head><body>"
+            f"<h1>KavachScan PoC Bundle #{scan_id}</h1>"
+            f"<div class='card'><b>Target:</b> {row['target_name']}<br><b>Score:</b> {row['security_score']}/100<br>"
+            f"<b>Verdict:</b> {poc.get('verdict_label_en') or 'n/a'}<br>"
+            f"<b>Before Balance:</b> {poc.get('before_balance')} &rarr; <b>After:</b> {poc.get('after_balance')} "
+            f"(diff {poc.get('diff_balance')})<br><b>Token:</b> <code>{poc.get('token_masked') or '(none)'}</code></div>"
+            f"<h2>Findings</h2><ul>{rows_html}</ul>"
+            "<p>Authorized Test-ID PoC only. Masked evidence; no raw tokens or third-party account data.</p>"
+            "</body></html>"
+        )
+    return bundle
 
 
 # =============================================================================
