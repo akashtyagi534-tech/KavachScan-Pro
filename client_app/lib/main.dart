@@ -19,6 +19,7 @@ import 'audit_500_screen.dart';
 import 'consultancy_screens.dart';
 import 'enterprise_screens.dart';
 import 'hacker_eye_screens.dart';
+import 'one_click_agent_screen.dart';
 import 'ota_updater.dart';
 import 'poc_recon_lab_screen.dart';
 import 'theme.dart';
@@ -4306,6 +4307,23 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 ),
               ),
               _buildUltraQuickChip(
+                icon: Icons.psychology_alt_rounded,
+                label: "One-Click Deep AI",
+                color: kCyberCyan,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => OneClickDeepAgentScreen(
+                      apiBase: widget.apiBase,
+                      isHindi: widget.isHindi,
+                      initialTarget: urlCtrl.text.trim().isNotEmpty
+                          ? urlCtrl.text.trim()
+                          : (result?["target_name"] ?? "").toString(),
+                    ),
+                  ),
+                ),
+              ),
+              _buildUltraQuickChip(
                 icon: Icons.verified_rounded,
                 label: "APK Trust Score",
                 color: kElectricEmerald,
@@ -5052,6 +5070,60 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
             ],
           ),
         ),
+
+        // v4.5.0 — One-Click AI Summary + Exposed Keys count (additive, only when present)
+        if (result?['ai_summary'] != null || result?['exposed_keys'] != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                color: kGlassSurface,
+                border: Border.all(color: kCyberCyan.withOpacity(0.55)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.psychology_alt_rounded,
+                          size: 14, color: kCyberCyan),
+                      const SizedBox(width: 6),
+                      const Text(
+                        'AI Deep Summary',
+                        style: TextStyle(
+                            color: kCyberCyan,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${((result?['ai_summary'] as Map?)?['engine'] ?? 'offline')}',
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 9),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    '${((result?['ai_summary'] as Map?)?['headline_hi'] ?? '')}',
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${result?['exposed_keys_count'] ?? (result?['exposed_keys'] as List?)?.length ?? 0} exposed keys (masked)',
+                    style: const TextStyle(
+                        color: kAlertCrimson, fontSize: 10.5),
+                  ),
+                ],
+              ),
+            ),
+          ),
 
         // Detected Tech Stack Badges (Cloudflare • FastAPI • React / APK Libs — Tap for Overpass Blueprint)
         if (rawBadges.isNotEmpty)

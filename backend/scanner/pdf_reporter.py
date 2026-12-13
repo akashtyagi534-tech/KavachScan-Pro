@@ -1,0 +1,227 @@
+"""KavachScan Pro Max — White-Label Executive PDF Report (v4.6.0, additive).
+
+Uses reportlab (already pinned). Generates a boardroom-ready audit report with:
+cover scorecard, AI Brain executive summary, masked exposed-secret rotation plan,
+and a detailed findings table with evidence and copy-paste fixes.
+
+Secret policy: raw credential material is NEVER rendered — exposed keys use
+masked previews only, and the rotation section carries provider revoke steps.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from datetime import datetime
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.utils import simpleSplit
+from reportlab.pdfgen import canvas
+
+EMERALD = colors.HexColor("#00F5A0")
+CYAN = colors.HexColor("#00D9F5")
+CRIMSON = colors.HexColor("#FF2A5F")
+ORANGE = colors.HexColor("#FF8A00")
+OBSIDIAN = colors.HexColor("#06090F")
+SLATE = colors.HexColor("#475569")
+
+SEVERITY_ORDER = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+SEVERITY_COLORS = {
+    "CRITICAL": CRIMSON,
+    "HIGH": ORANGE,
+    "MEDIUM": CYAN,
+    "LOW": EMERALD,
+    "INFO": SLATE,
+}
+
+
+def _safe(value, limit: int = 400) -> str:
+    """ASCII-safe PDF text — avoids Helvetica Devanagari rendering artifacts."""
+    text = str(value if value is not None else "")
+    replacements = {
+        "₹": "Rs. ", "•": "-", "→": "->", "—": "-", "–": "-",
+        "“": '"', "”": '"', "‘": "'", "’": "'", "…": "...", "✓": "[OK]",
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    text = "".join(ch if 32 <= ord(ch) < 127 or ch == "\n" else " " for ch in text)
+    text = " ".join(line.strip() for line in text.splitlines() if line.strip())
+    return text[:limit]
+
+
+def _wrap(text: str, font: str, size: float, width: float) -> list[str]:
+    return simpleSplit(_safe(text), font, size, width) or [""]
+
+
+def _sev(finding: dict) -> str:
+    return str(finding.get("severity", "Medium")).strip().upper()[:8]
+
+
+def _finding_evidence(finding: dict) -> str:
+    """Use masked evidence for secret findings; never emit raw key strings."""
+    category = str(finding.get("category", "")).lower()
+    title = str(finding.get("title_en", "")).lower()
+    if "secret" in category or "exposed" in title or "key" in title:
+        return str(finding.get("masked_preview") or "Masked credential evidence")
+    return str(finding.get("extracted_evidence") or finding.get("live_proof_preview") or "See exact location")
+
+
+class _PdfWriter:
+    def __init__(self, buffer: io.BytesIO, agency: str):
+        self.c = canvas.Canvas(buffer, pagesize=A4)
+        self.w, self.h = A4
+        self.y = self.h - 44
+        self.page = 1
+        self.agency = _safe(agency, 60)
+
+    def new_page(self):
+        self.footer()
+        self.c.showPage()
+        self.page += 1
+        self.y = self.h - 46
+
+    def ensure(self, needed: float):
+        if self.y - needed < 54:
+            self.new_page()
+
+    def line(self, text: str, font: str = "Helvetica", size: float = 9.5,
+             color=None, indent: float = 44, width: float = None, gap: float = 3):
+        width = width or (self.w - 88 - indent)
+        for row in _wrap(text, font, size, width):
+            self.ensure(size + gap + 2)
+            self.c.setFont(font, size)
+            self.c.setFillColor(color or colors.HexColor("#1E293B"))
+            self.c.drawString(indent, self.y, row)
+            self.y -= size + gap
+
+    def heading(self, text: str, color=EMERALD):
+        self.ensure(34)
+        self.c.setFillColor(colors.HexColor("#F1F5F9"))
+        self.c.rect(38, self.y - 5, self.w - 76, 23, fill=1, stroke=0)
+        self.c.setFillColor(color)
+        self.c.setFont("Helvetica-Bold", 12)
+        self.c.drawString(46, self.y + 2, _safe(text, 110))
+        self.y -= 32
+
+    def footer(self):
+        self.c.setFillColor(OBSIDIAN)
+        self.c.rect(0, 0, self.w, 34, fill=1, stroke=0)
+        self.c.setFillColor(EMERALD)
+        self.c.setFont("Helvetica-Bold", 8.5)
+        self.c.drawString(44, 13, f"{self.agency} | CONFIDENTIAL - AUTHORIZED AUDIT ONLY")
+        self.c.setFillColor(colors.white)
+        self.c.drawRightString(self.w - 44, 13, f"Page {self.page}")
+
+
+def generate_executive_pdf(
+    target_name: str,
+    security_score: int,
+    summary: dict | None = None,
+    findings: list[dict] | None = None,
+    ai_summary: dict | None = None,
+    exposed_keys: list[dict] | None = None,
+    agency_name: str = "KavachScan Cyber Consultancy",
+    agency_contact: str = "security@kavachscan.pro",
+    agency_tagline: str = "Authorized App & Web Security Review",
+    generated_at: str = "",
+) -> bytes:
+    """Build the white-label executive PDF and return raw bytes."""
+    findings = findings or []
+    exposed_keys = exposed_keys or []
+    summary = summary or {}
+    ai = ai_summary or {}
+    stamp = generated_at or datetime.utcnow().isoformat()
+    buf = io.BytesIO()
+    w = _PdfWriter(buf, agency_name)
+
+    # ---- Cover / scorecard --------------------------------------------------
+    w.c.setFillColor(OBSIDIAN)
+    w.c.rect(0, w.h - 112, w.w, 112, fill=1, stroke=0)
+    w.c.setFillColor(EMERALD)
+    w.c.setFont("Helvetica-Bold", 9)
+    w.c.drawString(44, w.h - 30, "KAVACHSCAN PRO MAX  |  EXECUTIVE SECURITY REPORT")
+    w.c.setFillColor(colors.white)
+    w.c.setFont("Helvetica-Bold", 20)
+    w.c.drawString(44, w.h - 62, _safe(target_name, 70))
+    w.c.setFillColor(CYAN)
+    w.c.setFont("Helvetica", 9)
+    w.c.drawString(44, w.h - 82, f"{agency_tagline}  |  Generated (UTC): {_safe(stamp, 30)}")
+    w.c.setFillColor(EMERALD)
+    w.c.setFont("Helvetica-Bold", 34)
+    w.c.drawRightString(w.w - 44, w.h - 70, f"{int(security_score or 0)}/100")
+    w.c.setFillColor(colors.white)
+    w.c.setFont("Helvetica", 8)
+    w.c.drawRightString(w.w - 44, w.h - 86, "KAVACH SCORE")
+
+    w.y = w.h - 138
+    w.heading("Severity Breakdown", CYAN)
+    counts = {
+        "CRITICAL": int(summary.get("critical", 0) or 0),
+        "HIGH": int(summary.get("high", 0) or 0),
+        "MEDIUM": int(summary.get("medium", 0) or 0),
+        "LOW": int(summary.get("low", 0) or 0),
+        "INFO": int(summary.get("info", 0) or 0),
+    }
+    col_w = (w.w - 88) / len(SEVERITY_ORDER)
+    for idx, sev in enumerate(SEVERITY_ORDER):
+        x = 44 + idx * col_w
+        w.c.setFillColor(SEVERITY_COLORS[sev])
+        w.c.roundRect(x, w.y - 34, col_w - 6, 30, 5, fill=1, stroke=0)
+        w.c.setFillColor(colors.white)
+        w.c.setFont("Helvetica-Bold", 15)
+        w.c.drawCentredString(x + (col_w - 6) / 2, w.y - 20, str(counts[sev]))
+        w.c.setFont("Helvetica-Bold", 7.5)
+        w.c.drawCentredString(x + (col_w - 6) / 2, w.y - 29, sev)
+    w.y -= 44
+
+    # ---- AI executive summary ----------------------------------------------
+    w.heading("AI Brain Executive Summary")
+    w.line(_safe(ai.get("headline_en") or ai.get("headline_hi") or "Executive audit summary", 260),
+           "Helvetica-Bold", 11, EMERALD)
+    w.line(_safe(ai.get("summary_en") or ai.get("summary_hi") or "No summary available.", 900), size=9.5)
+    w.line(f"AI Engine: {_safe(ai.get('engine') or 'rule-based', 60)}", size=8, color=SLATE)
+    for item in (ai.get("priorities") or [])[:5]:
+        if isinstance(item, dict):
+            w.line(f"Priority: {_safe(item.get('title', ''), 120)}", "Helvetica-Bold", 9, ORANGE)
+            w.line(f"Why: {_safe(item.get('why', ''), 220)}", size=8.5)
+    for action in (ai.get("next_actions") or [])[:5]:
+        w.line(f"- {_safe(action, 180)}", size=8.5, color=CYAN)
+
+    # ---- Exposed secrets ----------------------------------------------------
+    w.heading("Exposed Secrets & Key Rotation Action Plan", CRIMSON)
+    if not exposed_keys:
+        w.line("No exposed credentials were detected in this audit.", size=9.5, color=EMERALD)
+    for idx, rec in enumerate(exposed_keys[:20], start=1):
+        w.ensure(60)
+        w.line(f"{idx}. {_safe(rec.get('secret_type', 'Secret'), 90)}", "Helvetica-Bold", 9.5, CRIMSON)
+        w.line(f"Masked preview: {_safe(rec.get('masked_preview', '-'), 40)}", size=8.5)
+        w.line(f"Location: {_safe(rec.get('exact_location', '-'), 160)}", size=8)
+        for guide in (rec.get("rotation") or [])[:2]:
+            w.line(f"Provider: {_safe(guide.get('provider', ''), 90)}", size=8.5, color=CYAN)
+            if guide.get("revoke_url"):
+                w.line(f"Revoke: {_safe(guide['revoke_url'], 140)}", size=8)
+            for step in (guide.get("steps_en") or guide.get("steps_hi") or [])[:3]:
+                w.line(f"  - {_safe(step, 180)}", size=8)
+
+    # ---- Detailed findings --------------------------------------------------
+    w.heading("Detailed Findings, Evidence & Remediation", CYAN)
+    if not findings:
+        w.line("No findings were produced for this target.", size=9.5, color=EMERALD)
+    for idx, f in enumerate(findings[:60], start=1):
+        sev = _sev(f)
+        w.ensure(70)
+        w.line(f"{idx}. [{sev}] {_safe(f.get('title_en', ''), 150)}",
+               "Helvetica-Bold", 9.5, SEVERITY_COLORS.get(sev, SLATE))
+        w.line(f"Category: {_safe(f.get('category', ''), 110)}", size=8, color=SLATE)
+        w.line(f"Exact location: {_safe(f.get('exact_location', ''), 180)}", size=8)
+        w.line(f"PoC evidence: {_safe(_finding_evidence(f), 220)}", size=8)
+        fix = f.get("remediation_code") or f.get("fix_code") or ""
+        if fix:
+            for line_no, fix_line in enumerate(_safe(fix, 500).splitlines()[:6], start=1):
+                w.line(f"  Fix {line_no}: {fix_line}", size=7.8, color=colors.HexColor("#1E293B"))
+
+    # ---- Final page footer --------------------------------------------------
+    w.footer()
+    w.c.save()
+    return buf.getvalue()

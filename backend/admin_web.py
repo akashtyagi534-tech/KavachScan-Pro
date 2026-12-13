@@ -3,7 +3,7 @@
 import html
 
 
-def render_control_panel_html(csp_nonce: str, app_version: str = "4.4.0") -> str:
+def render_control_panel_html(csp_nonce: str, app_version: str = "4.6.0") -> str:
     safe_nonce = html.escape(csp_nonce, quote=True)
     safe_ver = html.escape(app_version, quote=True)
     template = """<!doctype html>
@@ -165,6 +165,7 @@ def render_control_panel_html(csp_nonce: str, app_version: str = "4.4.0") -> str
       <button class="tab-btn" data-tab="tab2">2. License Generator &amp; Manager</button>
       <button class="tab-btn" data-tab="tab3">3. Red Alerts &amp; Security Events</button>
       <button class="tab-btn" data-tab="tab4">4. System Config &amp; Encrypted Keys</button>
+      <button class="tab-btn" data-tab="tab5">5. Exposed Keys &amp; Rotation</button>
     </div>
 
     <!-- TAB 1 -->
@@ -260,7 +261,8 @@ def render_control_panel_html(csp_nonce: str, app_version: str = "4.4.0") -> str
           <div>
             <label for="cfgModel">ACTIVE AI MODEL</label>
             <select id="cfgModel">
-              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (recommended)</option>
+              <option value="gemini-2.5-flash">gemini-2.5-flash (retired)</option>
               <option value="gemini-2.5-pro">gemini-2.5-pro</option>
               <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
             </select>
@@ -294,6 +296,19 @@ def render_control_panel_html(csp_nonce: str, app_version: str = "4.4.0") -> str
           </div>
         </div>
         <button id="saveCfgBtn" class="btn">Save Config &amp; Encrypt Keys</button>
+      </div>
+    </section>
+
+    <!-- TAB 5 — v4.5.0 Exposed Keys (masked only) -->
+    <section id="tab5" class="tab-pane hidden">
+      <div class="card">
+        <h3 style="margin-top:0;color:#ff3366;font-size:14px;">Exposed Keys Found in Client Scans (masked — values never shown)</h3>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Key Type</th><th>Severity</th><th>Masked Preview</th><th>Location</th><th>Target</th><th>Status</th><th>Time</th><th>Rotation Guide</th></tr></thead>
+            <tbody id="exposedKeysBody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
   </div>
@@ -337,6 +352,7 @@ def render_control_panel_html(csp_nonce: str, app_version: str = "4.4.0") -> str
           ["Active Licenses", c.active_licenses || 0, "#00d9f5"],
           ["Red Alerts", c.red_alerts || 0, "#ff8a00"],
           ["Blocked / PIN Events", c.security_events || 0, "#ff3366"],
+          ["Exposed Keys", c.exposed_keys || 0, "#ff3366"],
         ].map(([lbl, val, clr]) =>
           `<div class="card"><div class="kpi-lbl">${esc(lbl)}</div><div class="kpi-val" style="color:${clr};">${esc(val)}</div></div>`
         ).join("");
@@ -382,6 +398,8 @@ def render_control_panel_html(csp_nonce: str, app_version: str = "4.4.0") -> str
           </tr>`
         ).join("") || `<tr><td colspan="5" style="color:#94a3b8;">Zero red alerts logged.</td></tr>`;
 
+        renderExposedKeys(d.exposed_keys || []);
+
         const rel = d.release_meta || {};
         document.getElementById("releaseSyncBox").innerHTML =
           `<div><strong>Latest GitHub Release:</strong> <span class="badge ok">v${esc(rel.latest_version || "__APP_VER__")}</span></div>` +
@@ -395,7 +413,7 @@ def render_control_panel_html(csp_nonce: str, app_version: str = "4.4.0") -> str
         lockEl.textContent = isLocked ? "LOCKDOWN ENABLED" : "OPERATIONAL";
         lockEl.className = "badge " + (isLocked ? "crit" : "ok");
 
-        document.getElementById("cfgModel").value = lastConfig.active_ai_model || "gemini-2.5-flash";
+        document.getElementById("cfgModel").value = lastConfig.active_ai_model || "gemini-3.5-flash-lite";
         document.getElementById("cfgFreeScans").value = lastConfig.daily_free_scans || 5;
         document.getElementById("cfgLockdown").value = isLocked ? "true" : "false";
         document.getElementById("cfgBanner").value = lastConfig.maintenance_banner || "";
@@ -422,6 +440,29 @@ def render_control_panel_html(csp_nonce: str, app_version: str = "4.4.0") -> str
             </td>
           </tr>`;
         }).join("") || `<tr><td colspan="6" style="color:#94a3b8;">No license keys generated yet.</td></tr>`;
+      };
+
+      const renderExposedKeys = (list) => {
+        document.getElementById("exposedKeysBody").innerHTML = (list || []).map((k) => {
+          const guide = (k.rotation || []).map((r) =>
+            `<div style="margin-bottom:4px;">
+               <strong>${esc(r.secret_type || "")}</strong>
+               ${r.revoke_url ? `<a href="${esc(r.revoke_url)}" target="_blank" rel="noopener noreferrer" style="color:#00d9f5;">Revoke ↗</a>` : ""}
+               <div style="color:#cbd5e1;">${esc((r.steps_hi || []).join(" • "))}</div>
+             </div>`
+          ).join("");
+          const badge = (k.severity || "High").toUpperCase() === "CRITICAL" ? "crit" : "warn";
+          return `<tr>
+            <td><strong>${esc(k.secret_type || "-")}</strong></td>
+            <td><span class="badge ${badge}">${esc(k.severity || "High")}</span></td>
+            <td class="mono">${esc(k.masked_preview || "-")}</td>
+            <td class="mono">${esc((k.exact_location || "").slice(0, 90))}</td>
+            <td class="mono">${esc(k.target_name || "-")}</td>
+            <td><span class="badge ${k.status === 'Open' ? 'crit' : 'ok'}">${esc(k.status || 'Open')}</span></td>
+            <td class="mono">${esc((k.created_at || "").slice(0, 19))}</td>
+            <td style="max-width:320px;">${guide || "Manual rotation required"}</td>
+          </tr>`;
+        }).join("") || `<tr><td colspan="8" style="color:#00f5a0;">No exposed keys detected in scans.</td></tr>`;
       };
 
       const loadAll = async () => {

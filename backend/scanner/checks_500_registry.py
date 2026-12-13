@@ -756,19 +756,66 @@ CATALOG_500 = CATALOG_1000
 CHECKS_1000_BY_ID: dict[str, dict] = {c["id"]: c for c in CATALOG_1000}
 CHECKS_500_BY_ID = CHECKS_1000_BY_ID
 
+# ---------------------------------------------------------------------------
+# v4.5.0 additive One-Click Deep Agent checks (CHK-1001..CHK-1020).
+# The original 1,000 checks above are left byte-for-byte intact.
+# ---------------------------------------------------------------------------
+DEEP_AGENT_SPECS: list[tuple[str, str, str, str, str]] = [
+    ("GitHub, JS & Secrets", "Deep-Crawl JS Bundle Secret Exposure", "CRITICAL", "deep_js_secrets", "# Proxy secrets through backend; never ship live keys in public HTML/JS."),
+    ("GitHub, JS & Secrets", "Exposed .env File Discovered by Deep Crawl", "CRITICAL", "deep_env_exposed", "location = /.env { deny all; return 403; }"),
+    ("Repo & Artifact Forensics", "Exposed .git/config Repository Metadata", "CRITICAL", "deep_git_exposed", "location ~ /\\.git { deny all; return 403; }"),
+    ("GitHub, JS & Secrets", "Embedded Source-Map Reference in JS Bundle", "HIGH", "deep_source_map", "location ~* \\.map$ { return 404; }"),
+    ("Cloud DB, Auth & IDOR", "Firebase Config Embedded in Public JavaScript", "HIGH", "deep_firebase_config", "# Enforce Firebase Rules + App Check; move config behind server proxy."),
+    ("API & GraphQL Deep Checks", "Deep-Crawl API Endpoint Enumeration", "MEDIUM", "deep_api_endpoints", "# Apply server-side authz + rate limits on every /api/* route."),
+    ("AI & LLM Security", "AI / Gemini API Key Exposed to Frontend", "CRITICAL", "deep_ai_key_exposed", "# Rotate the key and call Gemini only from a server-side proxy."),
+    ("FinTech & Business Logic", "Razorpay / Stripe Live Key in Public Assets", "CRITICAL", "deep_payment_key_exposed", "# Keep rzp_live_ / sk_live_ strictly in backend KMS or env."),
+    ("Auth, Session & Token Security", "JWT Token Embedded in Client Bundle", "HIGH", "deep_jwt_in_js", "# Never persist JWTs in JS/localStorage; use HttpOnly SameSite cookies."),
+    ("Auth, Session & Token Security", "Form Without CSRF Token Protection", "MEDIUM", "deep_form_no_csrf", "# Add per-session CSRF token to every state-changing form."),
+    ("OSINT & Edge Recon", "Admin / Dashboard Route Discoverable", "MEDIUM", "deep_admin_route", "# Put admin routes behind VPN / Zero-Trust SSO."),
+    ("OSINT & Edge Recon", "Debug / Swagger Route Discoverable", "MEDIUM", "deep_debug_path", "# Disable /docs, /swagger and /actuator in production."),
+    ("OSINT & Edge Recon", "Open-Redirect Style Parameter in Client", "MEDIUM", "deep_open_redirect_param", "# Allowlist redirect targets server-side."),
+    ("OSINT & Edge Recon", "Multi-Page Deep Crawl Coverage Gate", "INFO", "deep_crawl_pages", "# Keep same-origin internal pages reachable for authorized audits."),
+    ("OSINT & Edge Recon", "Deep Crawl Blocked / No Internal Pages", "MEDIUM", "deep_crawl_blocked", "# Verify public reachability, redirects and supplied auth headers."),
+    ("Mobile Binary Deep Checks", "APK Hardcoded Key in Binary Strings", "CRITICAL", "deep_apk_hardcoded_key", "# Store keys in AndroidKeyStore; proxy calls via backend."),
+    ("Mobile Binary Deep Checks", "APK Embedded API Endpoint Exposure", "HIGH", "deep_apk_endpoint", "# Discover endpoints server-side; obfuscate and authz every route."),
+    ("APK, DEX & Native Binary", "APK Manifest / Binary Secret Indicator", "HIGH", "deep_manifest_secret", "# Remove debug secrets from manifest and native string tables."),
+    ("Mobile Binary Deep Checks", "APK Deep Agent Pass Completed", "INFO", "deep_apk_audit", "# Schedule periodic re-scans after every APK release."),
+    ("AI & LLM Security", "AI-Brained Deep Audit Summary Generated", "INFO", "ai_brain_summary", "# Review AI summary alongside deterministic findings before sign-off."),
+]
+
+CATALOG_DEEP: list[dict] = [
+    {
+        "id": f"CHK-{1000 + i:04d}",
+        "title": title,
+        "category": cat,
+        "default_severity": sev,
+        "rule_key": rk,
+        "fix_code": fix_code,
+    }
+    for i, (cat, title, sev, rk, fix_code) in enumerate(DEEP_AGENT_SPECS, start=1)
+]
+ALL_CHECKS: list[dict] = CATALOG_1000 + CATALOG_DEEP
+CHECKS_1000_BY_ID.update({c["id"]: c for c in CATALOG_DEEP})
+CHECKS_500_BY_ID = CHECKS_1000_BY_ID
+
+
+def get_total_checks() -> int:
+    """Total checks exposed by /api/health and the catalog endpoints."""
+    return len(ALL_CHECKS)
+
 
 def get_catalog_1000() -> dict:
     cat_counts: dict[str, int] = {}
-    for c in CATALOG_1000:
+    for c in ALL_CHECKS:
         cat_counts[c["category"]] = cat_counts.get(c["category"], 0) + 1
     return {
         "ok": True,
-        "total_checks": len(CATALOG_1000),
+        "total_checks": len(ALL_CHECKS),
         "categories": list(cat_counts.keys()),
         "category_counts": cat_counts,
         "checks": [
             {"id": c["id"], "title": c["title"], "category": c["category"], "severity": c["default_severity"], "fix_code": c["fix_code"]}
-            for c in CATALOG_1000
+            for c in ALL_CHECKS
         ],
     }
 
@@ -788,6 +835,15 @@ def _extract_telemetry_flags(target_name: str, telemetry: dict[str, Any]) -> set
     srv = xray.get("server_origin") or {}
     gh = xray.get("github_public_audit") or {}
     leak = xray.get("data_leak_check") or {}
+
+    # v4.5.0 One-Click Deep Agent emits explicit rule flags.
+    extra = telemetry.get("extra_telemetry") or {}
+    for flag in (extra.get("flags") or []):
+        if isinstance(flag, str) and flag.strip():
+            flags.add(flag.strip())
+    if telemetry.get("exposed_keys"):
+        flags.add("secret_key")
+        flags.add("deep_js_secrets")
 
     norm_t = (target_name or "").lower()
     if norm_t.startswith("http://"):
@@ -1009,7 +1065,7 @@ def evaluate_audit_500(target_name: str, telemetry: dict[str, Any] | None = None
 
     is_apk = bool(t_data.get("is_apk")) or str(target_name).lower().endswith((".apk", ".obb", ".zip", ".aab"))
 
-    for c in CATALOG_1000:
+    for c in ALL_CHECKS:
         rk = c["rule_key"]
         sev = c["default_severity"]
         cat = c["category"]

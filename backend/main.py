@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -32,7 +33,12 @@ from scanner.auto_deep_engine import (
     run_auto_apk_deep_audit,
     run_auto_web_deep_audit,
 )
-from scanner.checks_500_registry import CATALOG_1000, evaluate_audit_500, get_catalog_500
+from scanner.checks_500_registry import (
+    CATALOG_1000,
+    evaluate_audit_500,
+    get_catalog_500,
+    get_total_checks,
+)
 from scanner.defense_generator import (
     build_client_poc_blueprint,
     build_exploit_chain_storyboard,
@@ -54,6 +60,18 @@ from scanner.enterprise_modules import (
     build_scan_comparison,
 )
 from scanner.eof_analyzer import analyze_eof, extract_file_metadata
+from scanner.one_click_agent import (
+    collect_exposed_keys,
+    run_one_click_deep_audit,
+)
+from scanner.auto_heal import generate_auto_heal_patch
+from scanner.pdf_reporter import generate_executive_pdf
+from scanner.watchtower import (
+    diff_findings,
+    exposed_alerts,
+    is_due,
+    score_delta,
+)
 from scanner.hacker_eye import (
     analyze_jwt_xray,
     crawl_deep_hacker_xray,
@@ -88,8 +106,9 @@ from scanner.voice_ai import (
     test_ai_slots,
 )
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
+from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "4.4.0"
+APP_VERSION = "4.6.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -302,7 +321,7 @@ def init_db():
     );
     CREATE TABLE IF NOT EXISTS admin_config (
         id INTEGER PRIMARY KEY CHECK (id = 1),
-        active_ai_model TEXT DEFAULT 'gemini-2.5-flash',
+        active_ai_model TEXT DEFAULT 'gemini-3.5-flash-lite',
         custom_ai_endpoint TEXT DEFAULT '',
         failover_enabled INTEGER DEFAULT 1,
         daily_free_scans INTEGER DEFAULT 5,
@@ -406,9 +425,33 @@ def init_db():
         detail TEXT DEFAULT '',
         created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS exposed_keys (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scan_id INTEGER DEFAULT 0,
+        target_name TEXT DEFAULT '',
+        target_type TEXT DEFAULT '',
+        secret_type TEXT DEFAULT '',
+        severity TEXT DEFAULT 'High',
+        masked_preview TEXT DEFAULT '',
+        exact_location TEXT DEFAULT '',
+        rotation_json TEXT DEFAULT '[]',
+        status TEXT DEFAULT 'Open',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS watchtower_targets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        target_url TEXT NOT NULL,
+        user_mobile TEXT DEFAULT '',
+        interval_hours INTEGER DEFAULT 24,
+        last_score INTEGER DEFAULT 100,
+        last_exposed_count INTEGER DEFAULT 0,
+        last_checked_at TEXT DEFAULT '',
+        active INTEGER DEFAULT 1,
+        created_at TEXT NOT NULL
+    );
     INSERT OR IGNORE INTO agency_branding (id) VALUES (1);
     INSERT OR IGNORE INTO admin_config (id, active_ai_model, failover_enabled, daily_free_scans, vip_paywall_enabled)
-    VALUES (1, 'gemini-2.5-flash', 1, 5, 0);
+    VALUES (1, 'gemini-3.5-flash-lite', 1, 5, 0);
     """)
     # Safe additive migrations for pre-existing DBs
     _ensure_column(conn, "users", "vip_key_used", "TEXT DEFAULT ''")
@@ -423,6 +466,12 @@ def init_db():
     _ensure_column(conn, "admin_config", "backup_ai_key_3", "TEXT DEFAULT ''")
     _ensure_column(conn, "admin_config", "emergency_lockdown", "INTEGER DEFAULT 0")
     _ensure_column(conn, "admin_config", "maintenance_banner", "TEXT DEFAULT ''")
+    _ensure_column(conn, "scan_history", "ai_summary_json", "TEXT DEFAULT '{}'")
+    # Retired model migration: gemini-2.5-flash is no longer available to new accounts.
+    conn.execute(
+        "UPDATE admin_config SET active_ai_model = 'gemini-3.5-flash-lite' "
+        "WHERE active_ai_model = 'gemini-2.5-flash'"
+    )
     # Harden pre-existing SQLite records: wrap plaintext stored API keys & purge loopback tracker test rows
     cfg_r = conn.execute("SELECT primary_ai_key, backup_ai_key_2, backup_ai_key_3 FROM admin_config WHERE id = 1").fetchone()
     if cfg_r:
@@ -465,6 +514,49 @@ class WebScanPayload(BaseModel):
     auth_headers: dict[str, str] = {}
     bearer_token: str = ""
     session_cookie: str = ""
+
+
+class OneClickDeepPayload(BaseModel):
+    """v4.5.0 one-click deep audit request (URL / GitHub target)."""
+    target: str
+    user_name: str = "Kavach Auditor"
+    user_mobile: str = "9876543210"
+    user_email: str = "user@kavachscan.pro"
+    authorized: bool = True
+    auth_headers: dict[str, str] = {}
+    bearer_token: str = ""
+    session_cookie: str = ""
+    model: str = ""
+    max_pages: int = 14
+
+
+class WatchtowerAddPayload(BaseModel):
+    """v4.6.0 — register a target for 24/7 periodic deep audits."""
+    target_url: str
+    user_mobile: str = "9876543210"
+    interval_hours: int = 24
+
+
+class PdfDirectPayload(BaseModel):
+    """v4.6.0 — generate an executive PDF directly from a scan JSON payload."""
+    target_name: str
+    security_score: int = 100
+    summary: dict = {}
+    findings: list[dict] = []
+    ai_summary: dict = {}
+    exposed_keys: list[dict] = []
+    agency_name: str = ""
+    agency_contact: str = ""
+    agency_tagline: str = ""
+
+
+class AutoHealPayload(BaseModel):
+    """v4.6.0 — one finding in, copy-paste hardening snippets out."""
+    title: str = ""
+    category: str = ""
+    exact_location: str = ""
+    extracted_evidence: str = ""
+    model: str = ""
 
 
 class TrackerWatchPayload(BaseModel):
@@ -638,7 +730,7 @@ class ClientReviewPdfPayload(BaseModel):
 
 class AdminPinPayload(BaseModel):
     pin: str = ""
-    model: str = "gemini-2.5-flash"
+    model: str = "gemini-3.5-flash-lite"
 
 
 class AdminLockdownPayload(BaseModel):
@@ -648,7 +740,7 @@ class AdminLockdownPayload(BaseModel):
 
 class AdminConfigPayload(BaseModel):
     pin: str = ""
-    active_ai_model: str = "gemini-2.5-flash"
+    active_ai_model: str = "gemini-3.5-flash-lite"
     custom_ai_endpoint: str = ""
     failover_enabled: bool = True
     daily_free_scans: int = 5
@@ -836,6 +928,11 @@ def get_server_ai_keys() -> list[tuple[int, str]]:
         val = _decrypt_secret_at_rest(cfg.get(db_col) or "") or os.environ.get(env_var, "").strip()
         if val:
             keys.append((idx, val))
+    # v4.5.0: additional AI-brain slots supplied directly as Railway env vars.
+    for extra_idx, env_var in ((4, "GEMINI_API_KEY_1"), (5, "GEMINI_API_KEY_2")):
+        extra_val = os.environ.get(env_var, "").strip()
+        if extra_val:
+            keys.append((extra_idx, extra_val))
     return keys
 
 
@@ -908,6 +1005,7 @@ def evaluate_and_record(
     target_name: str,
     findings: list[dict],
     xray_modules: dict | None = None,
+    ai_summary: dict | None = None,
 ) -> dict:
     is_apk_tgt = "apk" in target_type.lower() or "obb" in target_type.lower() or target_name.lower().endswith((".apk", ".obb", ".zip", ".aab"))
     for f in findings:
@@ -940,8 +1038,8 @@ def evaluate_and_record(
     conn = get_db()
     cur = conn.execute(
         """INSERT INTO scan_history
-           (target_name, target_type, security_score, findings_json, fixed_indices_json, evidence_json, xray_json, created_at)
-           VALUES (?, ?, ?, ?, '[]', ?, ?, ?)""",
+           (target_name, target_type, security_score, findings_json, fixed_indices_json, evidence_json, xray_json, ai_summary_json, created_at)
+           VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?)""",
         (
             target_name,
             target_type,
@@ -949,6 +1047,7 @@ def evaluate_and_record(
             json.dumps(findings, ensure_ascii=False),
             json.dumps(evidence_snapshots, ensure_ascii=False),
             json.dumps(xray_modules or {}, ensure_ascii=False),
+            json.dumps(ai_summary or {}, ensure_ascii=False),
             datetime.utcnow().isoformat(),
         ),
     )
@@ -1157,7 +1256,7 @@ def health():
         "service": "KavachScan Pro Max",
         "version": APP_VERSION,
         "tools_available": len(TOOLS_CATALOG),
-        "checks_available": len(CATALOG_1000),
+        "checks_available": get_total_checks(),
         "timestamp": datetime.utcnow().isoformat(),
     }
 
@@ -1171,7 +1270,7 @@ async def app_live_config():
         "ok": True,
         "schema_version": 3,
         "synced_at": datetime.utcnow().isoformat(),
-        "active_ai_model": cfg.get("active_ai_model") or "gemini-2.5-flash",
+        "active_ai_model": cfg.get("active_ai_model") or "gemini-3.5-flash-lite",
         "emergency_lockdown": cfg.get("emergency_lockdown", 0) == 1,
         "maintenance_banner": cfg.get("maintenance_banner") or "",
         "latest_version": rel["latest_version"],
@@ -1197,6 +1296,12 @@ async def app_live_config():
             "ultra_features_10": True,
             "tools_50_lab": True,
             "ota_auto_updater": True,
+            "one_click_deep_agent": True,
+            "ai_brain_summary": True,
+            "exposed_keys_panel": True,
+            "watchtower": True,
+            "pdf_executive_report": True,
+            "auto_heal_patch": True,
         },
         "dynamic_rules": [
             {"id": "CHK-01", "name": "Exposed .env & .git Config Check", "severity": "Critical", "enabled": True},
@@ -1208,6 +1313,8 @@ async def app_live_config():
             {"id": "CHK-07", "name": "Firebase RTDB & Supabase RLS Rules Check", "severity": "High", "enabled": True},
             {"id": "CHK-08", "name": "Payment Webhook HMAC-SHA256 Verification", "severity": "Critical", "enabled": True},
             {"id": "CHK-09", "name": "Origin IP, Clickjack & SPF/DMARC Recon Checks", "severity": "Medium", "enabled": True},
+            {"id": "CHK-10", "name": "Deep-Crawl JS / APK Secret & Exposed-Key Ledger", "severity": "Critical", "enabled": True},
+            {"id": "CHK-11", "name": "AI-Brained One-Click Audit Summary", "severity": "Info", "enabled": True},
         ],
         "tools_count": len(TOOLS_CATALOG),
         "tools_catalog": TOOLS_CATALOG,
@@ -1486,6 +1593,540 @@ async def scan_file_endpoint(
         {"findings": findings, "xray_modules": xray_modules, "extra_telemetry": apk_deep.get("extra_telemetry", {}), "is_apk": True},
     )
     return report
+
+
+# =============================================================================
+# v4.5.0 — ONE-CLICK DEEP AUDIT AGENT + EXPOSED-KEY LEDGER
+# =============================================================================
+def _store_exposed_keys(scan_id: int, target_name: str, target_type: str, records: list[dict]):
+    """Persist only masked key records — never raw key material."""
+    if not records:
+        return
+    conn = get_db()
+    try:
+        for rec in records:
+            conn.execute(
+                """INSERT INTO exposed_keys
+                   (scan_id, target_name, target_type, secret_type, severity, masked_preview,
+                    exact_location, rotation_json, status, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Open', ?)""",
+                (
+                    int(scan_id or 0),
+                    str(target_name)[:220],
+                    str(target_type)[:80],
+                    str(rec.get("secret_type", ""))[:80],
+                    str(rec.get("severity", "High"))[:24],
+                    str(rec.get("masked_preview", ""))[:80],
+                    str(rec.get("exact_location", ""))[:220],
+                    json.dumps(rec.get("rotation") or [], ensure_ascii=False)[:4000],
+                    str(rec.get("detected_at") or datetime.utcnow().isoformat()),
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _load_exposed_keys(limit: int = 80) -> list[dict]:
+    """Admin view: dedicated ledger + masked records derived from older scans."""
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM exposed_keys ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+    out: list[dict] = []
+    seen: set[str] = set()
+    for r in rows:
+        d = dict(r)
+        try:
+            d["rotation"] = json.loads(d.get("rotation_json") or "[]")
+        except Exception:
+            d["rotation"] = []
+        d.pop("rotation_json", None)
+        sig = f"{d.get('secret_type')}|{d.get('masked_preview')}|{d.get('exact_location')}"
+        seen.add(sig)
+        out.append(d)
+
+    # Legacy scans predate the ledger: derive masked rows from stored findings.
+    hist = conn.execute(
+        "SELECT target_name, target_type, findings_json, created_at "
+        "FROM scan_history ORDER BY id DESC LIMIT 40"
+    ).fetchall()
+    conn.close()
+    for h in hist:
+        try:
+            findings = json.loads(h["findings_json"] or "[]")
+        except Exception:
+            continue
+        for rec in collect_exposed_keys(findings):
+            sig = f"{rec.get('secret_type')}|{rec.get('masked_preview')}|{rec.get('exact_location')}"
+            if sig in seen:
+                continue
+            seen.add(sig)
+            rec["target_name"] = h["target_name"]
+            rec["target_type"] = h["target_type"]
+            rec["created_at"] = h["created_at"]
+            out.append(rec)
+    return out[:limit]
+
+
+@app.post("/api/scan/one-click-deep")
+async def one_click_deep_endpoint(payload: OneClickDeepPayload, request: Request):
+    """One click: deep-crawl an authorized public website, scan secrets, AI brief."""
+    check_not_locked_down()
+    if not payload.authorized:
+        raise HTTPException(status_code=403, detail="Authorization confirmation required")
+    target = (payload.target or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="target is required")
+    if not target.lower().startswith(("http://", "https://")):
+        raise HTTPException(
+            status_code=400,
+            detail="Use /api/scan/one-click-deep-file for APK / OBB / ZIP targets",
+        )
+    allowed, _, reason = is_public_target(normalize_url(target))
+    if not allowed:
+        _record_security_event("ssrf_blocked", _client_ip(request), target[:180], reason)
+        raise HTTPException(status_code=400, detail=reason)
+    check_and_increment_quota(payload.user_mobile)
+
+    session_hdrs = dict(payload.auth_headers or {})
+    if payload.bearer_token.strip():
+        tok = payload.bearer_token.strip()
+        session_hdrs["Authorization"] = tok if tok.lower().startswith("bearer ") else f"Bearer {tok}"
+    if payload.session_cookie.strip():
+        session_hdrs["Cookie"] = payload.session_cookie.strip()
+
+    cfg = _get_cfg_row()
+    agent = await run_one_click_deep_audit(
+        target,
+        auth_headers=session_hdrs or None,
+        api_keys=[key for _, key in get_server_ai_keys()],
+        model=(payload.model or "").strip() or cfg.get("active_ai_model") or "",
+        max_pages=max(2, min(int(payload.max_pages or 14), 30)),
+    )
+    flags = set((agent.get("extra_telemetry") or {}).get("flags") or [])
+    flags.add("ai_brain_summary")
+    agent["extra_telemetry"]["flags"] = sorted(flags)
+
+    report = evaluate_and_record(
+        payload.user_name,
+        payload.user_mobile,
+        payload.user_email,
+        "Website Deep Agent",
+        target,
+        agent["findings"],
+        xray_modules=agent.get("xray_modules") or {},
+        ai_summary=agent.get("ai_summary"),
+    )
+    report["ai_summary"] = agent["ai_summary"]
+    report["exposed_keys"] = agent["exposed_keys"]
+    report["exposed_keys_count"] = len(agent["exposed_keys"])
+    report["crawl_stats"] = agent["crawl_stats"]
+    report["extracted_urls"] = agent["extracted_urls"]
+    report["audit_500_summary"] = _summarize_audit_500(
+        target,
+        {
+            "findings": agent["findings"],
+            "xray_modules": agent.get("xray_modules") or {},
+            "extra_telemetry": agent.get("extra_telemetry") or {},
+            "exposed_keys": agent["exposed_keys"],
+            "is_apk": False,
+        },
+    )
+    _store_exposed_keys(
+        report["scan_id"], target, "Website Deep Agent", agent["exposed_keys"]
+    )
+    _record_telemetry(
+        user_mobile=payload.user_mobile,
+        event_type="one_click_deep_agent",
+        target_name=target,
+        ai_reply_summary=str(agent["ai_summary"].get("headline_hi", ""))[:350],
+        threat_score=int(report.get("security_score") or 100),
+    )
+    if agent["exposed_keys"]:
+        await push_telegram_alert(
+            f"🔑 KavachScan EXPOSED KEY ALERT: {target[:120]} | "
+            f"{len(agent['exposed_keys'])} key(s) | Score {report['security_score']}/100"
+        )
+    return report
+
+
+@app.post("/api/scan/one-click-deep-file")
+async def one_click_deep_file_endpoint(
+    file: UploadFile = File(...),
+    scan_mode: str = Form("APK / OBB Deep Agent"),
+    user_name: str = Form("Kavach Auditor"),
+    user_mobile: str = Form("9876543210"),
+    user_email: str = Form("user@kavachscan.pro"),
+    authorized: bool = Form(True),
+    model: str = Form(""),
+):
+    """One click: deep-audit any uploaded APK / OBB / ZIP archive."""
+    check_not_locked_down()
+    if not authorized:
+        raise HTTPException(status_code=403, detail="Authorization confirmation required")
+    check_and_increment_quota(user_mobile)
+    content = await file.read()
+    if len(content) > 80 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Target file exceeds 80 MB limit")
+    fname = file.filename or "uploaded_target.apk"
+    meta = extract_file_metadata(content, fname)
+    cfg = _get_cfg_row()
+
+    agent = await run_one_click_deep_audit(
+        fname,
+        is_apk=True,
+        apk_bytes=content,
+        apk_filename=fname,
+        api_keys=[key for _, key in get_server_ai_keys()],
+        model=(model or "").strip() or cfg.get("active_ai_model") or "",
+    )
+    flags = set((agent.get("extra_telemetry") or {}).get("flags") or [])
+    flags.add("ai_brain_summary")
+    agent["extra_telemetry"]["flags"] = sorted(flags)
+
+    report = evaluate_and_record(
+        user_name, user_mobile, user_email, scan_mode, fname,
+        agent["findings"], xray_modules=agent.get("xray_modules") or {},
+        ai_summary=agent.get("ai_summary"),
+    )
+    report["ai_summary"] = agent["ai_summary"]
+    report["exposed_keys"] = agent["exposed_keys"]
+    report["exposed_keys_count"] = len(agent["exposed_keys"])
+    report["crawl_stats"] = agent["crawl_stats"]
+    report["extracted_urls"] = agent["extracted_urls"]
+    report["file_metadata"] = {
+        "filename": fname,
+        "size_bytes": meta["total_bytes"],
+        "size_mb": meta["size_mb"],
+        "sha256_hash": meta["sha256"],
+    }
+    report["audit_500_summary"] = _summarize_audit_500(
+        fname,
+        {
+            "findings": agent["findings"],
+            "xray_modules": agent.get("xray_modules") or {},
+            "extra_telemetry": agent.get("extra_telemetry") or {},
+            "exposed_keys": agent["exposed_keys"],
+            "is_apk": True,
+        },
+    )
+    _store_exposed_keys(
+        report["scan_id"], fname, scan_mode, agent["exposed_keys"]
+    )
+    _record_telemetry(
+        user_mobile=user_mobile,
+        event_type="one_click_deep_agent_apk",
+        target_name=fname,
+        ai_reply_summary=str(agent["ai_summary"].get("headline_hi", ""))[:350],
+        threat_score=int(report.get("security_score") or 100),
+    )
+    return report
+
+
+# =============================================================================
+# v4.6.0 — 24/7 WATCHTOWER / EXECUTIVE PDF / AI AUTO-HEAL
+# =============================================================================
+def _watchtower_view(row: dict) -> dict:
+    """Enrich a watchtower row with score delta and exposed-key alerts."""
+    data = dict(row)
+    conn = get_db()
+    hist = conn.execute(
+        "SELECT security_score FROM scan_history WHERE target_name = ? ORDER BY id DESC LIMIT 2",
+        (data.get("target_url", ""),),
+    ).fetchall()
+    exposed_now = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM exposed_keys WHERE target_name = ?",
+            (data.get("target_url", ""),),
+        ).fetchone()[0]
+        or 0
+    )
+    conn.close()
+    scores = [int(r["security_score"]) for r in hist]
+    current = scores[0] if scores else int(data.get("last_score") or 100)
+    previous = scores[1] if len(scores) > 1 else int(data.get("last_score") or 100)
+    data["score_delta"] = score_delta(previous, current)
+    data["exposed_alerts"] = exposed_alerts(data.get("last_exposed_count") or 0, exposed_now)
+    data["last_scan_score"] = current
+    return data
+
+
+async def _run_watchtower_scan(target_id: int) -> dict:
+    conn = get_db()
+    row = conn.execute("SELECT * FROM watchtower_targets WHERE id = ?", (target_id,)).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Watchtower target not found")
+
+    target = row["target_url"]
+    conn = get_db()
+    prev = conn.execute(
+        "SELECT findings_json, security_score FROM scan_history WHERE target_name = ? ORDER BY id DESC LIMIT 1",
+        (target,),
+    ).fetchone()
+    conn.close()
+    prev_findings: list[dict] = []
+    prev_score = 100
+    if prev:
+        try:
+            prev_findings = json.loads(prev["findings_json"] or "[]")
+        except Exception:
+            prev_findings = []
+        prev_score = int(prev["security_score"] or 100)
+
+    allowed, _, reason = is_public_target(normalize_url(target))
+    if not allowed:
+        _record_security_event("watchtower_blocked", "", target[:180], reason)
+        raise HTTPException(status_code=400, detail=reason)
+
+    cfg = _get_cfg_row()
+    agent = await run_one_click_deep_audit(
+        target,
+        api_keys=[key for _, key in get_server_ai_keys()],
+        model=cfg.get("active_ai_model") or "",
+        max_pages=10,
+    )
+    report = evaluate_and_record(
+        "Kavach 24/7 Watchtower",
+        row["user_mobile"] or "9876543210",
+        "watchtower@kavachscan.pro",
+        "Website Watchtower",
+        target,
+        agent["findings"],
+        xray_modules=agent.get("xray_modules") or {},
+        ai_summary=agent.get("ai_summary"),
+    )
+    _store_exposed_keys(report["scan_id"], target, "Website Watchtower", agent["exposed_keys"])
+
+    finding_diff = diff_findings(prev_findings, agent["findings"])
+    key_diff = exposed_alerts(row["last_exposed_count"] or 0, len(agent["exposed_keys"]))
+    conn = get_db()
+    conn.execute(
+        """UPDATE watchtower_targets
+           SET last_score = ?, last_exposed_count = ?, last_checked_at = ?, active = 1
+           WHERE id = ?""",
+        (
+            int(report.get("security_score") or 100),
+            len(agent["exposed_keys"]),
+            datetime.utcnow().isoformat(),
+            target_id,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    if finding_diff["new_count"] > 0 or key_diff["new_exposed_keys"] > 0:
+        _record_security_event(
+            "watchtower_regression",
+            "",
+            target[:180],
+            f"new_findings={finding_diff['new_count']}, new_exposed_keys={key_diff['new_exposed_keys']}",
+        )
+    return {
+        "ok": True,
+        "target_id": target_id,
+        "target_url": target,
+        "scan_id": report["scan_id"],
+        "previous_score": prev_score,
+        "security_score": report.get("security_score"),
+        "score_delta": score_delta(prev_score, int(report.get("security_score") or 100)),
+        "finding_diff": finding_diff,
+        "exposed_key_alerts": key_diff,
+        "ai_summary": agent.get("ai_summary"),
+    }
+
+
+async def _watchtower_loop():
+    """Background 24/7 poller — due targets are re-audited automatically."""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            conn = get_db()
+            rows = conn.execute(
+                "SELECT id, last_checked_at, interval_hours, target_url FROM watchtower_targets WHERE active = 1"
+            ).fetchall()
+            conn.close()
+            now = datetime.utcnow()
+            due = [r for r in rows if is_due(r["last_checked_at"], r["interval_hours"], now)][:2]
+            for item in due:
+                try:
+                    await _run_watchtower_scan(int(item["id"]))
+                except HTTPException:
+                    pass
+                except Exception as exc:
+                    _record_security_event("watchtower_error", "", str(item["target_url"])[:180], str(exc)[:200])
+        except Exception:
+            pass
+
+
+@app.on_event("startup")
+async def _start_watchtower_loop():
+    app.state.watchtower_task = asyncio.create_task(_watchtower_loop())
+
+
+@app.on_event("shutdown")
+async def _stop_watchtower_loop():
+    task = getattr(app.state, "watchtower_task", None)
+    if task is not None:
+        task.cancel()
+
+
+@app.post("/api/watchtower/add")
+async def watchtower_add(payload: WatchtowerAddPayload, request: Request):
+    target = normalize_url((payload.target_url or "").strip())
+    allowed, _, reason = is_public_target(target)
+    if not allowed:
+        _record_security_event("ssrf_blocked", _client_ip(request), target[:180], reason)
+        raise HTTPException(status_code=400, detail=reason)
+    conn = get_db()
+    existing = conn.execute(
+        "SELECT id FROM watchtower_targets WHERE target_url = ? AND user_mobile = ?",
+        (target, normalize_mobile(payload.user_mobile)),
+    ).fetchone()
+    if existing:
+        target_id = int(existing["id"])
+        conn.execute(
+            "UPDATE watchtower_targets SET active = 1, interval_hours = ? WHERE id = ?",
+            (max(1, min(int(payload.interval_hours or 24), 720)), target_id),
+        )
+    else:
+        cur = conn.execute(
+            """INSERT INTO watchtower_targets
+               (target_url, user_mobile, interval_hours, last_score, last_exposed_count, last_checked_at, active, created_at)
+               VALUES (?, ?, ?, 100, 0, '', 1, ?)""",
+            (
+                target,
+                normalize_mobile(payload.user_mobile),
+                max(1, min(int(payload.interval_hours or 24), 720)),
+                datetime.utcnow().isoformat(),
+            ),
+        )
+        target_id = int(cur.lastrowid)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "target_id": target_id, "target_url": target, "active": True}
+
+
+@app.get("/api/watchtower/list")
+async def watchtower_list(request: Request):
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM watchtower_targets ORDER BY id DESC LIMIT 100"
+    ).fetchall()
+    conn.close()
+    return {
+        "ok": True,
+        "count": len(rows),
+        "targets": [_watchtower_view(dict(r)) for r in rows],
+    }
+
+
+@app.post("/api/watchtower/run-now/{target_id}")
+async def watchtower_run_now(target_id: int, request: Request):
+    return await _run_watchtower_scan(target_id)
+
+
+def _pdf_response(pdf_bytes: bytes, filename: str) -> Response:
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/report/pdf/{scan_id}")
+@app.post("/api/report/pdf/{scan_id}")
+async def executive_pdf_by_scan(scan_id: int, request: Request):
+    conn = get_db()
+    row = conn.execute("SELECT * FROM scan_history WHERE id = ?", (scan_id,)).fetchone()
+    exposed_rows = []
+    if row:
+        exposed_rows = conn.execute(
+            "SELECT * FROM exposed_keys WHERE scan_id = ? OR target_name = ? ORDER BY id DESC LIMIT 20",
+            (scan_id, row["target_name"]),
+        ).fetchall()
+    brand = conn.execute("SELECT * FROM agency_branding WHERE id = 1").fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Scan not found")
+
+    try:
+        findings = json.loads(row["findings_json"] or "[]")
+    except Exception:
+        findings = []
+    try:
+        ai_summary = json.loads(row["ai_summary_json"] or "{}") if "ai_summary_json" in row.keys() else {}
+    except Exception:
+        ai_summary = {}
+    summary = {
+        "critical": sum(1 for f in findings if str(f.get("severity", "")).lower() == "critical"),
+        "high": sum(1 for f in findings if str(f.get("severity", "")).lower() == "high"),
+        "medium": sum(1 for f in findings if str(f.get("severity", "")).lower() == "medium"),
+        "low": sum(1 for f in findings if str(f.get("severity", "")).lower() == "low"),
+        "info": sum(1 for f in findings if str(f.get("severity", "")).lower() == "info"),
+    }
+    exposed_keys = []
+    for er in exposed_rows:
+        d = dict(er)
+        try:
+            d["rotation"] = json.loads(d.get("rotation_json") or "[]")
+        except Exception:
+            d["rotation"] = []
+        d.pop("rotation_json", None)
+        exposed_keys.append(d)
+
+    pdf = generate_executive_pdf(
+        target_name=row["target_name"],
+        security_score=int(row["security_score"] or 0),
+        summary=summary,
+        findings=findings,
+        ai_summary=ai_summary,
+        exposed_keys=exposed_keys,
+        agency_name=(brand["agency_name"] if brand else "") or "KavachScan Cyber Consultancy",
+        agency_contact=(brand["agency_contact"] if brand else "") or "security@kavachscan.pro",
+        agency_tagline=(brand["agency_tagline"] if brand else "") or "Authorized App & Web Security Review",
+        generated_at=row["created_at"],
+    )
+    return _pdf_response(pdf, f"kavachscan-executive-report-{scan_id}.pdf")
+
+
+@app.post("/api/report/pdf-direct")
+async def executive_pdf_direct(payload: PdfDirectPayload, request: Request):
+    pdf = generate_executive_pdf(
+        target_name=payload.target_name,
+        security_score=payload.security_score,
+        summary=payload.summary,
+        findings=payload.findings,
+        ai_summary=payload.ai_summary,
+        exposed_keys=payload.exposed_keys,
+        agency_name=payload.agency_name or "KavachScan Cyber Consultancy",
+        agency_contact=payload.agency_contact or "security@kavachscan.pro",
+        agency_tagline=payload.agency_tagline or "Authorized App & Web Security Review",
+    )
+    return _pdf_response(pdf, "kavachscan-executive-report.pdf")
+
+
+@app.post("/api/scan/auto-heal")
+async def scan_auto_heal(payload: AutoHealPayload, request: Request):
+    cfg = _get_cfg_row()
+    finding = {
+        "title_en": payload.title,
+        "category": payload.category,
+        "exact_location": payload.exact_location,
+        "extracted_evidence": payload.extracted_evidence,
+    }
+    result = await generate_auto_heal_patch(
+        finding,
+        api_keys=[key for _, key in get_server_ai_keys()],
+        model=(payload.model or "").strip() or cfg.get("active_ai_model") or "gemini-3.5-flash-lite",
+    )
+    _record_telemetry(
+        event_type="auto_heal_patch",
+        target_name=str(payload.title or "")[:180],
+        ai_reply_summary=str(result.get("engine", ""))[:180],
+    )
+    return {"ok": True, "patch": result, "engine": result.get("engine")}
 
 
 @app.post("/api/scan/deep-hacker-xray")
@@ -2182,7 +2823,7 @@ def generate_dual_pdf_endpoint(payload: dict):
 async def ai_security_advisor(payload: AiAdvisorPayload):
     check_not_locked_down()
     cfg = _get_cfg_row()
-    model_name = cfg.get("active_ai_model") or "gemini-2.5-flash"
+    model_name = cfg.get("active_ai_model") or "gemini-3.5-flash-lite"
     failover = cfg.get("failover_enabled", 1) == 1
     keys = get_server_ai_keys()
     q_text = payload.question.strip() or "Bhai is scan ki poori Hinglish security briefing do aur fix code batao."
@@ -2221,7 +2862,7 @@ async def ai_security_advisor(payload: AiAdvisorPayload):
 async def ai_chat_copilot(payload: ChatCopilotPayload):
     check_not_locked_down()
     cfg = _get_cfg_row()
-    model_name = cfg.get("active_ai_model") or "gemini-2.5-flash"
+    model_name = cfg.get("active_ai_model") or "gemini-3.5-flash-lite"
     failover = cfg.get("failover_enabled", 1) == 1
     keys = get_server_ai_keys()
     res = await generate_copilot_reply(
@@ -2266,7 +2907,7 @@ async def ai_tts_endpoint(payload: TtsPayload):
 async def ai_voice_ask_json(payload: VoiceAskJsonPayload):
     check_not_locked_down()
     cfg = _get_cfg_row()
-    model_name = cfg.get("active_ai_model") or "gemini-2.5-flash"
+    model_name = cfg.get("active_ai_model") or "gemini-3.5-flash-lite"
     failover = cfg.get("failover_enabled", 1) == 1
     keys = get_server_ai_keys()
 
@@ -2313,7 +2954,7 @@ async def ai_voice_ask_multipart(
 ):
     check_not_locked_down()
     cfg = _get_cfg_row()
-    model_name = cfg.get("active_ai_model") or "gemini-2.5-flash"
+    model_name = cfg.get("active_ai_model") or "gemini-3.5-flash-lite"
     failover = cfg.get("failover_enabled", 1) == 1
     keys = get_server_ai_keys()
     raw_audio = await audio.read()
@@ -2397,7 +3038,7 @@ async def tools_repeater(payload: RepeaterPayload):
 async def run_specific_tool(tool_id: str, payload: ToolRunPayload):
     check_not_locked_down()
     cfg = _get_cfg_row()
-    model_name = cfg.get("active_ai_model") or "gemini-2.5-flash"
+    model_name = cfg.get("active_ai_model") or "gemini-3.5-flash-lite"
     keys = get_server_ai_keys()
     return await run_pentest_tool(
         tool_id=tool_id,
@@ -2439,7 +3080,7 @@ def ultra_storyboard(payload: PocPayload):
 async def ultra_pitch_mode(payload: ChatCopilotPayload):
     check_not_locked_down()
     cfg = _get_cfg_row()
-    model_name = cfg.get("active_ai_model") or "gemini-2.5-flash"
+    model_name = cfg.get("active_ai_model") or "gemini-3.5-flash-lite"
     keys = get_server_ai_keys()
     return await generate_copilot_reply(
         question=payload.question or "Client meeting mein financial impact (INR/USD), DPDP Act & CERT-In impact aur immediate patch ROI samjhao.",
@@ -2942,7 +3583,7 @@ def get_admin_red_alerts(request: Request, pin: str = Query("")):
     if cfg_row:
         c = dict(cfg_row)
         cfg_clean = {
-            "active_ai_model": c.get("active_ai_model", "gemini-2.5-flash"),
+            "active_ai_model": c.get("active_ai_model", "gemini-3.5-flash-lite"),
             "custom_ai_endpoint": c.get("custom_ai_endpoint", ""),
             "failover_enabled": c.get("failover_enabled", 1) == 1,
             "daily_free_scans": c.get("daily_free_scans", 5),
@@ -2996,6 +3637,7 @@ async def get_admin_web_dashboard_data(request: Request, pin: str = Query("")):
     licenses = json.loads(c.get("vip_license_keys_json") or "[]")
     active_licenses = sum(1 for k in licenses if isinstance(k, dict) and k.get("status", "Active") == "Active")
     rel_meta = await _fetch_cached_release_meta()
+    exposed_keys = _load_exposed_keys(80)
 
     return {
         "ok": True,
@@ -3004,6 +3646,7 @@ async def get_admin_web_dashboard_data(request: Request, pin: str = Query("")):
             "active_licenses": active_licenses,
             "red_alerts": total_alerts,
             "security_events": total_sec,
+            "exposed_keys": len(exposed_keys),
         },
         "scan_history": [dict(r) for r in scans],
         "telemetry_events": [dict(r) for r in events],
@@ -3011,7 +3654,7 @@ async def get_admin_web_dashboard_data(request: Request, pin: str = Query("")):
         "security_events": [dict(r) for r in sec_events],
         "red_alerts": [dict(r) for r in alerts],
         "admin_config": {
-            "active_ai_model": c.get("active_ai_model", "gemini-2.5-flash"),
+            "active_ai_model": c.get("active_ai_model", "gemini-3.5-flash-lite"),
             "custom_ai_endpoint": c.get("custom_ai_endpoint", ""),
             "failover_enabled": c.get("failover_enabled", 1) == 1,
             "daily_free_scans": c.get("daily_free_scans", 5),
@@ -3024,14 +3667,50 @@ async def get_admin_web_dashboard_data(request: Request, pin: str = Query("")):
         },
         "key_slots": get_masked_key_slots(),
         "release_meta": rel_meta,
+        "exposed_keys": exposed_keys,
     }
+
+
+@app.get("/api/admin/exposed-keys")
+async def get_exposed_keys_admin(request: Request, pin: str = Query("")):
+    """PIN-protected masked exposed-key ledger for external admin clients."""
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
+    rows = _load_exposed_keys(200)
+    return {
+        "ok": True,
+        "total": len(rows),
+        "open_count": sum(1 for r in rows if r.get("status") == "Open"),
+        "exposed_keys": rows,
+    }
+
+
+@app.post("/api/admin/exposed-keys/status")
+async def update_exposed_key_status(
+    request: Request,
+    pin: str = Query(""),
+    secret_type: str = Query(""),
+    location: str = Query(""),
+    status: str = Query("Resolved"),
+):
+    """Mark a masked key record Resolved after rotation (never exposes the key)."""
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
+    clean_status = status.strip()[:20] if status.strip() in ("Open", "Resolved", "Ignored") else "Resolved"
+    conn = get_db()
+    cur = conn.execute(
+        "UPDATE exposed_keys SET status = ? WHERE secret_type = ? AND exact_location = ?",
+        (clean_status, secret_type[:80], location[:220]),
+    )
+    changed = cur.rowcount
+    conn.commit()
+    conn.close()
+    return {"ok": True, "updated": changed, "status": clean_status}
 
 
 @app.post("/api/admin/test-ai")
 async def admin_test_ai(payload: AdminPinPayload, request: Request, pin: str = Query("")):
     verify_admin_pin(_extract_admin_pin(request, payload.pin or pin), _client_ip(request))
     cfg = _get_cfg_row()
-    model = payload.model or cfg.get("active_ai_model") or "gemini-2.5-flash"
+    model = payload.model or cfg.get("active_ai_model") or "gemini-3.5-flash-lite"
     return await test_ai_slots(get_server_ai_keys(), model)
 
 

@@ -64,9 +64,9 @@ async def call_gemini_with_failover(
         return {"ok": False, "error": "No AI API keys configured"}
 
     slots_to_try = keys if failover_enabled else keys[:1]
-    effective_model = model_name or "gemini-2.5-flash"
-    if effective_model == "gemini-4-hydrogen":
-        effective_model = "gemini-2.5-flash"
+    effective_model = model_name or "gemini-3.5-flash-lite"
+    if effective_model in ("gemini-4-hydrogen", "gemini-2.5-flash"):
+        effective_model = "gemini-3.5-flash-lite"
 
     payload: dict = {"contents": contents}
     if system_instruction:
@@ -77,9 +77,10 @@ async def call_gemini_with_failover(
     last_err = "Unknown AI error"
     async with httpx.AsyncClient(timeout=22.0) as client:
         for slot, api_key in slots_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{effective_model}:generateContent?key={api_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{effective_model}:generateContent"
             try:
-                resp = await client.post(url, json=payload)
+                # Header-based auth keeps keys out of URLs / proxy logs.
+                resp = await client.post(url, json=payload, headers={"x-goog-api-key": api_key})
                 if resp.status_code == 200:
                     data = resp.json()
                     cands = data.get("candidates") or []
@@ -459,7 +460,7 @@ async def synthesize_indian_male_voice(
         slots = keys if failover_enabled else keys[:1]
         async with httpx.AsyncClient(timeout=20.0) as client:
             for slot, api_key in slots:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
+                url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
                 payload = {
                     "contents": [{"parts": [{"text": tts_prompt}]}],
                     "generationConfig": {
@@ -472,7 +473,7 @@ async def synthesize_indian_male_voice(
                     },
                 }
                 try:
-                    resp = await client.post(url, json=payload)
+                    resp = await client.post(url, json=payload, headers={"x-goog-api-key": api_key})
                     if resp.status_code == 200:
                         data = resp.json()
                         parts = data["candidates"][0]["content"]["parts"]

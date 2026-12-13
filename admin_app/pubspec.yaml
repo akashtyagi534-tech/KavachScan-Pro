@@ -1,6 +1,6 @@
 name: kavachscan_admin
 description: KavachScan Master Red-Alert Admin Control App
-version: 4.4.0+18
+version: 4.6.0+20
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
