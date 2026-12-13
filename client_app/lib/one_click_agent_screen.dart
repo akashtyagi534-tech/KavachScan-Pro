@@ -682,6 +682,67 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
     );
   }
 
+  /// v4.9.1 — server-provided zero-typing tamper config.
+  Widget _autoTamperCard() {
+    final raw = report?['auto_fill_tamper_config'];
+    if (raw is! Map) return const SizedBox.shrink();
+    final cfg = Map<String, dynamic>.from(raw);
+    final transaction = (cfg['suggested_transaction_url'] ?? cfg['primary_origin'] ?? '').toString();
+    if (transaction.isEmpty) return const SizedBox.shrink();
+    final payload = cfg['suggested_payload'];
+    final precheckHit = cfg['precheck_risk_detected'] == true;
+    return _card(
+      title: '⚡ Auto-Tamper Ready (₹10 → ₹500)',
+      accent: kAlertOrange,
+      children: [
+        Text(
+          transaction,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white70, fontSize: 11),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          precheckHit
+              ? 'Safe pre-check: payment/balance route exposed'
+              : 'Endpoint, method & payload scan se auto-detect hue',
+          style: TextStyle(
+            color: precheckHit ? kAlertCrimson : Colors.white38,
+            fontSize: 10,
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => ApiTamperScreen(
+                  apiBase: widget.apiBase,
+                  isHindi: widget.isHindi,
+                  initialTargetUrl: transaction,
+                  initialBalanceUrl: (cfg['suggested_balance_url'] ?? '').toString(),
+                  initialPayload: payload is Map ? Map<String, dynamic>.from(payload) : null,
+                  initialMethod: (cfg['suggested_method'] ?? 'POST').toString(),
+                ),
+              ),
+            ),
+            icon: const Icon(Icons.bolt_rounded, size: 16),
+            label: const Text(
+              'Open Auto-Filled Tamper',
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: kAlertOrange,
+              foregroundColor: kObsidianBg,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   /// POST /api/watchtower/add — 24/7 monitoring for this target.
   Future<void> addToWatchtower() async {
     final origins = _listOf(report?['discovered_backend_origins']);
@@ -861,6 +922,8 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
               if (report?['unified_chain_audit'] == true) ...[
                 _unifiedResultCards(),
               ],
+              _autoTamperCard(),
+              const SizedBox(height: 12),
               _card(
                 title: widget.isHindi ? 'AI Summary' : 'AI Summary',
                 accent: kCyberCyan,

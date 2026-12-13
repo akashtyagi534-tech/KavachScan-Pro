@@ -685,6 +685,74 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     );
   }
 
+  /// v4.9.1 — zero-typing tamper card fed by `auto_fill_tamper_config`.
+  Widget _autoTamperReadyCard() {
+    final raw = result?['auto_fill_tamper_config'];
+    if (raw is! Map) return const SizedBox.shrink();
+    final cfg = Map<String, dynamic>.from(raw);
+    final transaction = (cfg['suggested_transaction_url'] ?? cfg['primary_origin'] ?? '').toString();
+    if (transaction.isEmpty) return const SizedBox.shrink();
+    final payload = cfg['suggested_payload'];
+    final precheckHit = cfg['precheck_risk_detected'] == true;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+      child: GestureDetector(
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ApiTamperScreen(
+              apiBase: widget.apiBase,
+              isHindi: widget.isHindi,
+              initialTargetUrl: transaction,
+              initialBalanceUrl: (cfg['suggested_balance_url'] ?? '').toString(),
+              initialPayload: payload is Map ? Map<String, dynamic>.from(payload) : null,
+              initialMethod: (cfg['suggested_method'] ?? 'POST').toString(),
+            ),
+          ),
+        ),
+        child: FrostedGlassCard(
+          padding: const EdgeInsets.all(12),
+          borderColor: kAlertOrange.withOpacity(0.8),
+          child: Row(
+            children: [
+              const Icon(Icons.bolt_rounded, color: kAlertOrange, size: 26),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '⚡ Auto-Tamper Ready (₹10 → ₹500)',
+                      style: TextStyle(
+                          color: kAlertOrange, fontWeight: FontWeight.w900, fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      transaction,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white70, fontSize: 10),
+                    ),
+                    Text(
+                      precheckHit
+                          ? 'Safe pre-check: payment/balance route exposed'
+                          : 'Tap to pre-fill endpoint, payload & session flow',
+                      style: TextStyle(
+                        color: precheckHit ? kAlertCrimson : Colors.white38,
+                        fontSize: 9.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, color: Colors.white38),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   /// Handles server-driven cards without shipping a new APK.
   void _handleDynamicAction(Map<String, dynamic> card) {
     final action = (card['action'] ?? '').toString();
@@ -5640,6 +5708,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
         ),
 
         // Prominent 1-Tap Bottom "Download Complete Audit Report (PDF)" & "Copy Client Summary" Buttons
+        _autoTamperReadyCard(),
         if (result != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),

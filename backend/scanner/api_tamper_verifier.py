@@ -116,16 +116,19 @@ def _auth_headers(token: str) -> dict[str, str]:
         return {"Authorization": raw.split(":", 1)[1].strip()}
     if low.startswith("bearer "):
         return {"Authorization": raw}
+    if low.startswith("token:"):
+        return {"token": raw.split(":", 1)[1].strip()}
     if low.startswith("cookie:"):
         return {"Cookie": raw.split(":", 1)[1].strip()}
     if ";" in raw or ("=" in raw and " " not in raw):
         return {"Cookie": raw}
-    return {"Authorization": f"Bearer {raw}"}
+    # Raw token: satisfy both standard REST (Bearer) and H5 gaming (token) APIs.
+    return {"Authorization": f"Bearer {raw}", "token": raw}
 
 
 def _headers(token: str = "", authorized: bool = True) -> dict[str, str]:
     headers = {
-        "User-Agent": "KavachScan-Authorized-Tamper-PoC/4.8 (+client-approved-test-account)",
+        "User-Agent": "KavachScan-Authorized-Tamper-PoC/4.9.1 (+client-approved-test-account)",
         "Accept": "application/json, text/plain;q=0.9, */*;q=0.5",
         "Content-Type": "application/json",
         "X-Kavach-Probe": "authorized-amount-tamper",
@@ -341,6 +344,16 @@ async def _fetch_balance(
             "body_preview": "",
             "error": type(exc).__name__,
         }
+
+
+def _flexible_url(raw: str) -> str:
+    """Accept a bare domain/path (x738xc.net/api/...) and prepend https://."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", text):
+        text = "https://" + text.lstrip("/")
+    return normalize_url(text)
 
 
 def _auto_balance_urls(target_url: str) -> list[str]:
@@ -639,9 +652,9 @@ async def run_authorized_amount_tamper_poc(
     if method not in SAFE_METHODS:
         raise ValueError("method must be POST, PUT or PATCH for an amount-tamper proof")
 
-    target_url = normalize_url(target_url)
+    target_url = _flexible_url(target_url)
     if balance_check_url:
-        balance_check_url = normalize_url(balance_check_url)
+        balance_check_url = _flexible_url(balance_check_url)
     for label, candidate in (("target_url", target_url), ("balance_check_url", balance_check_url)):
         if not candidate:
             continue
@@ -1481,6 +1494,9 @@ async def run_all_in_one_tamper_poc(
     if authorized_test_account is not True:
         raise ValueError("Explicit authorized_test_account=True confirmation is required")
 
+    target_url = _flexible_url(target_url)
+    balance_check_url = _flexible_url(balance_check_url) if balance_check_url else ""
+
     apk_surface: dict = {}
     raw_tokens: list[str] = []
     if apk_bytes:
@@ -1704,3 +1720,239 @@ async def run_all_in_one_tamper_poc(
         }
     )
     return out
+
+
+# ---------------------------------------------------------------------------
+# v4.9.1 - smart SDK filter, auto-fill tamper config and safe pre-probe
+# ---------------------------------------------------------------------------
+AUTO_AMOUNT_KEYS = (
+    "rechargeAmount",
+    "orderAmount",
+    "depositAmount",
+    "bonus_amount",
+    "win_amount",
+    "amount",
+    "money",
+    "coins",
+    "gold",
+    "price",
+    "credit",
+    "value",
+)
+TRANSACTION_HINTS = (
+    "recharge",
+    "deposit",
+    "createorder",
+    "create-order",
+    "order",
+    "claim",
+    "bonus",
+    "withdraw",
+    "payout",
+    "bet",
+    "spin",
+    "credit",
+    "pay",
+    "wallet",
+)
+BALANCE_ROUTE_HINTS = ("balance", "userinfo", "user-info", "profile", "wallet")
+
+
+def _is_noise_host(host: str) -> bool:
+    h = (host or "").lower().rstrip(".")
+    return any(h == suffix or h.endswith("." + suffix) for suffix in AUTO_EXTRACT_IGNORE_SUFFIXES)
+
+
+def _surface_url_allowed(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    return bool(host) and _plausible_host(host) and not _is_noise_host(host)
+
+
+def _money_marker(text: str) -> bool:
+    low = (text or "").lower()
+    return any(
+        key in low
+        for key in (
+            '"amount"', '"balance"', '"wallet"', '"coins"', '"credit"',
+            '"money"', '"gold"', '"bonus"', '"deposit"',
+        )
+    )
+
+
+def _detect_amount_key(text: str) -> str:
+    hay = (text or "")[:200_000]
+    for key in AUTO_AMOUNT_KEYS:
+        if re.search(rf"(?i)[\"']?{re.escape(key)}[\"']?\s*[:=]", hay):
+            return key
+    return ""
+
+
+def _pick_endpoint(endpoints: list[str], hints: tuple[str, ...]) -> str:
+    for hint in hints:
+        for endpoint in endpoints:
+            if hint in endpoint.lower():
+                return endpoint
+    return ""
+
+
+async def safe_tamper_precheck(
+    transaction_url: str,
+    balance_url: str = "",
+    token: str = "",
+) -> dict:
+    """Non-destructive OPTIONS/GET pre-check. Never sends a mutating request."""
+    out: dict = {"checked": False, "risk_detected": False, "reasons": [], "probes": []}
+    candidates = [u for u in (transaction_url, balance_url) if u]
+    if not candidates:
+        return out
+    for candidate in candidates:
+        allowed, _resolved, reason = is_public_target(_flexible_url(candidate))
+        if not allowed:
+            out["probes"].append({"url": candidate, "skipped": reason})
+            return out
+
+    out["checked"] = True
+    timeout = httpx.Timeout(4.0, connect=3.0)
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=False,
+        headers=_headers("", authorized=False),
+    ) as client:
+        if transaction_url:
+            for method in ("OPTIONS", "GET"):
+                try:
+                    resp = await client.request(method, _flexible_url(transaction_url))
+                except Exception as exc:
+                    out["probes"].append({"label": "transaction", "method": method, "error": type(exc).__name__})
+                    continue
+                acao = str(resp.headers.get("access-control-allow-origin") or "")
+                out["probes"].append(
+                    {
+                        "label": "transaction",
+                        "method": method,
+                        "status": resp.status_code,
+                        "cors_wildcard": acao.strip() == "*",
+                        "auth_gate": resp.status_code in (401, 403),
+                    }
+                )
+                if method == "OPTIONS" and acao.strip() == "*":
+                    out["reasons"].append("cors_wildcard_on_payment_route")
+                if method == "GET" and 200 <= resp.status_code < 300 and _money_marker(resp.text[:8000]):
+                    out["reasons"].append("unauthenticated_payment_route_2xx")
+        if balance_url:
+            try:
+                resp = await client.get(_flexible_url(balance_url))
+                body = resp.text[:8000]
+                balance = None
+                try:
+                    balance = _extract_balance(resp.json())
+                except Exception:
+                    balance = _regex_balance(body)
+                out["probes"].append(
+                    {
+                        "label": "balance",
+                        "method": "GET",
+                        "status": resp.status_code,
+                        "balance_found": balance is not None,
+                        "auth_gate": resp.status_code in (401, 403),
+                    }
+                )
+                if 200 <= resp.status_code < 300 and balance is not None:
+                    out["reasons"].append("unauthenticated_balance_read")
+            except Exception as exc:
+                out["probes"].append({"label": "balance", "method": "GET", "error": type(exc).__name__})
+
+    out["reasons"] = sorted(set(out["reasons"]))
+    out["risk_detected"] = bool(out["reasons"])
+    return out
+
+
+async def build_auto_fill_tamper_config(
+    urls: list[str] | None = None,
+    text: str = "",
+    endpoints: list[str] | None = None,
+    origins: list[str] | None = None,
+    run_precheck: bool = True,
+    token: str = "",
+) -> dict:
+    """Return a ready-to-use tamper config for any website/APK scan response."""
+    raw_urls = [str(u).strip() for u in (urls or []) if str(u).strip()]
+    raw_urls = [u for u in raw_urls if len(u) <= 2000]
+
+    origin_list: list[str] = []
+    for raw in (origins or []):
+        candidate = _flexible_url(str(raw))
+        if candidate and _surface_url_allowed(candidate):
+            origin_list.append(candidate.rstrip("/"))
+    if not origin_list:
+        for entry in extract_backend_origins(raw_urls, limit=3):
+            origin = entry["origin"]
+            if _surface_url_allowed(origin):
+                origin_list.append(origin)
+    origin_list = list(dict.fromkeys(origin_list))
+    origin_list.sort(key=lambda o: _host_placeholder_penalty(urlparse(o).hostname or ""))
+
+    endpoint_list: list[str] = []
+    for raw in (endpoints or []):
+        candidate = _flexible_url(str(raw))
+        if candidate and _surface_url_allowed(candidate):
+            endpoint_list.append(candidate)
+    for url in raw_urls:
+        low = url.lower()
+        if not any(hint in low for hint in TRANSACTION_HINTS + BALANCE_ROUTE_HINTS):
+            continue
+        if _surface_url_allowed(url):
+            endpoint_list.append(url)
+    endpoint_list = list(dict.fromkeys(endpoint_list))
+    endpoint_list.sort(
+        key=lambda u: (
+            1 if _host_placeholder_penalty(urlparse(u).hostname or "") else 0,
+            _rank_endpoint(u),
+            len(u),
+        )
+    )
+
+    primary_origin = origin_list[0] if origin_list else (
+        f"{urlparse(endpoint_list[0]).scheme}://{urlparse(endpoint_list[0]).netloc}"
+        if endpoint_list
+        else ""
+    )
+    suggested_transaction = _pick_endpoint(endpoint_list, TRANSACTION_HINTS)
+    suggested_balance = _pick_endpoint(endpoint_list, BALANCE_ROUTE_HINTS)
+    if not suggested_transaction:
+        suggested_transaction = endpoint_list[0] if endpoint_list else primary_origin
+    if not suggested_balance and primary_origin:
+        suggested_balance = ""
+
+    detected_amount_key = _detect_amount_key(text) or "amount"
+    precheck = (
+        await safe_tamper_precheck(suggested_transaction, suggested_balance, token)
+        if run_precheck and suggested_transaction
+        else {"checked": False, "risk_detected": False, "reasons": [], "probes": []}
+    )
+
+    noise_hosts = sorted(
+        {
+            (urlparse(u).hostname or "").lower()
+            for u in raw_urls
+            if (urlparse(u).hostname or "") and _is_noise_host(urlparse(u).hostname or "")
+        }
+    )
+
+    return {
+        "primary_origin": primary_origin,
+        "suggested_transaction_url": suggested_transaction,
+        "suggested_balance_url": suggested_balance or "",
+        "suggested_method": "POST",
+        "suggested_payload": {detected_amount_key: 10},
+        "detected_amount_key": detected_amount_key,
+        "auto_filled_tamper_ready": bool(suggested_transaction),
+        "precheck_risk_detected": bool(precheck.get("risk_detected")),
+        "precheck": precheck,
+        "sdk_noise_hosts_filtered": noise_hosts[:12],
+        "badge": (
+            "⚡ Auto-Filled Tamper Ready"
+            if precheck.get("risk_detected")
+            else ("⚡ Auto-Fill Ready" if suggested_transaction else "No tamper target found")
+        ),
+    }

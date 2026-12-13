@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'test_id_session_grabber.dart';
 import 'theme.dart';
 
 /// v4.8.0 — Authorized Test-ID Amount Tamper PoC (Rs.10 -> Rs.500).
@@ -21,12 +22,20 @@ class ApiTamperScreen extends StatefulWidget {
   final String apiBase;
   final bool isHindi;
   final String initialTargetUrl;
+  final String initialBalanceUrl;
+  final String initialToken;
+  final Map<String, dynamic>? initialPayload;
+  final String initialMethod;
 
   const ApiTamperScreen({
     super.key,
     required this.apiBase,
     this.isHindi = true,
     this.initialTargetUrl = '',
+    this.initialBalanceUrl = '',
+    this.initialToken = '',
+    this.initialPayload,
+    this.initialMethod = 'POST',
   });
 
   @override
@@ -67,6 +76,22 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     if (widget.initialTargetUrl.trim().isNotEmpty) {
       final raw = widget.initialTargetUrl.trim();
       targetCtrl.text = raw.startsWith('http') ? raw : 'https://$raw';
+    }
+    if (widget.initialBalanceUrl.trim().isNotEmpty) {
+      final raw = widget.initialBalanceUrl.trim();
+      balanceCtrl.text = raw.startsWith('http') ? raw : 'https://$raw';
+    }
+    if (widget.initialToken.trim().isNotEmpty) {
+      tokenCtrl.text = widget.initialToken.trim();
+    }
+    if (widget.initialPayload != null) {
+      try {
+        payloadCtrl.text = jsonEncode(widget.initialPayload);
+      } catch (_) {}
+    }
+    final initialMethod = widget.initialMethod.toUpperCase();
+    if (const ['POST', 'PUT', 'PATCH'].contains(initialMethod)) {
+      method = initialMethod;
     }
   }
 
@@ -227,6 +252,38 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     } catch (e) {
       _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
     }
+  }
+
+  Future<void> _openSessionGrabber() async {
+    final session = await Navigator.push<GrabbedSession>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TestIdSessionGrabber(
+          initialUrl: targetCtrl.text.trim(),
+          isHindi: hi,
+        ),
+      ),
+    );
+    if (session == null || !mounted) return;
+    setState(() {
+      final transaction = session.transactionUrl;
+      if (transaction != null && transaction.isNotEmpty) targetCtrl.text = transaction;
+      final balance = session.balanceUrl;
+      if (balance != null && balance.isNotEmpty) balanceCtrl.text = balance;
+      final token = session.token;
+      if (token != null && token.isNotEmpty) {
+        tokenCtrl.text = token;
+      } else {
+        final cookie = session.cookie;
+        if (cookie != null && cookie.isNotEmpty) tokenCtrl.text = 'Cookie: $cookie';
+      }
+      final payload = session.payload;
+      if (payload != null && payload.isNotEmpty) payloadCtrl.text = jsonEncode(payload);
+      if (const ['POST', 'PUT', 'PATCH'].contains(session.method)) method = session.method;
+    });
+    _snack(hi
+        ? 'Session auto-fill ho gaya. Ab ₹10 → ₹500 check chalao.'
+        : 'Session auto-filled. Now run the ₹10 → ₹500 check.');
   }
 
   Future<void> _extractSurface() async {
@@ -665,6 +722,23 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            onPressed: _openSessionGrabber,
+            icon: const Icon(Icons.login_rounded, size: 17),
+            label: Text(
+              hi ? '🔑 Login Test ID (Auto-Grab Session)' : '🔑 Login Test ID (Auto-Grab Session)',
+              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: kCyberCyan,
+              foregroundColor: kObsidianBg,
+              padding: const EdgeInsets.symmetric(vertical: 10),
+            ),
+          ),
         ),
         if (apkBytes != null) ...[
           const SizedBox(height: 8),

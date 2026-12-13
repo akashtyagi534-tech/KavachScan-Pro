@@ -1,0 +1,527 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+import 'theme.dart';
+
+/// Session captured from an authorized test-ID login.
+class GrabbedSession {
+  final String? token;
+  final String? cookie;
+  final String? transactionUrl;
+  final String? balanceUrl;
+  final Map<String, dynamic>? payload;
+  final String method;
+
+  const GrabbedSession({
+    this.token,
+    this.cookie,
+    this.transactionUrl,
+    this.balanceUrl,
+    this.payload,
+    this.method = 'POST',
+  });
+}
+
+/// v4.9.1 — In-app Test-ID login with a network/storage observer.
+///
+/// Opens the target H5 game / website inside a WebView, hooks fetch, XHR,
+/// localStorage, sessionStorage and document.cookie, then returns the live
+/// bearer token / cookie, recharge API + payload and balance API in one tap.
+class TestIdSessionGrabber extends StatefulWidget {
+  final String initialUrl;
+  final bool isHindi;
+
+  const TestIdSessionGrabber({
+    super.key,
+    required this.initialUrl,
+    this.isHindi = true,
+  });
+
+  @override
+  State<TestIdSessionGrabber> createState() => _TestIdSessionGrabberState();
+}
+
+class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
+  late final WebViewController _controller;
+  final urlCtrl = TextEditingController();
+
+  bool _loading = false;
+  String? _token;
+  String? _cookie;
+  String? _transactionUrl;
+  String? _balanceUrl;
+  Map<String, dynamic>? _payload;
+  String _method = 'POST';
+  int _capturedCount = 0;
+
+  bool get hi => widget.isHindi;
+
+  static const _amountKeys = [
+    'rechargeAmount',
+    'orderAmount',
+    'depositAmount',
+    'bonus_amount',
+    'win_amount',
+    'amount',
+    'money',
+    'coins',
+    'gold',
+    'price',
+    'credit',
+    'value',
+  ];
+  static const _moneyHints = [
+    'recharge',
+    'deposit',
+    'createorder',
+    'create-order',
+    'order',
+    'claim',
+    'bonus',
+    'withdraw',
+    'payout',
+    'bet',
+    'spin',
+    'credit',
+    'pay',
+  ];
+  static const _balanceHints = ['balance', 'userinfo', 'user-info', 'profile', 'wallet'];
+
+  @override
+  void initState() {
+    super.initState();
+    urlCtrl.text = widget.initialUrl;
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(kObsidianBg)
+      ..addJavaScriptChannel('KavachGrabber', onMessageReceived: _onJsMessage)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageStarted: (_) {
+            if (mounted) setState(() => _loading = true);
+          },
+          onPageFinished: (_) async {
+            await _injectHooks();
+            if (mounted) setState(() => _loading = false);
+          },
+        ),
+      );
+    if (widget.initialUrl.trim().isNotEmpty) {
+      _controller.loadRequest(Uri.parse(_withScheme(widget.initialUrl)));
+    }
+  }
+
+  @override
+  void dispose() {
+    urlCtrl.dispose();
+    super.dispose();
+  }
+
+  String _withScheme(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return text;
+    if (text.startsWith('http://') || text.startsWith('https://')) return text;
+    return 'https://${text.replaceFirst(RegExp(r'^/+'), '')}';
+  }
+
+  Future<void> _injectHooks() async {
+    try {
+      await _controller.runJavaScript(_hookJs);
+    } catch (_) {}
+  }
+
+  void _go() {
+    final url = _withScheme(urlCtrl.text);
+    if (url.isEmpty) return;
+    urlCtrl.text = url;
+    _controller.loadRequest(Uri.parse(url));
+  }
+
+  void _onJsMessage(JavaScriptMessage message) {
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(message.message);
+    } catch (_) {
+      return;
+    }
+    if (decoded is! Map) return;
+    if (decoded['type'] == 'storage') {
+      _handleStorage(decoded['data']);
+    } else if (decoded['type'] == 'api') {
+      _handleApi(decoded);
+    }
+  }
+
+  void _handleStorage(dynamic raw) {
+    if (raw is! Map) return;
+    var changed = false;
+    raw.forEach((key, value) {
+      final k = key.toString().toLowerCase();
+      final v = value?.toString() ?? '';
+      if (v.isEmpty) return;
+      if (k.contains('cookie')) {
+        _cookie = v;
+        changed = true;
+      } else if ((k.contains('token') || k.contains('auth') || k.contains('jwt') || k.contains('session')) &&
+          v.length >= 8) {
+        final candidate = _cleanToken(v);
+        if (candidate != null) {
+          _token = candidate;
+          changed = true;
+        }
+      }
+    });
+    if (changed) _bumpCount();
+  }
+
+  void _handleApi(Map<dynamic, dynamic> event) {
+    final url = (event['url'] ?? '').toString();
+    final method = (event['method'] ?? 'GET').toString().toUpperCase();
+    final headersRaw = event['headers'];
+    final headers = <String, String>{};
+    if (headersRaw is Map) {
+      headersRaw.forEach((k, v) => headers[k.toString().toLowerCase()] = v.toString());
+    }
+    final bodyRaw = (event['body'] ?? '').toString();
+    final responseRaw = (event['response'] ?? '').toString();
+
+    final bodyJson = _jsonOrQuery(bodyRaw);
+    final respJson = _jsonOrQuery(responseRaw);
+
+    final tokenCandidate = _tokenFromHeaders(headers) ??
+        _tokenFromJson(bodyJson) ??
+        _tokenFromJson(respJson);
+    if (tokenCandidate != null) _token = tokenCandidate;
+
+    final low = url.toLowerCase();
+    final isMoney = _moneyHints.any(low.contains);
+    final isBalance = _balanceHints.any(low.contains) || _hasBalanceKey(respJson);
+
+    if (isMoney && method != 'GET') {
+      _transactionUrl = url;
+      _method = method;
+      _payload = _extractPayload(bodyJson, respJson) ?? _payload;
+    }
+    if (isBalance) {
+      _balanceUrl = url;
+    }
+    if (isMoney || isBalance || tokenCandidate != null) {
+      _bumpCount();
+    }
+  }
+
+  void _bumpCount() {
+    if (!mounted) return;
+    setState(() => _capturedCount += 1);
+  }
+
+  String? _cleanToken(String raw) {
+    var value = raw.trim();
+    if (value.length < 8) return null;
+    if (value.contains(' ')) {
+      final first = value.split(' ').first.toLowerCase();
+      if (first == 'bearer') return value;
+    }
+    if (value.toLowerCase().startsWith('token=')) {
+      return value.substring(6);
+    }
+    if (value.startsWith('{') || value.startsWith('[')) return null;
+    return value;
+  }
+
+  String? _tokenFromHeaders(Map<String, String> headers) {
+    for (final key in const [
+      'authorization',
+      'token',
+      'x-token',
+      'x-auth-token',
+      'access-token',
+      'x-access-token',
+    ]) {
+      final value = headers[key];
+      if (value != null && value.trim().isNotEmpty) return _cleanToken(value);
+    }
+    final cookie = headers['cookie'];
+    if (cookie != null && cookie.trim().isNotEmpty) {
+      _cookie = cookie;
+      return null;
+    }
+    return null;
+  }
+
+  String? _tokenFromJson(dynamic obj) {
+    if (obj is! Map) return null;
+    for (final key in const ['access_token', 'accessToken', 'token', 'auth_token', 'authToken', 'jwt', 'session']) {
+      final value = obj[key];
+      if (value is String && value.trim().length >= 8) return _cleanToken(value);
+    }
+    for (final value in obj.values) {
+      final nested = _tokenFromJson(value);
+      if (nested != null) return nested;
+    }
+    return null;
+  }
+
+  dynamic _jsonOrQuery(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    try {
+      return jsonDecode(text);
+    } catch (_) {}
+    if (text.contains('=') && !text.contains('<')) {
+      try {
+        return Uri.splitQueryString(text);
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _extractPayload(dynamic body, dynamic response) {
+    for (final source in [body, response]) {
+      final found = _findAmount(source);
+      if (found != null) return found;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _findAmount(dynamic obj, [int depth = 0]) {
+    if (depth > 4 || obj == null) return null;
+    if (obj is Map) {
+      for (final key in _amountKeys) {
+        if (obj.containsKey(key)) {
+          return {key: obj[key]};
+        }
+      }
+      for (final value in obj.values) {
+        final nested = _findAmount(value, depth + 1);
+        if (nested != null) return nested;
+      }
+    } else if (obj is List) {
+      for (final item in obj.take(20)) {
+        final nested = _findAmount(item, depth + 1);
+        if (nested != null) return nested;
+      }
+    }
+    return null;
+  }
+
+  bool _hasBalanceKey(dynamic obj, [int depth = 0]) {
+    if (depth > 3 || obj == null) return false;
+    if (obj is Map) {
+      for (final key in obj.keys) {
+        if (const ['balance', 'wallet', 'coins', 'credits'].contains(key.toString().toLowerCase())) {
+          return true;
+        }
+      }
+      for (final value in obj.values) {
+        if (_hasBalanceKey(value, depth + 1)) return true;
+      }
+    }
+    return false;
+  }
+
+  String _mask(String? value) {
+    if (value == null || value.isEmpty) return '--';
+    if (value.length <= 10) return '*' * value.length;
+    return '${value.substring(0, 6)}...${value.substring(value.length - 4)}';
+  }
+
+  bool get _hasCapture =>
+      _token != null || _cookie != null || _transactionUrl != null || _balanceUrl != null;
+
+  void _autoFill() {
+    Navigator.pop(
+      context,
+      GrabbedSession(
+        token: _token,
+        cookie: _cookie,
+        transactionUrl: _transactionUrl,
+        balanceUrl: _balanceUrl,
+        payload: _payload,
+        method: _method,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: kObsidianBg,
+      appBar: AppBar(
+        backgroundColor: kMidnightNavy,
+        foregroundColor: kElectricEmerald,
+        title: Text(
+          hi ? '🔑 Test ID Login & Session Grab' : '🔑 Test ID Login & Session Grab',
+          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15.5),
+        ),
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: urlCtrl,
+                    textInputAction: TextInputAction.go,
+                    onSubmitted: (_) => _go(),
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                    decoration: InputDecoration(
+                      hintText: 'https://game.example.com/login',
+                      hintStyle: const TextStyle(color: Colors.white38, fontSize: 11.5),
+                      filled: true,
+                      fillColor: kGlassSurface,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  onPressed: _go,
+                  icon: const Icon(Icons.arrow_forward_rounded, color: kElectricEmerald),
+                  tooltip: 'Open',
+                ),
+                IconButton(
+                  onPressed: () => _controller.reload(),
+                  icon: const Icon(Icons.refresh_rounded, color: kCyberCyan),
+                  tooltip: 'Reload',
+                ),
+              ],
+            ),
+          ),
+          if (_loading) const LinearProgressIndicator(minHeight: 2, color: kElectricEmerald),
+          Expanded(
+            child: Stack(
+              children: [
+                WebViewWidget(controller: _controller),
+                if (_hasCapture)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 14,
+                    child: GestureDetector(
+                      onTap: _autoFill,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: kElectricEmerald,
+                          borderRadius: BorderRadius.circular(16),
+                          boxShadow: [
+                            BoxShadow(
+                              color: kElectricEmerald.withOpacity(0.35),
+                              blurRadius: 18,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              hi
+                                  ? '✅ Test ID Session & Payment API Captured! Tap to Auto-Fill'
+                                  : '✅ Test ID Session & Payment API captured! Tap to auto-fill',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: kObsidianBg,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'token ${_mask(_token ?? _cookie)}'
+                              '${_transactionUrl != null ? ' • recharge ✓' : ''}'
+                              '${_balanceUrl != null ? ' • balance ✓' : ''}'
+                              ' • events $_capturedCount',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: Color(0xFF06351F), fontSize: 10),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static const String _hookJs = r'''
+(function(){
+  if (window.__kavachHooked) { try { window.kavachSnap && window.kavachSnap(); } catch(e) {} return; }
+  window.__kavachHooked = true;
+  function post(obj){ try { KavachGrabber.postMessage(JSON.stringify(obj)); } catch(e) {} }
+  function hdrToObj(h){
+    var o = {};
+    try {
+      if (!h) return o;
+      if (typeof h.forEach === 'function' && !Array.isArray(h)) { h.forEach(function(v,k){ o[k]=v; }); }
+      else if (Array.isArray(h)) { h.forEach(function(p){ o[p[0]]=p[1]; }); }
+      else { Object.keys(h).forEach(function(k){ o[k]=h[k]; }); }
+    } catch(e) {}
+    return o;
+  }
+  function bodyText(body){
+    try {
+      if (!body) return '';
+      if (typeof body === 'string') return body;
+      if (body.entries && typeof body.forEach === 'function') {
+        var parts = [];
+        body.forEach(function(v,k){ parts.push(k + '=' + v); });
+        return parts.join('&');
+      }
+      return JSON.stringify(body);
+    } catch(e) { return ''; }
+  }
+  function grabApi(url, method, body, headers, response){
+    try {
+      post({type:'api', url:String(url||''), method:String(method||'GET'),
+            body: bodyText(body).slice(0,4000), headers: hdrToObj(headers),
+            response: String(response||'').slice(0,4000)});
+    } catch(e) {}
+  }
+  var origFetch = window.fetch;
+  if (origFetch) {
+    window.fetch = function(input, init){
+      init = init || {};
+      var url = (typeof input === 'string') ? input : ((input && input.url) || '');
+      var method = (init.method || (input && input.method) || 'GET').toUpperCase();
+      var body = init.body || '';
+      var headers = init.headers || (input && input.headers) || {};
+      return origFetch.apply(this, arguments).then(function(resp){
+        try { resp.clone().text().then(function(t){ grabApi(url, method, body, headers, t); }); } catch(e) {}
+        return resp;
+      });
+    };
+  }
+  var XO = XMLHttpRequest.prototype.open;
+  var XS = XMLHttpRequest.prototype.send;
+  var XH = XMLHttpRequest.prototype.setRequestHeader;
+  XMLHttpRequest.prototype.open = function(m,u){ this.__k_m=m; this.__k_u=u; this.__k_h={}; return XO.apply(this, arguments); };
+  XMLHttpRequest.prototype.setRequestHeader = function(k,v){ try { this.__k_h[k]=v; } catch(e) {} return XH.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function(b){
+    var self = this;
+    try { self.addEventListener('load', function(){ grabApi(self.__k_u, self.__k_m, b, self.__k_h, self.responseText); }); } catch(e) {}
+    return XS.apply(this, arguments);
+  };
+  window.kavachSnap = function(){
+    var st = {};
+    try { for (var i=0;i<localStorage.length;i++){ var k=localStorage.key(i); st['localStorage.'+k]=localStorage.getItem(k); } } catch(e) {}
+    try { for (var j=0;j<sessionStorage.length;j++){ var k2=sessionStorage.key(j); st['sessionStorage.'+k2]=sessionStorage.getItem(k2); } } catch(e) {}
+    try { st['document.cookie']=document.cookie; } catch(e) {}
+    post({type:'storage', data:st});
+  };
+  window.kavachSnap();
+  setInterval(window.kavachSnap, 3000);
+})();
+''';
+}

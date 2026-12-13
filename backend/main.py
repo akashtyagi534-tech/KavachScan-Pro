@@ -74,6 +74,7 @@ from scanner.watchtower import (
 )
 from scanner.unified_chain_audit import run_unified_apk_and_server_audit
 from scanner.api_tamper_verifier import (
+    build_auto_fill_tamper_config,
     extract_apk_api_surface,
     mask_token,
     run_all_in_one_tamper_poc,
@@ -114,7 +115,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "4.9.0"
+APP_VERSION = "4.9.1"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -176,6 +177,26 @@ def _record_audit_trail(
         conn.close()
     except Exception:
         pass
+
+
+async def _attach_auto_fill_config(
+    report: dict,
+    urls,
+    text: str = "",
+    endpoints=None,
+    origins=None,
+) -> dict:
+    """Add the v4.9.1 zero-typing tamper config to any scan response."""
+    try:
+        report["auto_fill_tamper_config"] = await build_auto_fill_tamper_config(
+            urls=list(urls or [])[:400],
+            text=(text or "")[:200_000],
+            endpoints=endpoints,
+            origins=origins,
+        )
+    except Exception:
+        report["auto_fill_tamper_config"] = {}
+    return report
 
 
 def _record_security_event(event_type: str, source_ip: str = "", target_or_path: str = "", detail: str = ""):
@@ -1242,6 +1263,15 @@ _DEFAULT_ADMIN_APK_URL = "https://github.com/akashtyagi534-tech/KavachScan-Pro/r
 # config later) and every installed app renders it on the next live sync.
 DYNAMIC_ACTION_CARDS: list[dict] = [
     {
+        "id": "test_id_login_grabber",
+        "title": "🔑 Login Test ID & Auto-Grab Session",
+        "subtitle": "In-app WebView login captures bearer token, recharge API + payload and balance API.",
+        "action": "test_account_tamper",
+        "icon": "login",
+        "color": "#00F5A0",
+        "enabled": True,
+    },
+    {
         "id": "token_tamper_poc",
         "title": "🧪 Token Tampering & ₹10→₹500 PoC",
         "subtitle": "Installed-app/APK picker, token tamper probes and before/after balance proof.",
@@ -1480,12 +1510,15 @@ async def app_live_config(request: Request):
             "authorized_test_account_poc": True,
             "token_tamper_poc": True,
             "apk_surface_extractor": True,
+            "test_id_session_grabber": True,
+            "auto_fill_tamper_config": True,
         },
         "dynamic_modules": [
-            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.0", "enabled": True},
-            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.0", "enabled": True},
-            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.0", "enabled": True},
-            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.0", "enabled": True},
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.1", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.1", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.1", "enabled": True},
+            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.1", "enabled": True},
+            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "4.9.1", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -1943,6 +1976,16 @@ async def scan_website_endpoint(payload: WebScanPayload, request: Request):
         await push_telegram_alert(
             f"🚨 KavachScan RED ALERT: {payload.url.strip()} | Score {report['security_score']}/100 | Critical: {report['summary']['critical']}"
         )
+    await _attach_auto_fill_config(
+        report,
+        [payload.url.strip()]
+        + [
+            str(u)
+            for u in ((detailed["xray_modules"].get("reverse_engineering") or {}).get("extracted_api_urls") or [])
+        ],
+        text=json.dumps(detailed["xray_modules"], ensure_ascii=False, default=str),
+        origins=[normalize_url(payload.url.strip()).rstrip("/")],
+    )
     return report
 
 
@@ -1999,6 +2042,11 @@ async def scan_file_endpoint(
     report["audit_500_summary"] = _summarize_audit_500(
         fname,
         {"findings": findings, "xray_modules": xray_modules, "extra_telemetry": apk_deep.get("extra_telemetry", {}), "is_apk": True},
+    )
+    await _attach_auto_fill_config(
+        report,
+        apk_urls,
+        text=" ".join(str(f.get("title_en") or "") for f in findings),
     )
     return report
 
@@ -2156,6 +2204,11 @@ async def one_click_deep_endpoint(payload: OneClickDeepPayload, request: Request
             f"🔑 KavachScan EXPOSED KEY ALERT: {target[:120]} | "
             f"{len(agent['exposed_keys'])} key(s) | Score {report['security_score']}/100"
         )
+    await _attach_auto_fill_config(
+        report,
+        agent["extracted_urls"],
+        text=json.dumps(agent.get("ai_summary") or {}, ensure_ascii=False, default=str),
+    )
     return report
 
 
@@ -2228,6 +2281,11 @@ async def one_click_deep_file_endpoint(
         target_name=fname,
         ai_reply_summary=str(agent["ai_summary"].get("headline_hi", ""))[:350],
         threat_score=int(report.get("security_score") or 100),
+    )
+    await _attach_auto_fill_config(
+        report,
+        agent["extracted_urls"],
+        text=json.dumps(agent.get("ai_summary") or {}, ensure_ascii=False, default=str),
     )
     return report
 
@@ -2341,6 +2399,16 @@ async def one_click_unified_endpoint(
             f"🔑 KavachScan UNIFIED AUDIT: {target_name[:120]} | "
             f"{len(report['exposed_keys'])} exposed key(s) | Score {report['security_score']}/100"
         )
+    await _attach_auto_fill_config(
+        report,
+        agent.get("extracted_urls") or [],
+        text=json.dumps(ai_summary, ensure_ascii=False, default=str),
+        origins=[
+            str(o.get("origin") or "")
+            for o in (agent.get("discovered_backend_origins") or [])
+            if isinstance(o, dict) and o.get("origin")
+        ],
+    )
     return report
 
 
