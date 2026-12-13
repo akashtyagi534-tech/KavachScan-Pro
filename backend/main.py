@@ -2948,7 +2948,7 @@ async def poc_bundle_by_scan(scan_id: int, format: str = Query("json")):
         ai_summary = {}
     poc = ai_summary.get("tamper_poc") or {}
     bundle = {
-        "bundle_version": "4.9.2",
+        "bundle_version": APP_VERSION,
         "scan_id": scan_id,
         "target_name": row["target_name"],
         "target_type": row["target_type"],
@@ -2971,6 +2971,7 @@ async def poc_bundle_by_scan(scan_id: int, format: str = Query("json")):
         "exposed_user_records": (poc.get("admin_panel") or {}).get("exposed_user_records") or {},
         "proof_summary_en": poc.get("proof_summary_en"),
         "proof_summary_hi": poc.get("proof_summary_hi"),
+        "deep_web_recon": ai_summary.get("deep_web_recon") or poc.get("deep_web_recon") or {},
         "server_fix": poc.get("server_fix"),
         "findings": findings,
         "disclaimer": "Authorized Test-ID PoC only. Masked evidence; no raw tokens or third-party account data.",
