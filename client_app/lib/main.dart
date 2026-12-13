@@ -4425,6 +4425,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 onTap: _openTamperPoc,
               ),
               _buildUltraQuickChip(
+                icon: Icons.science,
+                label: "Token Tampering",
+                color: kCyberCyan,
+                onTap: _openTamperPoc,
+              ),
+              _buildUltraQuickChip(
                 icon: Icons.psychology_alt_rounded,
                 label: "One-Click Deep AI",
                 color: kCyberCyan,

@@ -200,14 +200,19 @@ jobs:
           import android.content.Intent
           import android.content.pm.ApplicationInfo
           import android.content.pm.PackageManager
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.drawable.BitmapDrawable
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
           import android.provider.OpenableColumns
+          import android.util.Base64
           import androidx.core.content.FileProvider
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
           import io.flutter.plugin.common.MethodChannel
+          import java.io.ByteArrayOutputStream
           import java.io.File
           import java.io.FileInputStream
           import java.io.FileOutputStream
@@ -339,13 +344,35 @@ jobs:
                       } catch (_: Exception) {
                           "1.0"
                       }
+                      val iconB64 = try {
+                          val drawable = pm.getApplicationIcon(ai.packageName)
+                          val bitmap = if (drawable is BitmapDrawable) {
+                              drawable.bitmap
+                          } else {
+                              Bitmap.createBitmap(
+                                  drawable.intrinsicWidth.coerceAtLeast(1),
+                                  drawable.intrinsicHeight.coerceAtLeast(1),
+                                  Bitmap.Config.ARGB_8888
+                              ).also { bmp ->
+                                  val canvas = Canvas(bmp)
+                                  drawable.setBounds(0, 0, bmp.width, bmp.height)
+                                  drawable.draw(canvas)
+                              }
+                          }
+                          val bos = ByteArrayOutputStream()
+                          bitmap.compress(Bitmap.CompressFormat.PNG, 80, bos)
+                          Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+                      } catch (_: Exception) {
+                          ""
+                      }
                       outList.add(
                           mapOf(
                               "appName" to label,
                               "packageName" to ai.packageName,
                               "versionName" to verName,
                               "sourceDir" to srcPath,
-                              "sizeBytes" to apkFile.length()
+                              "sizeBytes" to apkFile.length(),
+                              "icon" to iconB64
                           )
                       )
                   }

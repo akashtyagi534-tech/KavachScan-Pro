@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -43,8 +45,19 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   bool authorized = false;
   bool running = false;
   bool pdfLoading = false;
+  bool extracting = false;
   String? errorMsg;
   Map<String, dynamic>? result;
+
+  static const MethodChannel _appsChannel =
+      MethodChannel("com.kavachscan/installed_apps");
+  static const MethodChannel _updaterChannel =
+      MethodChannel("com.kavachscan/updater");
+
+  Uint8List? apkBytes;
+  String apkName = '';
+  String apkPath = '';
+  String? apkTokenHint;
 
   bool get hi => widget.isHindi;
 
@@ -73,11 +86,234 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     setState(() {});
   }
 
+  void _snack(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    showKavachSnack(context, msg, isError: isError);
+  }
+
+  Widget _appIcon(Map<String, dynamic> app) {
+    final encoded = (app['icon'] ?? '').toString();
+    if (encoded.isEmpty) {
+      return const Icon(Icons.android_rounded, color: kElectricEmerald);
+    }
+    try {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.memory(base64Decode(encoded), width: 34, height: 34),
+      );
+    } catch (_) {
+      return const Icon(Icons.android_rounded, color: kElectricEmerald);
+    }
+  }
+
+  Future<void> _pickInstalledApp() async {
+    try {
+      final raw = await _appsChannel.invokeMethod<List<dynamic>>('getInstalledApps');
+      final apps = <Map<String, dynamic>>[];
+      for (final item in (raw ?? const [])) {
+        if (item is Map) apps.add(Map<String, dynamic>.from(item));
+      }
+      if (!mounted) return;
+      if (apps.isEmpty) {
+        _snack(hi ? 'Koi installed app nahi mila.' : 'No installed apps found.', isError: true);
+        return;
+      }
+      final selected = await showModalBottomSheet<Map<String, dynamic>>(
+        context: context,
+        backgroundColor: kMidnightNavy,
+        isScrollControlled: true,
+        builder: (ctx) => SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.7,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Text(
+                  hi ? '📱 Installed App chuno' : '📱 Select an installed app',
+                  style: const TextStyle(color: kElectricEmerald, fontWeight: FontWeight.w900, fontSize: 15),
+                ),
+              ),
+              Expanded(
+                child: ListView.separated(
+                  itemCount: apps.length,
+                  separatorBuilder: (_, __) => const Divider(height: 1, color: Colors.white12),
+                  itemBuilder: (_, i) {
+                    final app = apps[i];
+                    final version = (app['versionName'] ?? '').toString();
+                    return ListTile(
+                      leading: _appIcon(app),
+                      title: Text((app['appName'] ?? '').toString(),
+                          style: const TextStyle(color: Colors.white, fontSize: 13.5)),
+                      subtitle: Text(
+                        '${app['packageName'] ?? ''}${version.isEmpty ? '' : ' • v$version'}',
+                        style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                      ),
+                      onTap: () => Navigator.pop(ctx, app),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (selected != null) await _loadInstalledApk(selected);
+    } catch (e) {
+      _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    }
+  }
+
+  Future<void> _loadInstalledApk(Map<String, dynamic> app) async {
+    final sourceDir = (app['sourceDir'] ?? '').toString();
+    if (sourceDir.isEmpty) {
+      _snack(hi ? 'APK path unavailable.' : 'APK path unavailable.', isError: true);
+      return;
+    }
+    setState(() => extracting = true);
+    try {
+      Uint8List bytes = Uint8List(0);
+      String path = sourceDir;
+      try {
+        bytes = await File(sourceDir).readAsBytes();
+      } catch (_) {
+        final cached = await _appsChannel.invokeMethod<String>(
+          'copyApkToCache',
+          {'sourceDir': sourceDir},
+        );
+        if (cached == null || cached.isEmpty) {
+          throw Exception('Installed APK readable nahi hai. Storage se .apk pick karo.');
+        }
+        path = cached;
+        bytes = await File(cached).readAsBytes();
+      }
+      final pkg = (app['packageName'] ?? 'installed').toString();
+      final ver = (app['versionName'] ?? '1.0').toString();
+      setState(() {
+        apkBytes = bytes;
+        apkName = '${pkg}_v$ver.apk';
+        apkPath = path;
+      });
+      await _extractSurface();
+    } catch (e) {
+      _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    } finally {
+      if (mounted) setState(() => extracting = false);
+    }
+  }
+
+  Future<void> _pickApkFile() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['apk', 'aab', 'xapk', 'zip', 'obb'],
+        withData: true,
+      );
+      if (picked == null || picked.files.isEmpty) return;
+      final file = picked.files.first;
+      Uint8List? bytes = file.bytes;
+      if (bytes == null && file.path != null) {
+        bytes = await File(file.path!).readAsBytes();
+      }
+      if (bytes == null) {
+        _snack(hi ? 'File read nahi ho payi.' : 'Unable to read the selected file.', isError: true);
+        return;
+      }
+      setState(() {
+        apkBytes = bytes;
+        apkName = file.name;
+        apkPath = file.path ?? '';
+      });
+      await _extractSurface();
+    } catch (e) {
+      _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    }
+  }
+
+  Future<void> _extractSurface() async {
+    if (apkBytes == null) return;
+    setState(() => extracting = true);
+    try {
+      final req = http.MultipartRequest(
+        'POST',
+        Uri.parse('${widget.apiBase}/api/scan/apk-extract'),
+      );
+      req.files.add(http.MultipartFile.fromBytes(
+        'file',
+        apkBytes!,
+        filename: apkName.isEmpty ? 'selected_target.apk' : apkName,
+      ));
+      final streamed = await req.send().timeout(const Duration(seconds: 180));
+      final res = await http.Response.fromStream(streamed);
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(decoded is Map ? (decoded['detail'] ?? 'HTTP ${res.statusCode}') : 'HTTP ${res.statusCode}');
+      }
+      final origins = (decoded['origins'] as List?) ?? const [];
+      final endpoints = (decoded['endpoints'] as List?) ?? const [];
+      final tokens = (decoded['tokens_masked'] as List?) ?? const [];
+      String? target;
+      String? balance;
+      for (final raw in endpoints) {
+        final endpoint = raw.toString();
+        final low = endpoint.toLowerCase();
+        if (balance == null && (low.contains('balance') || low.contains('/wallet'))) {
+          balance = endpoint;
+        }
+        if (target == null &&
+            (low.contains('credit') ||
+                low.contains('withdraw') ||
+                low.contains('deposit') ||
+                low.contains('claim') ||
+                low.contains('bonus'))) {
+          target = endpoint;
+        }
+      }
+      target ??= endpoints.isNotEmpty
+          ? endpoints.first.toString()
+          : (origins.isNotEmpty ? origins.first.toString() : null);
+      final chosenTarget = target;
+      final chosenBalance = balance;
+      setState(() {
+        if (chosenTarget != null) targetCtrl.text = chosenTarget;
+        if (chosenBalance != null) balanceCtrl.text = chosenBalance;
+        apkTokenHint = tokens.isNotEmpty ? tokens.first.toString() : null;
+      });
+      _snack(
+        target == null
+            ? (hi ? 'APK scan hua, lekin backend URL nahi mila.' : 'APK scanned, but no backend URL was found.')
+            : (hi ? 'APK se endpoint pre-fill ho gaya.' : 'Endpoint pre-filled from APK.'),
+        isError: target == null,
+      );
+    } catch (e) {
+      _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    } finally {
+      if (mounted) setState(() => extracting = false);
+    }
+  }
+
+  Future<void> _installSelectedApk() async {
+    try {
+      var path = apkPath;
+      if (path.isEmpty) {
+        if (apkBytes == null) {
+          _snack(hi ? 'Pehle APK select karo.' : 'Select an APK first.', isError: true);
+          return;
+        }
+        final dir = await getTemporaryDirectory();
+        path = '${dir.path}/${apkName.isEmpty ? 'kavachscan-selected.apk' : apkName}';
+        await File(path).writeAsBytes(apkBytes!);
+      }
+      await _updaterChannel.invokeMethod('installApk', {'filePath': path});
+    } catch (e) {
+      _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    }
+  }
+
   Future<void> _run() async {
     FocusScope.of(context).unfocus();
-    if (targetCtrl.text.trim().isEmpty) {
+    if (targetCtrl.text.trim().isEmpty && apkBytes == null) {
       setState(() => errorMsg =
-          hi ? 'Transaction / Add-Money endpoint URL daalein.' : 'Enter the transaction endpoint URL.');
+          hi ? 'Transaction / Add-Money endpoint URL daalein ya APK select karein.' : 'Enter the transaction endpoint URL or select an APK.');
       return;
     }
     if (!authorized) {
@@ -119,22 +355,47 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
       result = null;
     });
     try {
-      final res = await http
-          .post(
-            Uri.parse('${widget.apiBase}/api/scan/test-account-tamper'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'target_url': targetCtrl.text.trim(),
-              'balance_check_url': balanceCtrl.text.trim(),
-              'method': method,
-              'auth_token': tokenCtrl.text.trim(),
-              'original_amount': original,
-              'tampered_amount': tampered,
-              'sample_payload': payload,
-              'authorized_test_account': true,
-            }),
-          )
-          .timeout(const Duration(seconds: 120));
+      http.Response res;
+      if (apkBytes != null) {
+        final req = http.MultipartRequest(
+          'POST',
+          Uri.parse('${widget.apiBase}/api/scan/test-account-tamper'),
+        );
+        req.fields.addAll({
+          'target_url': targetCtrl.text.trim(),
+          'balance_check_url': balanceCtrl.text.trim(),
+          'method': method,
+          'auth_token': tokenCtrl.text.trim(),
+          'original_amount': original.toString(),
+          'tampered_amount': tampered.toString(),
+          'authorized_test_account': 'true',
+          if (payload != null) 'sample_payload': jsonEncode(payload),
+        });
+        req.files.add(http.MultipartFile.fromBytes(
+          'file',
+          apkBytes!,
+          filename: apkName.isEmpty ? 'selected_target.apk' : apkName,
+        ));
+        final streamed = await req.send().timeout(const Duration(seconds: 180));
+        res = await http.Response.fromStream(streamed);
+      } else {
+        res = await http
+            .post(
+              Uri.parse('${widget.apiBase}/api/scan/test-account-tamper'),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'target_url': targetCtrl.text.trim(),
+                'balance_check_url': balanceCtrl.text.trim(),
+                'method': method,
+                'auth_token': tokenCtrl.text.trim(),
+                'original_amount': original,
+                'tampered_amount': tampered,
+                'sample_payload': payload,
+                'authorized_test_account': true,
+              }),
+            )
+            .timeout(const Duration(seconds: 120));
+      }
       final decoded = jsonDecode(res.body);
       if (res.statusCode >= 400) {
         throw Exception((decoded is Map ? decoded['detail'] : null) ?? 'HTTP ${res.statusCode}');
@@ -223,8 +484,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                 running
                     ? (hi ? 'Live verification chal rahi hai...' : 'Running live verification...')
                     : (hi
-                        ? '⚡ Run ₹10 → ₹500 Live Verification'
-                        : '⚡ Run ₹10 → ₹500 Live Verification'),
+                        ? '⚡ Run Token Tampering & ₹10 → ₹500 Check'
+                        : '⚡ Run Token Tampering & ₹10 → ₹500 Check'),
                 style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
               ),
               style: ElevatedButton.styleFrom(
@@ -260,8 +521,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           const SizedBox(height: 6),
           Text(
             hi
-                ? 'Client-approved TEST ID par before balance, ₹10 → ₹500 tampered request aur after balance ka exact proof. Sirf read-only control probes ke saath — koi real payment nahi.'
-                : 'Exact before balance, ₹10 → ₹500 tampered request and after balance proof on a client-approved TEST ID. Read-only control probes only — no real payment.',
+                ? 'Installed app ya APK se backend URL extract karo, phir client-approved TEST ID par token tamper + ₹10 → ₹500 amount proof. Before/after balance exact dikhega.'
+                : 'Extract backend URLs from an installed app or APK, then run token tamper + ₹10 → ₹500 amount proof on a client-approved TEST ID with exact before/after balance.',
             style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.35),
           ),
         ],
@@ -275,6 +536,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          _apkPickerSection(),
+          const SizedBox(height: 12),
           _label(hi ? 'Transaction / Add-Money / Claim Endpoint URL' : 'Transaction / Add-Money / Claim Endpoint URL'),
           _field(targetCtrl, 'https://api.client.com/api/wallet/credit'),
           const SizedBox(height: 12),
@@ -363,6 +626,95 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     );
   }
 
+  Widget _apkPickerSection() {
+    final sizeMb = apkBytes == null ? 0.0 : apkBytes!.length / (1024 * 1024);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: extracting ? null : _pickInstalledApp,
+                icon: const Icon(Icons.phone_android_rounded, size: 16),
+                label: Text(
+                  hi ? '📱 Select Installed App' : '📱 Select Installed App',
+                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kElectricEmerald,
+                  side: BorderSide(color: kElectricEmerald.withOpacity(0.5)),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: extracting ? null : _pickApkFile,
+                icon: const Icon(Icons.folder_open_rounded, size: 16),
+                label: Text(
+                  hi ? '📂 Pick .APK File' : '📂 Pick .APK File',
+                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kCyberCyan,
+                  side: BorderSide(color: kCyberCyan.withOpacity(0.5)),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (apkBytes != null) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: kGlassSurface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: kElectricEmerald.withOpacity(0.35)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.android_rounded, color: kElectricEmerald, size: 16),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '$apkName • ${sizeMb.toStringAsFixed(2)} MB',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white70, fontSize: 10.5),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _installSelectedApk,
+                  child: const Text(
+                    '📲 Install',
+                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (extracting) ...[
+          const SizedBox(height: 8),
+          const LinearProgressIndicator(minHeight: 2, color: kElectricEmerald),
+        ],
+        if (apkTokenHint != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            hi
+                ? 'APK token auto-detected: $apkTokenHint (token field blank ho to server khud use karega)'
+                : 'APK token auto-detected: $apkTokenHint (used automatically if the token field is blank)',
+            style: const TextStyle(color: kAlertOrange, fontSize: 10.5, height: 1.35),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _label(String text) => Padding(
         padding: const EdgeInsets.only(bottom: 5),
         child: Text(
@@ -420,9 +772,32 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     final verdict = (data['verdict'] ?? '').toString();
     final vulnerable = verdict == 'VULNERABLE_AMOUNT_CREDITED';
     final partial = verdict == 'PARTIAL_OR_UNVALIDATED_2XX';
-    final accent = vulnerable ? kAlertCrimson : (partial ? kAlertOrange : kElectricEmerald);
-    final banner = vulnerable
-        ? (hi ? '🚨 VULNERABLE — ₹500 Added to Test ID!' : '🚨 VULNERABLE — ₹500 added to the test ID!')
+    final tokenCheckRaw = data['token_tamper_check'];
+    final tokenCheck = tokenCheckRaw is Map
+        ? Map<String, dynamic>.from(tokenCheckRaw)
+        : <String, dynamic>{};
+    final algNoneRaw = tokenCheck['alg_none'];
+    final algNone = algNoneRaw is Map
+        ? Map<String, dynamic>.from(algNoneRaw)
+        : <String, dynamic>{};
+    final badSigRaw = tokenCheck['tampered_signature'];
+    final badSig = badSigRaw is Map
+        ? Map<String, dynamic>.from(badSigRaw)
+        : <String, dynamic>{};
+    final strippedRaw = tokenCheck['stripped_auth'];
+    final stripped = strippedRaw is Map
+        ? Map<String, dynamic>.from(strippedRaw)
+        : <String, dynamic>{};
+    final tokenAccepted = algNone['accepted'] == true ||
+        badSig['accepted'] == true ||
+        stripped['accepted'] == true;
+    final accent = (vulnerable || tokenAccepted)
+        ? kAlertCrimson
+        : (partial ? kAlertOrange : kElectricEmerald);
+    final banner = (vulnerable || tokenAccepted)
+        ? (hi
+            ? '🚨 VULNERABLE — Token Accepted / ₹500 Added!'
+            : '🚨 VULNERABLE — token accepted / ₹500 added!')
         : partial
             ? (hi ? '⚠️ PARTIAL — 2xx mila, balance unchanged' : '⚠️ PARTIAL — 2xx returned, balance unchanged')
             : (hi ? '✅ PROTECTED — Server Blocked Tampering' : '✅ PROTECTED — server blocked tampering');
@@ -505,6 +880,16 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                 'Unauth: HTTP ${data['unauth_check']?['status'] ?? '--'}  •  Replay: HTTP ${data['replay_check']?['status'] ?? '--'}'
                 '  •  Idempotency: ${(data['replay_check']?['guard_present'] == true) ? "present" : "missing"}',
                 style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Token verdict: ${data['token_verdict'] ?? '--'}  •  alg=none: HTTP ${algNone['status'] ?? '--'}'
+                '  •  bad signature: HTTP ${badSig['status'] ?? '--'}',
+                style: TextStyle(
+                  color: tokenAccepted ? kAlertCrimson : Colors.white54,
+                  fontSize: 10.5,
+                  fontWeight: tokenAccepted ? FontWeight.w800 : FontWeight.normal,
+                ),
               ),
               const SizedBox(height: 4),
               Text(

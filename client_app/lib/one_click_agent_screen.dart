@@ -983,7 +983,7 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
                   onPressed: _openTamperPoc,
                   icon: const Icon(Icons.account_balance_wallet_rounded, size: 17),
                   label: const Text(
-                    '💰 Test ID Amount Tamper (₹10 → ₹500)',
+                    '🧪 Token Tampering & ₹10 → ₹500 PoC',
                     style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
                   ),
                   style: ElevatedButton.styleFrom(

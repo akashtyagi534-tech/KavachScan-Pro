@@ -276,6 +276,18 @@ def generate_executive_pdf(
             size=8,
             color=SLATE,
         )
+        w.line(
+            "Token tamper -> Verdict: {} | alg=none HTTP: {} ({}) | Bad signature HTTP: {} ({}) | Source: {}".format(
+                _safe(poc.get("token_verdict") or "n/a", 30),
+                _safe(poc.get("alg_none_status"), 12),
+                "ACCEPTED" if poc.get("alg_none_accepted") else "rejected",
+                _safe(poc.get("bad_signature_status"), 12),
+                "ACCEPTED" if poc.get("bad_signature_accepted") else "rejected",
+                _safe(poc.get("token_source") or "none", 20),
+            ),
+            size=8,
+            color=CRIMSON if (poc.get("alg_none_accepted") or poc.get("bad_signature_accepted")) else SLATE,
+        )
         w.line(_safe(poc.get("proof_summary_en") or "", 1200), size=8.5)
         if poc.get("proof_summary_hi"):
             w.line(_safe(poc.get("proof_summary_hi"), 1200), size=8.5, color=SLATE)

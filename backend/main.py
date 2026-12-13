@@ -73,7 +73,11 @@ from scanner.watchtower import (
     score_delta,
 )
 from scanner.unified_chain_audit import run_unified_apk_and_server_audit
-from scanner.api_tamper_verifier import run_authorized_amount_tamper_poc, mask_token
+from scanner.api_tamper_verifier import (
+    extract_apk_api_surface,
+    mask_token,
+    run_all_in_one_tamper_poc,
+)
 from scanner.hacker_eye import (
     analyze_jwt_xray,
     crawl_deep_hacker_xray,
@@ -110,7 +114,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "4.8.0"
+APP_VERSION = "4.9.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -1238,6 +1242,15 @@ _DEFAULT_ADMIN_APK_URL = "https://github.com/akashtyagi534-tech/KavachScan-Pro/r
 # config later) and every installed app renders it on the next live sync.
 DYNAMIC_ACTION_CARDS: list[dict] = [
     {
+        "id": "token_tamper_poc",
+        "title": "🧪 Token Tampering & ₹10→₹500 PoC",
+        "subtitle": "Installed-app/APK picker, token tamper probes and before/after balance proof.",
+        "action": "test_account_tamper",
+        "icon": "science",
+        "color": "#00D9F5",
+        "enabled": True,
+    },
+    {
         "id": "test_account_amount_tamper",
         "title": "💰 Test ID Amount Tamper PoC (₹10 → ₹500)",
         "subtitle": "Authorized test-account before/after balance proof for amount-tampering logic.",
@@ -1465,12 +1478,14 @@ async def app_live_config(request: Request):
             "dynamic_action_cards": True,
             "api_tamper_verifier": True,
             "authorized_test_account_poc": True,
+            "token_tamper_poc": True,
+            "apk_surface_extractor": True,
         },
         "dynamic_modules": [
-            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.8.0", "enabled": True},
-            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.8.0", "enabled": True},
-            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.8.0", "enabled": True},
-            {"id": "api_tamper_verifier", "name": "Authorized Test-ID Amount Tamper PoC (10 -> 500)", "version": "4.8.0", "enabled": True},
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.0", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.0", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.0", "enabled": True},
+            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -2330,31 +2345,103 @@ async def one_click_unified_endpoint(
 
 
 # =============================================================================
-# v4.8.0 — AUTHORIZED TEST-ACCOUNT AMOUNT TAMPER (Rs.10 -> Rs.500) PROOF
+# v4.8.0 / v4.9.0 — AUTHORIZED TEST-ACCOUNT AMOUNT & TOKEN TAMPER PROOF
 # =============================================================================
-@app.post("/api/scan/test-account-tamper")
-async def test_account_tamper_endpoint(payload: TestAccountTamperPayload, request: Request):
-    """Client-approved QA proof: before balance -> tampered request -> after balance.
+def _form_bool(value, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
-    Strictly authorized: `authorized_test_account` must be true. Exactly one
-    authenticated amount request is sent, plus read-only control probes.
+
+def _form_float(value, default: float) -> float:
+    try:
+        return float(value)
+    except Exception:
+        return default
+
+
+def _form_json(value):
+    if value in (None, "", "null"):
+        return None
+    if isinstance(value, dict):
+        return value
+    try:
+        parsed = json.loads(str(value))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+async def _parse_test_account_tamper_request(
+    request: Request,
+) -> tuple[TestAccountTamperPayload, bytes, str]:
+    """Accept JSON (backward compatible) OR multipart APK upload on one route."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    if content_type.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+        form = await request.form()
+        apk_content = b""
+        apk_name = ""
+        upload = form.get("file")
+        if upload is not None and hasattr(upload, "read"):
+            apk_content = await upload.read()
+            apk_name = getattr(upload, "filename", "") or "uploaded_target.apk"
+        data = {
+            "target_url": str(form.get("target_url") or ""),
+            "balance_check_url": str(form.get("balance_check_url") or ""),
+            "method": str(form.get("method") or "POST"),
+            "auth_token": str(form.get("auth_token") or ""),
+            "original_amount": _form_float(form.get("original_amount"), 10),
+            "tampered_amount": _form_float(form.get("tampered_amount"), 500),
+            "sample_payload": _form_json(form.get("sample_payload")),
+            "authorized_test_account": _form_bool(form.get("authorized_test_account")),
+            "user_name": str(form.get("user_name") or "Kavach Auditor"),
+            "user_mobile": str(form.get("user_mobile") or "9876543210"),
+            "user_email": str(form.get("user_email") or "user@kavachscan.pro"),
+            "model": str(form.get("model") or ""),
+        }
+        try:
+            payload = TestAccountTamperPayload(**data)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid form fields: {exc}")
+        return payload, apk_content, apk_name
+
+    try:
+        raw = await request.json()
+    except Exception:
+        raw = {}
+    try:
+        payload = TestAccountTamperPayload(**(raw or {}))
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return payload, b"", ""
+
+
+@app.post("/api/scan/test-account-tamper")
+async def test_account_tamper_endpoint(request: Request):
+    """Client-approved QA proof: APK extraction -> token tamper -> amount 10->500.
+
+    Strictly authorized: `authorized_test_account` must be true. One amount
+    request is sent, plus guarded control probes; raw tokens are never stored.
     """
     check_not_locked_down()
+    payload, apk_content, apk_name = await _parse_test_account_tamper_request(request)
     if payload.authorized_test_account is not True:
         raise HTTPException(
             status_code=400,
             detail="Explicit authorized_test_account=true confirmation is required",
         )
-    if not (payload.target_url or "").strip():
-        raise HTTPException(status_code=400, detail="target_url is required")
+    if not (payload.target_url or "").strip() and not apk_content:
+        raise HTTPException(status_code=400, detail="target_url or an APK file is required")
+    if len(apk_content) > 80 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Target file exceeds 80 MB limit")
     check_and_increment_quota(payload.user_mobile)
 
     cfg = _get_cfg_row()
     try:
-        result = await run_authorized_amount_tamper_poc(
-            target_url=payload.target_url.strip(),
+        result = await run_all_in_one_tamper_poc(
+            apk_bytes=apk_content or None,
+            target_url=(payload.target_url or "").strip(),
             balance_check_url=(payload.balance_check_url or "").strip(),
-            method=payload.method or "POST",
             auth_token=(payload.auth_token or "").strip(),
             original_amount=payload.original_amount,
             tampered_amount=payload.tampered_amount,
@@ -2362,6 +2449,8 @@ async def test_account_tamper_endpoint(payload: TestAccountTamperPayload, reques
             authorized_test_account=True,
             api_keys=[key for _, key in get_server_ai_keys()],
             model=(payload.model or "").strip() or cfg.get("active_ai_model") or "",
+            method=payload.method or "POST",
+            filename=apk_name,
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -2370,21 +2459,23 @@ async def test_account_tamper_endpoint(payload: TestAccountTamperPayload, reques
 
     # Append-only audit trail with masked token preview (never raw credentials).
     _record_audit_trail(
-        event_type="authorized_amount_tamper_poc",
+        event_type="all_in_one_tamper_poc",
         run_id=result.get("run_id", ""),
         endpoint=result.get("target_url", ""),
         method=result.get("method", ""),
         target_url=result.get("target_url", ""),
         token_masked=result.get("token_masked", "") or mask_token(payload.auth_token),
         detail=(
-            f"verdict={result.get('verdict')} before={result.get('before_balance')} "
-            f"after={result.get('after_balance')} diff={result.get('diff_balance')} "
-            f"http={result.get('tampered_request', {}).get('status')}"
+            f"verdict={result.get('verdict')} token={result.get('token_verdict')} "
+            f"before={result.get('before_balance')} after={result.get('after_balance')} "
+            f"diff={result.get('diff_balance')} http={result.get('tampered_request', {}).get('status')} "
+            f"apk={apk_name or 'none'}"
         ),
         source_ip=_client_ip(request),
     )
 
-    target_name = urlparse(result.get("target_url") or payload.target_url).netloc or payload.target_url
+    resolved_target = result.get("target_url") or payload.target_url or ""
+    target_name = urlparse(resolved_target).netloc or resolved_target or apk_name or "authorized-test-id"
     ai_summary = {
         "engine": result.get("engine") or "rule-based",
         "headline_en": result.get("headline_en") or "",
@@ -2411,6 +2502,16 @@ async def test_account_tamper_endpoint(payload: TestAccountTamperPayload, reques
             "replay_status": result.get("replay_check", {}).get("status"),
             "replay_guard_present": result.get("replay_check", {}).get("guard_present"),
             "idor_applicable": result.get("idor_check", {}).get("applicable"),
+            "token_verdict": result.get("token_verdict"),
+            "jwt_present": (result.get("token_tamper_check") or {}).get("jwt_present"),
+            "alg_none_status": ((result.get("token_tamper_check") or {}).get("alg_none") or {}).get("status"),
+            "alg_none_accepted": ((result.get("token_tamper_check") or {}).get("alg_none") or {}).get("accepted"),
+            "bad_signature_status": ((result.get("token_tamper_check") or {}).get("tampered_signature") or {}).get("status"),
+            "bad_signature_accepted": ((result.get("token_tamper_check") or {}).get("tampered_signature") or {}).get("accepted"),
+            "stripped_auth_status": ((result.get("token_tamper_check") or {}).get("stripped_auth") or {}).get("status"),
+            "token_source": (result.get("token_tamper_check") or {}).get("token_source"),
+            "apk_origin_count": len((result.get("apk_extraction") or {}).get("origins") or []),
+            "apk_endpoint_count": len((result.get("apk_extraction") or {}).get("endpoints") or []),
             "proof_summary_en": result.get("proof_summary_en"),
             "proof_summary_hi": result.get("proof_summary_hi"),
             "server_fix": result.get("server_fix"),
@@ -2422,7 +2523,7 @@ async def test_account_tamper_endpoint(payload: TestAccountTamperPayload, reques
         payload.user_name or "Kavach Auditor",
         payload.user_mobile or "9876543210",
         payload.user_email or "user@kavachscan.pro",
-        "Authorized Test-ID Amount Tamper PoC",
+        "Authorized Test-ID Token & Amount Tamper PoC",
         target_name,
         result.get("findings") or [],
         xray_modules={"tamper_poc": ai_summary["tamper_poc"]},
@@ -2431,7 +2532,7 @@ async def test_account_tamper_endpoint(payload: TestAccountTamperPayload, reques
 
     _record_telemetry(
         user_mobile=payload.user_mobile,
-        event_type="test_account_tamper_poc",
+        event_type="all_in_one_tamper_poc",
         target_name=target_name,
         ai_reply_summary=str(result.get("verdict"))[:180],
         threat_score=0 if result.get("verdict") == "VULNERABLE_AMOUNT_CREDITED" else 100,
@@ -2442,6 +2543,22 @@ async def test_account_tamper_endpoint(payload: TestAccountTamperPayload, reques
     result["summary"] = report.get("summary")
     result["pdf_url"] = f"/api/report/pdf/{report.get('scan_id')}"
     return result
+
+
+@app.post("/api/scan/apk-extract")
+async def apk_extract_endpoint(file: UploadFile = File(...)):
+    """Static APK surface preview for the Token Tampering screen (no probes)."""
+    check_not_locked_down()
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Empty APK file")
+    if len(content) > 80 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Target file exceeds 80 MB limit")
+    try:
+        surface = extract_apk_api_surface(content, file.filename or "uploaded_target.apk")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"APK extraction failed: {exc}")
+    return {"ok": True, "static_analysis_only": True, **surface}
 
 
 # =============================================================================
