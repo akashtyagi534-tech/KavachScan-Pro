@@ -100,6 +100,24 @@ AUTO_EXTRACT_IGNORE_SUFFIXES = ANALYTICS_SUFFIXES + (
     "example.net",
     "youtube.com",
     "youtu.be",
+    "unicode.org",
+    "purl.org",
+    "xmlns.com",
+    "schema.org",
+    "json-schema.org",
+    "wa.me",
+    "whatsapp.com",
+    "t.me",
+    "telegram.org",
+    "play.google.com",
+    "apps.apple.com",
+    "instagram.com",
+    "linkedin.com",
+    "twitter.com",
+    "x.com",
+    "npmjs.com",
+    "pub.dev",
+    "maven.org",
 )
 
 WALLET_SEGMENTS = (
@@ -538,8 +556,12 @@ async def _probe_origin(
         for text in jwt_texts:
             flags |= _jwt_hygiene_flags(text)
 
-    if entry.get("cleartext_available"):
-        flags.add("wallet_cleartext")
+    # Cleartext is only a wallet-level risk when a money/auth surface is present;
+    # a bare http:// namespace link must not raise a financial finding.
+    sample_low = " ".join(str(p) for p in (entry.get("sample_paths") or [])).lower()
+    has_money_surface = any(
+        seg in sample_low for seg in MONEY_FLOW_SEGMENTS + AUTH_SEGMENTS
+    ) or bool(money_flow)
 
     return {
         "origin": origin,
@@ -548,6 +570,8 @@ async def _probe_origin(
         "money_flow_endpoints": money_flow[:8],
         "openapi_urls": openapi_urls[:3],
         "jwt_observed": bool(jwt_texts),
+        "cleartext": bool(entry.get("cleartext_available")),
+        "has_money_surface": has_money_surface,
     }
 
 
@@ -1127,6 +1151,8 @@ async def run_unified_apk_and_server_audit(
             probe = await asyncio.wait_for(_probe_origin(entry), timeout=45)
             probe_results.append(probe)
             flags |= probe["flags"]
+            if probe.get("cleartext") and probe.get("has_money_surface"):
+                flags.add("wallet_cleartext")
         except Exception:
             continue
 
@@ -1139,8 +1165,17 @@ async def run_unified_apk_and_server_audit(
         any(seg in str(u).lower() for seg in MONEY_FLOW_SEGMENTS) for u in extracted_urls
     ) or any(r.get("money_flow_endpoints") for r in probe_results)
     if has_wallet_surface:
-        if "cleartext" in app_flag_text or any(
-            "cleartext" in str(f.get("title_en", "")).lower() for f in findings
+        wallet_urls = [
+            str(u).lower()
+            for u in extracted_urls
+            if any(seg in str(u).lower() for seg in MONEY_FLOW_SEGMENTS)
+        ]
+        if (
+            "cleartext" in app_flag_text
+            or any(u.startswith("http://") for u in wallet_urls)
+            or any(
+                "cleartext" in str(f.get("title_en", "")).lower() for f in findings
+            )
         ):
             flags.add("wallet_cleartext")
         rev = xray.get("reverse_engineering") or {}
