@@ -10,6 +10,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'test_id_session_grabber.dart';
+import 'local_apk_extractor.dart';
 import 'theme.dart';
 
 /// v4.8.0 — Authorized Test-ID Amount Tamper PoC (Rs.10 -> Rs.500).
@@ -70,6 +71,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   String scenarioType = 'full_capability_matrix';
   bool panelLoading = false;
   List<String> extractedEndpoints = [];
+  List<String> discoveredOrigins = [];
+  int localExtractMs = 0;
 
   bool get hi => widget.isHindi;
 
@@ -117,6 +120,17 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   void _snack(String msg, {bool isError = false}) {
     if (!mounted) return;
     showKavachSnack(context, msg, isError: isError);
+  }
+
+  String _shortUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) {
+      return url.length > 32 ? url.substring(0, 32) : url;
+    }
+    var path = uri.path;
+    if (path.length > 14) path = path.substring(0, 14);
+    final text = '${uri.host}$path';
+    return text.length > 34 ? text.substring(0, 34) : text;
   }
 
   Widget _appIcon(Map<String, dynamic> app) {
@@ -258,11 +272,23 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   }
 
   Future<void> _openSessionGrabber() async {
+    var loginUrl = '';
+    final rawTarget = targetCtrl.text.trim();
+    if (rawTarget.isNotEmpty) {
+      final withScheme = rawTarget.contains('://') ? rawTarget : 'https://$rawTarget';
+      final uri = Uri.tryParse(withScheme);
+      if (uri != null && uri.host.isNotEmpty) {
+        loginUrl = '${uri.scheme}://${uri.host}/';
+      }
+    }
+    if (loginUrl.isEmpty && discoveredOrigins.isNotEmpty) {
+      loginUrl = '${discoveredOrigins.first}/';
+    }
     final session = await Navigator.push<GrabbedSession>(
       context,
       MaterialPageRoute(
         builder: (_) => TestIdSessionGrabber(
-          initialUrl: targetCtrl.text.trim(),
+          initialUrl: loginUrl,
           isHindi: hi,
         ),
       ),
@@ -441,66 +467,118 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     }
   }
 
-  Future<void> _extractSurface() async {    if (apkBytes == null) return;
+  Future<void> _extractSurface() async {
+    if (apkBytes == null) return;
     setState(() => extracting = true);
     try {
-      final req = http.MultipartRequest(
-        'POST',
-        Uri.parse('${widget.apiBase}/api/scan/apk-extract'),
-      );
-      req.files.add(http.MultipartFile.fromBytes(
-        'file',
-        apkBytes!,
-        filename: apkName.isEmpty ? 'selected_target.apk' : apkName,
-      ));
-      final streamed = await req.send().timeout(const Duration(seconds: 180));
-      final res = await http.Response.fromStream(streamed);
-      final decoded = jsonDecode(res.body);
-      if (res.statusCode >= 400) {
-        throw Exception(decoded is Map ? (decoded['detail'] ?? 'HTTP ${res.statusCode}') : 'HTTP ${res.statusCode}');
+      final local = await LocalApkExtractor.extract(apkBytes!, filename: apkName);
+      if (local.hasUrls) {
+        final ranked = await _rankExtractedUrls(local.urls);
+        _applyLocalExtraction(local, ranked);
+        _snack(
+          hi
+              ? 'On-device extraction: ${local.urls.length} URLs in ${local.elapsedMs} ms (koi 41MB upload nahi).'
+              : 'On-device extraction: ${local.urls.length} URLs in ${local.elapsedMs} ms (no 41 MB upload).',
+        );
+        return;
       }
-      final origins = (decoded['origins'] as List?) ?? const [];
-      final endpoints = (decoded['endpoints'] as List?) ?? const [];
-      final tokens = (decoded['tokens_masked'] as List?) ?? const [];
-      String? target;
-      String? balance;
-      for (final raw in endpoints) {
-        final endpoint = raw.toString();
-        final low = endpoint.toLowerCase();
-        if (balance == null && (low.contains('balance') || low.contains('/wallet'))) {
-          balance = endpoint;
-        }
-        if (target == null &&
-            (low.contains('credit') ||
-                low.contains('withdraw') ||
-                low.contains('deposit') ||
-                low.contains('claim') ||
-                low.contains('bonus'))) {
-          target = endpoint;
-        }
+      if (apkBytes!.length > 8 * 1024 * 1024) {
+        _snack(
+          hi
+              ? 'Local extraction me URL nahi mila; bada APK dobara upload nahi kiya ja raha.'
+              : 'Local extraction found no URL; the large APK is not re-uploaded.',
+          isError: true,
+        );
+        return;
       }
-      target ??= endpoints.isNotEmpty
-          ? endpoints.first.toString()
-          : (origins.isNotEmpty ? origins.first.toString() : null);
-      final chosenTarget = target;
-      final chosenBalance = balance;
-      setState(() {
-        extractedEndpoints = endpoints.map((e) => e.toString()).toList();
-        if (chosenTarget != null) targetCtrl.text = chosenTarget;
-        if (chosenBalance != null) balanceCtrl.text = chosenBalance;
-        apkTokenHint = tokens.isNotEmpty ? tokens.first.toString() : null;
-      });
-      _snack(
-        target == null
-            ? (hi ? 'APK scan hua, lekin backend URL nahi mila.' : 'APK scanned, but no backend URL was found.')
-            : (hi ? 'APK se endpoint pre-fill ho gaya.' : 'Endpoint pre-filled from APK.'),
-        isError: target == null,
-      );
+      await _extractSurfaceFallback();
     } catch (e) {
       _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
     } finally {
       if (mounted) setState(() => extracting = false);
     }
+  }
+
+  Future<Map<String, dynamic>?> _rankExtractedUrls(List<String> urls) async {
+    try {
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/scan/rank-extracted-urls'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'urls': urls.take(120).toList(), 'text': ''}),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode >= 400) return null;
+      final decoded = jsonDecode(res.body);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _applyLocalExtraction(LocalApkExtraction local, Map<String, dynamic>? ranked) {
+    final rankedTarget = (ranked?['suggested_transaction_url'] ?? '').toString();
+    final rankedBalance = (ranked?['suggested_balance_url'] ?? '').toString();
+    final target = rankedTarget.isNotEmpty ? rankedTarget : local.transactionUrl;
+    final balance = rankedBalance.isNotEmpty ? rankedBalance : local.balanceUrl;
+    setState(() {
+      discoveredOrigins = local.origins;
+      extractedEndpoints = local.endpoints;
+      localExtractMs = local.elapsedMs;
+      if (target.isNotEmpty) targetCtrl.text = target;
+      if (balance.isNotEmpty) balanceCtrl.text = balance;
+    });
+  }
+
+  /// Small-APK only fallback; the 40-100 MB upload path is never used.
+  Future<void> _extractSurfaceFallback() async {
+    final req = http.MultipartRequest(
+      'POST',
+      Uri.parse('${widget.apiBase}/api/scan/apk-extract'),
+    );
+    req.files.add(http.MultipartFile.fromBytes(
+      'file',
+      apkBytes!,
+      filename: apkName.isEmpty ? 'selected_target.apk' : apkName,
+    ));
+    final streamed = await req.send().timeout(const Duration(seconds: 180));
+    final res = await http.Response.fromStream(streamed);
+    final decoded = jsonDecode(res.body);
+    if (res.statusCode >= 400) {
+      throw Exception(decoded is Map ? (decoded['detail'] ?? 'HTTP ${res.statusCode}') : 'HTTP ${res.statusCode}');
+    }
+    final origins = (decoded['origins'] as List?) ?? const [];
+    final endpoints = (decoded['endpoints'] as List?) ?? const [];
+    final tokens = (decoded['tokens_masked'] as List?) ?? const [];
+    String? target;
+    String? balance;
+    for (final raw in endpoints) {
+      final endpoint = raw.toString();
+      final low = endpoint.toLowerCase();
+      if (balance == null && (low.contains('balance') || low.contains('/wallet'))) {
+        balance = endpoint;
+      }
+      if (target == null &&
+          (low.contains('credit') ||
+              low.contains('withdraw') ||
+              low.contains('deposit') ||
+              low.contains('claim') ||
+              low.contains('bonus'))) {
+        target = endpoint;
+      }
+    }
+    target ??= endpoints.isNotEmpty
+        ? endpoints.first.toString()
+        : (origins.isNotEmpty ? origins.first.toString() : null);
+    final chosenTarget = target;
+    final chosenBalance = balance;
+    setState(() {
+      discoveredOrigins = origins.map((e) => e.toString()).toList();
+      extractedEndpoints = endpoints.map((e) => e.toString()).toList();
+      if (chosenTarget != null) targetCtrl.text = chosenTarget;
+      if (chosenBalance != null) balanceCtrl.text = chosenBalance;
+      apkTokenHint = tokens.isNotEmpty ? tokens.first.toString() : null;
+    });
   }
 
   Future<void> _installSelectedApk() async {
@@ -956,6 +1034,46 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
               ],
             ),
           ),
+        ],
+        if (discoveredOrigins.isNotEmpty || extractedEndpoints.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            hi
+                ? '🌐 Discovered Target Domains & APIs'
+                : '🌐 Discovered Target Domains & APIs',
+            style: const TextStyle(
+                color: kCyberCyan, fontSize: 10.5, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              ...discoveredOrigins.take(6).map(
+                    (origin) => ActionChip(
+                      label: Text(_shortUrl(origin),
+                          style: const TextStyle(fontSize: 9.5)),
+                      backgroundColor: kGlassSurface,
+                      side: BorderSide(color: kElectricEmerald.withOpacity(0.45)),
+                      onPressed: () => setState(() => targetCtrl.text = origin),
+                    ),
+                  ),
+              ...extractedEndpoints.take(5).map(
+                    (endpoint) => ActionChip(
+                      label: Text(_shortUrl(endpoint),
+                          style: const TextStyle(fontSize: 9.5)),
+                      backgroundColor: kGlassSurface,
+                      side: BorderSide(color: kCyberCyan.withOpacity(0.4)),
+                      onPressed: () => setState(() => targetCtrl.text = endpoint),
+                    ),
+                  ),
+            ],
+          ),
+          if (localExtractMs > 0)
+            Text(
+              'On-device extract: $localExtractMs ms • ${extractedEndpoints.length} endpoints',
+              style: const TextStyle(color: Colors.white38, fontSize: 9.5),
+            ),
         ],
         if (extracting) ...[
           const SizedBox(height: 8),

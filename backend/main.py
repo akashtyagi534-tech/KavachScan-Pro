@@ -116,7 +116,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "4.9.3"
+APP_VERSION = "4.9.4"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -794,6 +794,11 @@ class TestAccountTamperPayload(BaseModel):
     user_mobile: str = "9876543210"
     user_email: str = "user@kavachscan.pro"
     model: str = ""
+
+
+class RankExtractedUrlsPayload(BaseModel):
+    urls: list[str] = []
+    text: str = ""
 
 
 class BuildAdminPanelPayload(BaseModel):
@@ -1539,14 +1544,16 @@ async def app_live_config(request: Request):
             "auto_fill_tamper_config": True,
             "dynamic_admin_panel": True,
             "capability_matrix": True,
+            "local_apk_extractor": True,
+            "rank_extracted_urls": True,
         },
         "dynamic_modules": [
-            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.3", "enabled": True},
-            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.3", "enabled": True},
-            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.3", "enabled": True},
-            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.3", "enabled": True},
-            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "4.9.3", "enabled": True},
-            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "4.9.3", "enabled": True},
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.4", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.4", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.4", "enabled": True},
+            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.4", "enabled": True},
+            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "4.9.4", "enabled": True},
+            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "4.9.4", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -2665,6 +2672,24 @@ async def apk_extract_endpoint(file: UploadFile = File(...)):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"APK extraction failed: {exc}")
     return {"ok": True, "static_analysis_only": True, **surface}
+
+
+@app.post("/api/scan/rank-extracted-urls")
+async def rank_extracted_urls_endpoint(payload: RankExtractedUrlsPayload):
+    """v4.9.4 - rank locally extracted URLs (a few KB) without any APK upload."""
+    check_not_locked_down()
+    urls = [u.strip() for u in (payload.urls or []) if u.strip()][:500]
+    if not urls and not (payload.text or "").strip():
+        raise HTTPException(status_code=400, detail="Provide urls or text")
+    try:
+        config = await build_auto_fill_tamper_config(
+            urls=urls,
+            text=(payload.text or "")[:200_000],
+            run_precheck=False,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Ranking failed: {exc}")
+    return {"ok": True, "input_url_count": len(urls), **config}
 
 
 @app.post("/api/scan/build-admin-panel")

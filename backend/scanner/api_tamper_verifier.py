@@ -2204,10 +2204,13 @@ async def build_auto_fill_tamper_config(
 
     suggested_transaction = (
         _pick_on_primary(TRANSACTION_HINTS)
-        or primary_origin
         or _pick_endpoint(endpoint_list, TRANSACTION_HINTS)
+        or primary_origin
     )
-    suggested_balance = _pick_on_primary(BALANCE_ROUTE_HINTS)
+    suggested_balance = (
+        _pick_on_primary(BALANCE_ROUTE_HINTS)
+        or _pick_endpoint(endpoint_list, BALANCE_ROUTE_HINTS)
+    )
 
     detected_amount_key = _detect_amount_key(text) or "amount"
     precheck = (
