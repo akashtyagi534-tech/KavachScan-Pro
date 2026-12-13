@@ -1919,12 +1919,22 @@ async def build_auto_fill_tamper_config(
         if endpoint_list
         else ""
     )
-    suggested_transaction = _pick_endpoint(endpoint_list, TRANSACTION_HINTS)
-    suggested_balance = _pick_endpoint(endpoint_list, BALANCE_ROUTE_HINTS)
-    if not suggested_transaction:
-        suggested_transaction = endpoint_list[0] if endpoint_list else primary_origin
-    if not suggested_balance and primary_origin:
-        suggested_balance = ""
+
+    def _pick_on_primary(hints: tuple[str, ...]) -> str:
+        if not primary_origin:
+            return ""
+        primary_host = (urlparse(primary_origin).hostname or "").lower()
+        same_origin = [
+            e for e in endpoint_list if (urlparse(e).hostname or "").lower() == primary_host
+        ]
+        return _pick_endpoint(same_origin, hints)
+
+    suggested_transaction = (
+        _pick_on_primary(TRANSACTION_HINTS)
+        or primary_origin
+        or _pick_endpoint(endpoint_list, TRANSACTION_HINTS)
+    )
+    suggested_balance = _pick_on_primary(BALANCE_ROUTE_HINTS)
 
     detected_amount_key = _detect_amount_key(text) or "amount"
     precheck = (
