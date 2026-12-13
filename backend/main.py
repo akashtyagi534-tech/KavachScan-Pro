@@ -2043,10 +2043,16 @@ async def scan_file_endpoint(
         fname,
         {"findings": findings, "xray_modules": xray_modules, "extra_telemetry": apk_deep.get("extra_telemetry", {}), "is_apk": True},
     )
+    try:
+        apk_surface = extract_apk_api_surface(content, fname)
+    except Exception:
+        apk_surface = {}
     await _attach_auto_fill_config(
         report,
         apk_urls,
         text=" ".join(str(f.get("title_en") or "") for f in findings),
+        endpoints=(apk_surface.get("endpoints") or None),
+        origins=(apk_surface.get("origins") or None),
     )
     return report
 
