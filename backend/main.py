@@ -1480,7 +1480,7 @@ ol b{color:#E6F1FF}
 
 def _render_download_page(rel: dict, base: str) -> str:
     def mb(size: int) -> str:
-        return f"{size / (1024 * 1024):.2f} MB" if size else "—"
+        return f"{size / 1_000_000:.2f} MB" if size else "—"
 
     def bytes_txt(size: int) -> str:
         return f"{size:,} bytes" if size else "size n/a"
