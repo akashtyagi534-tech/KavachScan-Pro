@@ -181,11 +181,11 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
 
   String _money(dynamic value) {
     if (value == null) return '--';
-    final num = value is num ? value : num.tryParse(value.toString());
-    if (num == null) return value.toString();
-    return num is int || num == num.roundToDouble()
-        ? '₹${num.toInt()}'
-        : '₹${num.toStringAsFixed(2)}';
+    final parsed = value is num ? value : num.tryParse(value.toString());
+    if (parsed == null) return value.toString();
+    return parsed is int || parsed == parsed.roundToDouble()
+        ? '₹${parsed.toInt()}'
+        : '₹${parsed.toStringAsFixed(2)}';
   }
 
   @override
