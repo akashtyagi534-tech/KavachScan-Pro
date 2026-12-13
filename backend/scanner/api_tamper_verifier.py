@@ -1186,6 +1186,29 @@ def _host_placeholder_penalty(host: str) -> int:
     return 0
 
 
+def _is_local_host(host: str) -> bool:
+    h = (host or "").lower()
+    if h in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+        return True
+    if h.startswith("192.168.") or h.startswith("10."):
+        return True
+    return bool(re.match(r"^172\.(1[6-9]|2\d|3[01])\.", h))
+
+
+def _prefer_https_url(url: str) -> str:
+    """Upgrade http:// to https:// except for local/private test hosts."""
+    text = (url or "").strip()
+    if not text.lower().startswith("http://"):
+        return text
+    try:
+        host = (urlparse(text).hostname or "").lower()
+    except Exception:
+        return text
+    if _is_local_host(host):
+        return text
+    return "https://" + text[len("http://"):]
+
+
 def _shannon_entropy(value: str) -> float:
     if not value:
         return 0.0
@@ -1315,7 +1338,7 @@ def _extract_apk_surface_raw(apk_bytes: bytes, filename: str = "") -> dict:
 
     origin_entries = extract_backend_origins(urls, limit=3)
     origins = [
-        entry["origin"]
+        _prefer_https_url(entry["origin"])
         for entry in origin_entries
         if _plausible_host(urlparse(entry["origin"]).hostname or "")
     ]
@@ -1341,7 +1364,7 @@ def _extract_apk_surface_raw(apk_bytes: bytes, filename: str = "") -> dict:
             continue
         if any(seg in low for seg in ("wallet", "withdraw", "balance", "deposit", "claim", "bonus", "login", "auth")):
             if url not in endpoints:
-                endpoints.append(url)
+                endpoints.append(_prefer_https_url(url))
     endpoints.sort(
         key=lambda u: (
             1 if _host_placeholder_penalty(urlparse(u).hostname or "") else 0,
@@ -2134,10 +2157,10 @@ async def build_auto_fill_tamper_config(
         candidate = _flexible_url(str(raw))
         host = (urlparse(candidate).hostname or "").lower()
         if candidate and _plausible_host(host):
-            origin_list.append(candidate.rstrip("/"))
+            origin_list.append(_prefer_https_url(candidate.rstrip("/")))
     if not origin_list:
         for entry in extract_backend_origins(raw_urls, limit=3):
-            origin = entry["origin"]
+            origin = _prefer_https_url(entry["origin"])
             if _surface_url_allowed(origin):
                 origin_list.append(origin)
     origin_list = list(dict.fromkeys(origin_list))
@@ -2148,13 +2171,13 @@ async def build_auto_fill_tamper_config(
         candidate = _flexible_url(str(raw))
         host = (urlparse(candidate).hostname or "").lower()
         if candidate and _plausible_host(host):
-            endpoint_list.append(candidate)
+            endpoint_list.append(_prefer_https_url(candidate))
     for url in raw_urls:
         low = url.lower()
         if not any(hint in low for hint in TRANSACTION_HINTS + BALANCE_ROUTE_HINTS):
             continue
         if _surface_url_allowed(url):
-            endpoint_list.append(url)
+            endpoint_list.append(_prefer_https_url(url))
     endpoint_list = list(dict.fromkeys(endpoint_list))
     endpoint_list.sort(
         key=lambda u: (

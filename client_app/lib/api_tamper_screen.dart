@@ -505,17 +505,20 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
 
   Future<void> _installSelectedApk() async {
     try {
-      var path = apkPath;
-      if (path.isEmpty) {
-        if (apkBytes == null) {
-          _snack(hi ? 'Pehle APK select karo.' : 'Select an APK first.', isError: true);
-          return;
-        }
-        final dir = await getTemporaryDirectory();
-        path = '${dir.path}/${apkName.isEmpty ? 'kavachscan-selected.apk' : apkName}';
-        await File(path).writeAsBytes(apkBytes!);
+      Uint8List? bytes = apkBytes;
+      if (bytes == null && apkPath.isNotEmpty) {
+        bytes = await File(apkPath).readAsBytes();
       }
-      await _updaterChannel.invokeMethod('installApk', {'filePath': path});
+      if (bytes == null || bytes.isEmpty) {
+        _snack(hi ? 'Pehle APK select karo.' : 'Select an APK first.', isError: true);
+        return;
+      }
+      // /data/app/.../base.apk cannot be shared through FileProvider directly.
+      // Always install from an app-owned cache copy.
+      final dir = await getTemporaryDirectory();
+      final installPath = '${dir.path}/kavach_install_copy.apk';
+      await File(installPath).writeAsBytes(bytes);
+      await _updaterChannel.invokeMethod('installApk', {'filePath': installPath});
     } catch (e) {
       _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
     }

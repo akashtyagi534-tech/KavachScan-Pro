@@ -48,6 +48,8 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
   final urlCtrl = TextEditingController();
 
   bool _loading = false;
+  String? _pageError;
+  String _currentUrl = '';
   String? _token;
   String? _cookie;
   String? _transactionUrl;
@@ -88,28 +90,89 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
     'pay',
   ];
   static const _balanceHints = ['balance', 'userinfo', 'user-info', 'profile', 'wallet'];
+  static const _noiseHosts = [
+    'saxproject.org',
+    'xmlpull.org',
+    'xml.org',
+    'apache.org',
+    'openxmlformats.org',
+    'microsoft.com',
+    'apple.com',
+    'github.com',
+    'cloudflare.com',
+    'amazonaws.com',
+    'cocos.com',
+    'google.com',
+    'googleapis.com',
+    'gstatic.com',
+    'facebook.com',
+    'adjust.com',
+    'appsflyer.com',
+    'firebaseio.com',
+    'unity3d.com',
+    'sentry.io',
+    'w3.org',
+    'android.com',
+  ];
+
+  bool _isNoiseHost(String host) {
+    final h = host.toLowerCase().trim();
+    if (h.isEmpty) return true;
+    return _noiseHosts.any((noise) => h == noise || h.endsWith('.$noise'));
+  }
+
+  bool _isLocalHost(String host) {
+    final h = host.toLowerCase();
+    if (h == 'localhost' || h == '127.0.0.1' || h == '0.0.0.0' || h == '::1') return true;
+    if (h.startsWith('192.168.') || h.startsWith('10.')) return true;
+    return RegExp(r'^172\.(1[6-9]|2\d|3[01])\.').hasMatch(h);
+  }
+
+  String _sanitizePrefill(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return '';
+    final withScheme = text.contains('://') ? text : 'https://$text';
+    final uri = Uri.tryParse(withScheme);
+    if (uri == null || uri.host.isEmpty || _isNoiseHost(uri.host)) return '';
+    return _withScheme(withScheme);
+  }
 
   @override
   void initState() {
     super.initState();
-    urlCtrl.text = widget.initialUrl;
+    final clean = _sanitizePrefill(widget.initialUrl);
+    urlCtrl.text = clean;
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(kObsidianBg)
       ..addJavaScriptChannel('KavachGrabber', onMessageReceived: _onJsMessage)
       ..setNavigationDelegate(
         NavigationDelegate(
-          onPageStarted: (_) {
-            if (mounted) setState(() => _loading = true);
+          onPageStarted: (url) {
+            if (mounted) {
+              setState(() {
+                _loading = true;
+                _pageError = null;
+                _currentUrl = url;
+              });
+            }
           },
           onPageFinished: (_) async {
             await _injectHooks();
             if (mounted) setState(() => _loading = false);
           },
+          onWebResourceError: (error) {
+            if (!mounted) return;
+            setState(() {
+              _loading = false;
+              _pageError =
+                  '${error.description} (code ${error.errorCode}). Agar server sirf HTTP par chal raha hai to "Try HTTP" dabao.';
+            });
+          },
         ),
       );
-    if (widget.initialUrl.trim().isNotEmpty) {
-      _controller.loadRequest(Uri.parse(_withScheme(widget.initialUrl)));
+    if (clean.isNotEmpty) {
+      _controller.loadRequest(Uri.parse(clean));
     }
   }
 
@@ -119,11 +182,20 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
     super.dispose();
   }
 
-  String _withScheme(String raw) {
-    final text = raw.trim();
+  String _withScheme(String raw, {bool allowHttp = false}) {
+    var text = raw.trim();
     if (text.isEmpty) return text;
-    if (text.startsWith('http://') || text.startsWith('https://')) return text;
-    return 'https://${text.replaceFirst(RegExp(r'^/+'), '')}';
+    if (!text.contains('://')) {
+      text = 'https://${text.replaceFirst(RegExp(r'^/+'), '')}';
+    }
+    final uri = Uri.tryParse(text);
+    if (uri != null &&
+        uri.scheme == 'http' &&
+        !_isLocalHost(uri.host) &&
+        !allowHttp) {
+      return uri.replace(scheme: 'https').toString();
+    }
+    return text;
   }
 
   Future<void> _injectHooks() async {
@@ -133,10 +205,30 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
   }
 
   void _go() {
-    final url = _withScheme(urlCtrl.text);
-    if (url.isEmpty) return;
-    urlCtrl.text = url;
-    _controller.loadRequest(Uri.parse(url));
+    final candidate = _withScheme(urlCtrl.text);
+    if (candidate.isEmpty) return;
+    final uri = Uri.tryParse(candidate);
+    if (uri == null || uri.host.isEmpty) {
+      setState(() => _pageError = 'Valid URL daalo, e.g. https://client-game.com/login');
+      return;
+    }
+    if (_isNoiseHost(uri.host)) {
+      setState(() => _pageError =
+          '${uri.host} ek SDK/schema domain hai, test target nahi. Real client game ya API URL daalo.');
+      return;
+    }
+    urlCtrl.text = candidate;
+    setState(() => _pageError = null);
+    _controller.loadRequest(uri);
+  }
+
+  void _loadHttpCurrent() {
+    final uri = Uri.tryParse(_currentUrl);
+    if (uri == null || uri.host.isEmpty) return;
+    final httpUri = uri.replace(scheme: 'http');
+    urlCtrl.text = httpUri.toString();
+    setState(() => _pageError = null);
+    _controller.loadRequest(httpUri);
   }
 
   void _onJsMessage(JavaScriptMessage message) {
@@ -370,7 +462,7 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
                     onSubmitted: (_) => _go(),
                     style: const TextStyle(color: Colors.white, fontSize: 12),
                     decoration: InputDecoration(
-                      hintText: 'https://game.example.com/login',
+                      hintText: 'https://client-game-or-site.com/login',
                       hintStyle: const TextStyle(color: Colors.white38, fontSize: 11.5),
                       filled: true,
                       fillColor: kGlassSurface,
@@ -395,6 +487,52 @@ class _TestIdSessionGrabberState extends State<TestIdSessionGrabber> {
             ),
           ),
           if (_loading) const LinearProgressIndicator(minHeight: 2, color: kElectricEmerald),
+          if (_pageError != null)
+            Container(
+              margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF2A0E14),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: kAlertCrimson),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.error_outline_rounded,
+                          color: kAlertCrimson, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _pageError!,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 11.5, height: 1.35),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      if (_currentUrl.startsWith('https://'))
+                        TextButton(
+                          onPressed: _loadHttpCurrent,
+                          child: const Text('Try HTTP',
+                              style: TextStyle(color: kCyberCyan, fontSize: 11)),
+                        ),
+                      TextButton(
+                        onPressed: () => setState(() => _pageError = null),
+                        child: const Text('Dismiss',
+                            style: TextStyle(color: Colors.white54, fontSize: 11)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: Stack(
               children: [

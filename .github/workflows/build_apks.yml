@@ -140,15 +140,17 @@ jobs:
               )
           if 'requestLegacyExternalStorage' not in m:
               m = m.replace('<application', '<application android:requestLegacyExternalStorage="true"', 1)
+          if 'usesCleartextTraffic' not in m:
+              m = m.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
           if 'android:roundIcon=' not in m:
               m = m.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"', 1)
           os.makedirs('android/app/src/main/res/xml', exist_ok=True)
           file_paths_xml = '''<?xml version="1.0" encoding="utf-8"?>
           <paths xmlns:android="http://schemas.android.com/apk/res/android">
               <files-path name="app_files" path="."/>
-              <cache-path name="app_cache" path="."/>
+              <cache-path name="cache" path="."/>
               <external-files-path name="ext_files" path="."/>
-              <external-path name="ext_root" path="."/>
+              <external-path name="external" path="."/>
           </paths>
           '''
           with open('android/app/src/main/res/xml/file_paths.xml', 'w') as fx:
@@ -561,9 +563,9 @@ jobs:
           file_paths_xml = '''<?xml version="1.0" encoding="utf-8"?>
           <paths xmlns:android="http://schemas.android.com/apk/res/android">
               <files-path name="app_files" path="."/>
-              <cache-path name="app_cache" path="."/>
+              <cache-path name="cache" path="."/>
               <external-files-path name="ext_files" path="."/>
-              <external-path name="ext_root" path="."/>
+              <external-path name="external" path="."/>
           </paths>
           '''
           with open('android/app/src/main/res/xml/file_paths.xml', 'w') as fx:
