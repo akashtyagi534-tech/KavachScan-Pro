@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'api_tamper_screen.dart';
 import 'theme.dart';
 
 /// v4.5.0 One-Click Deep Audit Agent screen.
@@ -657,6 +658,30 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
     }
   }
 
+  /// v4.8.0 — pre-fill the tamper PoC with the backend origin from this scan.
+  String _tamperPrefillTarget() {
+    for (final item in _listOf(report?['discovered_backend_origins'])) {
+      final m = _mapOf(item);
+      final origin = (m['origin'] ?? m['url'] ?? '').toString();
+      if (origin.startsWith('http')) return origin;
+    }
+    final target = (report?['target_name'] ?? targetCtrl.text).toString().trim();
+    return target.startsWith('http') ? target : '';
+  }
+
+  void _openTamperPoc() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ApiTamperScreen(
+          apiBase: widget.apiBase,
+          isHindi: widget.isHindi,
+          initialTargetUrl: _tamperPrefillTarget(),
+        ),
+      ),
+    );
+  }
+
   /// POST /api/watchtower/add — 24/7 monitoring for this target.
   Future<void> addToWatchtower() async {
     final origins = _listOf(report?['discovered_backend_origins']);
@@ -950,6 +975,22 @@ class _OneClickDeepAgentScreenState extends State<OneClickDeepAgentScreen> {
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: _openTamperPoc,
+                  icon: const Icon(Icons.account_balance_wallet_rounded, size: 17),
+                  label: const Text(
+                    '💰 Test ID Amount Tamper (₹10 → ₹500)',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kAlertOrange,
+                    foregroundColor: kObsidianBg,
+                  ),
+                ),
               ),
               if (patchLoading)
                 const Padding(

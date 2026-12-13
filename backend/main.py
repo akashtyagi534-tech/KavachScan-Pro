@@ -73,6 +73,7 @@ from scanner.watchtower import (
     score_delta,
 )
 from scanner.unified_chain_audit import run_unified_apk_and_server_audit
+from scanner.api_tamper_verifier import run_authorized_amount_tamper_poc, mask_token
 from scanner.hacker_eye import (
     analyze_jwt_xray,
     crawl_deep_hacker_xray,
@@ -109,7 +110,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "4.7.0"
+APP_VERSION = "4.8.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -136,6 +137,41 @@ def _client_ip(request: Optional[Request]) -> str:
 def _extract_admin_pin(request: Optional[Request], raw_pin: str = "") -> str:
     hdr_pin = request.headers.get("x-admin-pin", "").strip() if request is not None else ""
     return hdr_pin or (raw_pin or "").strip()
+
+
+def _record_audit_trail(
+    event_type: str,
+    run_id: str = "",
+    endpoint: str = "",
+    method: str = "",
+    target_url: str = "",
+    token_masked: str = "",
+    detail: str = "",
+    source_ip: str = "",
+):
+    """v4.8.0 — append-only authorized-PoC audit trail (masked token only)."""
+    try:
+        conn = get_db()
+        conn.execute(
+            """INSERT INTO audit_trail
+               (run_id, event_type, endpoint, method, target_url, token_masked, detail, source_ip, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                str(run_id)[:64],
+                str(event_type)[:80],
+                str(endpoint)[:400],
+                str(method)[:12],
+                str(target_url)[:400],
+                str(token_masked)[:80],
+                str(detail)[:1000],
+                str(source_ip)[:64],
+                datetime.utcnow().isoformat(),
+            ),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
 
 
 def _record_security_event(event_type: str, source_ip: str = "", target_or_path: str = "", detail: str = ""):
@@ -450,6 +486,18 @@ def init_db():
         active INTEGER DEFAULT 1,
         created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS audit_trail (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT DEFAULT '',
+        event_type TEXT NOT NULL,
+        endpoint TEXT DEFAULT '',
+        method TEXT DEFAULT '',
+        target_url TEXT DEFAULT '',
+        token_masked TEXT DEFAULT '',
+        detail TEXT DEFAULT '',
+        source_ip TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+    );
     INSERT OR IGNORE INTO agency_branding (id) VALUES (1);
     INSERT OR IGNORE INTO admin_config (id, active_ai_model, failover_enabled, daily_free_scans, vip_paywall_enabled)
     VALUES (1, 'gemini-3.5-flash-lite', 1, 5, 0);
@@ -703,6 +751,21 @@ class JwtXrayPayload(BaseModel):
 
 class SubdomainTakeoverPayload(BaseModel):
     url: str
+
+
+class TestAccountTamperPayload(BaseModel):
+    target_url: str
+    balance_check_url: str = ""
+    method: str = "POST"
+    auth_token: str = ""
+    original_amount: float = 10
+    tampered_amount: float = 500
+    sample_payload: dict | None = None
+    authorized_test_account: bool = False
+    user_name: str = "Kavach Auditor"
+    user_mobile: str = "9876543210"
+    user_email: str = "user@kavachscan.pro"
+    model: str = ""
 
 
 class Audit500Payload(BaseModel):
@@ -1175,6 +1238,15 @@ _DEFAULT_ADMIN_APK_URL = "https://github.com/akashtyagi534-tech/KavachScan-Pro/r
 # config later) and every installed app renders it on the next live sync.
 DYNAMIC_ACTION_CARDS: list[dict] = [
     {
+        "id": "test_account_amount_tamper",
+        "title": "💰 Test ID Amount Tamper PoC (₹10 → ₹500)",
+        "subtitle": "Authorized test-account before/after balance proof for amount-tampering logic.",
+        "action": "test_account_tamper",
+        "icon": "wallet",
+        "color": "#FF8A00",
+        "enabled": True,
+    },
+    {
         "id": "unified_full_audit",
         "title": "⚡ 1-Click Full Audit (App + Server + Wallet)",
         "subtitle": "Pick an APK or URL — APK, auto-discovered servers and wallet/game logic in one run.",
@@ -1391,11 +1463,14 @@ async def app_live_config(request: Request):
             "wallet_game_logic_guard": True,
             "in_app_ota_installer": True,
             "dynamic_action_cards": True,
+            "api_tamper_verifier": True,
+            "authorized_test_account_poc": True,
         },
         "dynamic_modules": [
-            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.7.0", "enabled": True},
-            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.7.0", "enabled": True},
-            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.7.0", "enabled": True},
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.8.0", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.8.0", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.8.0", "enabled": True},
+            {"id": "api_tamper_verifier", "name": "Authorized Test-ID Amount Tamper PoC (10 -> 500)", "version": "4.8.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -2252,6 +2327,121 @@ async def one_click_unified_endpoint(
             f"{len(report['exposed_keys'])} exposed key(s) | Score {report['security_score']}/100"
         )
     return report
+
+
+# =============================================================================
+# v4.8.0 — AUTHORIZED TEST-ACCOUNT AMOUNT TAMPER (Rs.10 -> Rs.500) PROOF
+# =============================================================================
+@app.post("/api/scan/test-account-tamper")
+async def test_account_tamper_endpoint(payload: TestAccountTamperPayload, request: Request):
+    """Client-approved QA proof: before balance -> tampered request -> after balance.
+
+    Strictly authorized: `authorized_test_account` must be true. Exactly one
+    authenticated amount request is sent, plus read-only control probes.
+    """
+    check_not_locked_down()
+    if payload.authorized_test_account is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized_test_account=true confirmation is required",
+        )
+    if not (payload.target_url or "").strip():
+        raise HTTPException(status_code=400, detail="target_url is required")
+    check_and_increment_quota(payload.user_mobile)
+
+    cfg = _get_cfg_row()
+    try:
+        result = await run_authorized_amount_tamper_poc(
+            target_url=payload.target_url.strip(),
+            balance_check_url=(payload.balance_check_url or "").strip(),
+            method=payload.method or "POST",
+            auth_token=(payload.auth_token or "").strip(),
+            original_amount=payload.original_amount,
+            tampered_amount=payload.tampered_amount,
+            sample_payload=payload.sample_payload,
+            authorized_test_account=True,
+            api_keys=[key for _, key in get_server_ai_keys()],
+            model=(payload.model or "").strip() or cfg.get("active_ai_model") or "",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Tamper verification failed: {exc}")
+
+    # Append-only audit trail with masked token preview (never raw credentials).
+    _record_audit_trail(
+        event_type="authorized_amount_tamper_poc",
+        run_id=result.get("run_id", ""),
+        endpoint=result.get("target_url", ""),
+        method=result.get("method", ""),
+        target_url=result.get("target_url", ""),
+        token_masked=result.get("token_masked", "") or mask_token(payload.auth_token),
+        detail=(
+            f"verdict={result.get('verdict')} before={result.get('before_balance')} "
+            f"after={result.get('after_balance')} diff={result.get('diff_balance')} "
+            f"http={result.get('tampered_request', {}).get('status')}"
+        ),
+        source_ip=_client_ip(request),
+    )
+
+    target_name = urlparse(result.get("target_url") or payload.target_url).netloc or payload.target_url
+    ai_summary = {
+        "engine": result.get("engine") or "rule-based",
+        "headline_en": result.get("headline_en") or "",
+        "headline_hi": result.get("headline_hi") or "",
+        "summary_en": result.get("proof_summary_en") or "",
+        "summary_hi": result.get("proof_summary_hi") or "",
+        "next_actions": result.get("next_actions") or [],
+        "tamper_poc": {
+            "verdict": result.get("verdict"),
+            "verdict_label_en": result.get("verdict_label_en"),
+            "verdict_label_hi": result.get("verdict_label_hi"),
+            "target_url": result.get("target_url"),
+            "balance_check_url": result.get("balance_check_url"),
+            "method": result.get("method"),
+            "original_amount": result.get("original_amount"),
+            "tampered_amount": result.get("tampered_amount"),
+            "before_balance": result.get("before_balance"),
+            "after_balance": result.get("after_balance"),
+            "final_balance": result.get("final_balance"),
+            "diff_balance": result.get("diff_balance"),
+            "token_masked": result.get("token_masked"),
+            "main_http_status": result.get("tampered_request", {}).get("status"),
+            "unauth_status": result.get("unauth_check", {}).get("status"),
+            "replay_status": result.get("replay_check", {}).get("status"),
+            "replay_guard_present": result.get("replay_check", {}).get("guard_present"),
+            "idor_applicable": result.get("idor_check", {}).get("applicable"),
+            "proof_summary_en": result.get("proof_summary_en"),
+            "proof_summary_hi": result.get("proof_summary_hi"),
+            "server_fix": result.get("server_fix"),
+            "run_id": result.get("run_id"),
+        },
+    }
+
+    report = evaluate_and_record(
+        payload.user_name or "Kavach Auditor",
+        payload.user_mobile or "9876543210",
+        payload.user_email or "user@kavachscan.pro",
+        "Authorized Test-ID Amount Tamper PoC",
+        target_name,
+        result.get("findings") or [],
+        xray_modules={"tamper_poc": ai_summary["tamper_poc"]},
+        ai_summary=ai_summary,
+    )
+
+    _record_telemetry(
+        user_mobile=payload.user_mobile,
+        event_type="test_account_tamper_poc",
+        target_name=target_name,
+        ai_reply_summary=str(result.get("verdict"))[:180],
+        threat_score=0 if result.get("verdict") == "VULNERABLE_AMOUNT_CREDITED" else 100,
+    )
+
+    result["scan_id"] = report.get("scan_id")
+    result["security_score"] = report.get("security_score")
+    result["summary"] = report.get("summary")
+    result["pdf_url"] = f"/api/report/pdf/{report.get('scan_id')}"
+    return result
 
 
 # =============================================================================

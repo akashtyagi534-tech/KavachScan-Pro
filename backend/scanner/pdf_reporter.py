@@ -231,6 +231,60 @@ def generate_executive_pdf(
         if ai.get("overall_verdict_en"):
             w.line(_safe(ai["overall_verdict_en"], 700), size=8.5, color=SLATE)
 
+    # ---- v4.8.0 Authorized Test-ID Amount Tamper PoC (Rs.10 -> Rs.500) -----
+    poc = ai.get("tamper_poc") or {}
+    if poc:
+        ok_credit = poc.get("verdict") == "VULNERABLE_AMOUNT_CREDITED"
+        ok_partial = poc.get("verdict") == "PARTIAL_OR_UNVALIDATED_2XX"
+        poc_color = CRIMSON if ok_credit else (ORANGE if ok_partial else EMERALD)
+        w.heading("Authorized Test-ID Amount Tamper PoC (Rs.10 -> Rs.500)", poc_color)
+        w.line(_safe(poc.get("verdict_label_en") or "", 260), "Helvetica-Bold", 10, poc_color)
+        w.line(
+            "Target: {}  |  Method: {}  |  Token: {}".format(
+                _safe(poc.get("target_url") or "-", 140),
+                _safe(poc.get("method") or "-", 10),
+                _safe(poc.get("token_masked") or "(none)", 24),
+            ),
+            size=8,
+            color=SLATE,
+        )
+        w.line(
+            "Before Balance: {}   |   Sent (Tampered): Rs.{}   |   After Balance: {}".format(
+                _safe(poc.get("before_balance"), 24),
+                _safe(poc.get("tampered_amount"), 24),
+                _safe(poc.get("after_balance"), 24),
+            ),
+            "Helvetica-Bold",
+            9.5,
+            poc_color,
+        )
+        w.line(
+            "Exact Balance Diff: {}   |   Original Amount: Rs.{}   |   Main HTTP: {}".format(
+                _safe(poc.get("diff_balance"), 24),
+                _safe(poc.get("original_amount"), 24),
+                _safe(poc.get("main_http_status"), 12),
+            ),
+            size=8.5,
+        )
+        w.line(
+            "Control checks -> Unauthenticated HTTP: {} | Replay HTTP: {} | Idempotency guard: {} | IDOR probe: {}".format(
+                _safe(poc.get("unauth_status"), 12),
+                _safe(poc.get("replay_status"), 12),
+                "present" if poc.get("replay_guard_present") else "missing",
+                "applied" if poc.get("idor_applicable") else "n/a",
+            ),
+            size=8,
+            color=SLATE,
+        )
+        w.line(_safe(poc.get("proof_summary_en") or "", 1200), size=8.5)
+        if poc.get("proof_summary_hi"):
+            w.line(_safe(poc.get("proof_summary_hi"), 1200), size=8.5, color=SLATE)
+        fix = poc.get("server_fix") or ""
+        if fix:
+            w.line("Recommended server fix:", "Helvetica-Bold", 8.5, CYAN)
+            for line_no, fix_line in enumerate(_safe(fix, 700).splitlines()[:8], start=1):
+                w.line(f"  Fix {line_no}: {fix_line}", size=7.6, color=colors.HexColor("#1E293B"))
+
     # ---- Exposed secrets ----------------------------------------------------
     w.heading("Exposed Secrets & Key Rotation Action Plan", CRIMSON)
     if not exposed_keys:

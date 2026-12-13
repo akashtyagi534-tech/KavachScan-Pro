@@ -16,6 +16,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:share_plus/share_plus.dart';
 
 import 'audit_500_screen.dart';
+import 'api_tamper_screen.dart';
 import 'consultancy_screens.dart';
 import 'enterprise_screens.dart';
 import 'hacker_eye_screens.dart';
@@ -652,12 +653,47 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
     );
   }
 
+  /// Best-effort server origin discovered by the last APK/Server scan.
+  String _discoveredServerOrigin() {
+    final origins = result?["discovered_backend_origins"];
+    if (origins is List) {
+      for (final item in origins) {
+        if (item is Map) {
+          final origin = (item["origin"] ?? item["url"] ?? "").toString();
+          if (origin.startsWith("http")) return origin;
+        } else if (item.toString().startsWith("http")) {
+          return item.toString();
+        }
+      }
+    }
+    final target = urlCtrl.text.trim().isNotEmpty
+        ? urlCtrl.text.trim()
+        : (result?["target_name"] ?? "").toString();
+    return target.startsWith("http") ? target : "";
+  }
+
+  void _openTamperPoc() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ApiTamperScreen(
+          apiBase: widget.apiBase,
+          isHindi: widget.isHindi,
+          initialTargetUrl: _discoveredServerOrigin(),
+        ),
+      ),
+    );
+  }
+
   /// Handles server-driven cards without shipping a new APK.
   void _handleDynamicAction(Map<String, dynamic> card) {
     final action = (card['action'] ?? '').toString();
     switch (action) {
       case 'one_click_unified':
         _openUnifiedAudit();
+        break;
+      case 'test_account_tamper':
+        _openTamperPoc();
         break;
       case 'check_update':
         _syncOta();
@@ -4381,6 +4417,12 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 label: "1-Click Full Audit",
                 color: kElectricEmerald,
                 onTap: _openUnifiedAudit,
+              ),
+              _buildUltraQuickChip(
+                icon: Icons.account_balance_wallet_rounded,
+                label: "Test ID Tamper (₹10→₹500)",
+                color: kAlertOrange,
+                onTap: _openTamperPoc,
               ),
               _buildUltraQuickChip(
                 icon: Icons.psychology_alt_rounded,
