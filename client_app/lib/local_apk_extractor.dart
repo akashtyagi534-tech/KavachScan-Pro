@@ -121,6 +121,11 @@ class LocalApkExtractor {
     'sqlite.org',
     'openssl.org',
     'curl.se',
+    'eligrey.com',
+    'adjust.cn',
+    'adjust.world',
+    'crbug.com',
+    'chromium.org',
   ];
 
   static const _assetExtensions = {

@@ -723,8 +723,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     final target = rankedTarget.isNotEmpty ? rankedTarget : local.transactionUrl;
     final balance = rankedBalance.isNotEmpty ? rankedBalance : local.balanceUrl;
     setState(() {
-      discoveredOrigins = local.origins;
-      extractedEndpoints = local.endpoints;
+      discoveredOrigins = local.origins.toSet().toList();
+      extractedEndpoints = local.endpoints.toSet().toList();
       localExtractMs = local.elapsedMs;
       if (target.isNotEmpty) targetCtrl.text = target;
       if (balance.isNotEmpty) balanceCtrl.text = balance;
@@ -774,8 +774,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     final chosenTarget = target;
     final chosenBalance = balance;
     setState(() {
-      discoveredOrigins = origins.map((e) => e.toString()).toList();
-      extractedEndpoints = endpoints.map((e) => e.toString()).toList();
+      discoveredOrigins = origins.map((e) => e.toString()).toSet().toList();
+      extractedEndpoints = endpoints.map((e) => e.toString()).toSet().toList();
       if (chosenTarget != null) targetCtrl.text = chosenTarget;
       if (chosenBalance != null) balanceCtrl.text = chosenBalance;
       apkTokenHint = tokens.isNotEmpty ? tokens.first.toString() : null;
@@ -1252,7 +1252,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
             spacing: 6,
             runSpacing: 6,
             children: [
-              ...discoveredOrigins.take(6).map(
+              ...discoveredOrigins.toSet().take(6).map(
                     (origin) => ActionChip(
                       label: Text(_shortUrl(origin),
                           style: const TextStyle(fontSize: 9.5)),

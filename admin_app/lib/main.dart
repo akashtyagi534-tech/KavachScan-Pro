@@ -318,6 +318,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
   bool panelLoading = false;
   Map<String, dynamic>? panelResult;
 
+  // 5-Provider AI Key Vault
+  List<dynamic> aiVaultProviders = [];
+  List<dynamic> aiVaultKeys = [];
+  bool aiVaultLoading = false;
+  bool _aiVaultLoadedOnce = false;
+
   bool isSpeaking = false;
   bool _otaDialogShown = false;
 
@@ -1082,6 +1088,392 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
     );
   }
 
+  Color _providerColor(String provider) {
+    switch (provider) {
+      case 'gemini':
+        return kElectricEmerald;
+      case 'openrouter':
+        return kAlertCrimson;
+      case 'mistral':
+        return const Color(0xFFFF8A00);
+      case 'groq':
+      case 'cerebras':
+      default:
+        return kCyberCyan;
+    }
+  }
+
+  Future<void> loadAiVault() async {
+    final pin = pinCtrl.text.trim();
+    if (pin.isEmpty) return;
+    setState(() => aiVaultLoading = true);
+    try {
+      final res = await http
+          .get(Uri.parse("$_apiBase/api/admin/ai-keys?pin=${Uri.encodeQueryComponent(pin)}"))
+          .timeout(const Duration(seconds: 30));
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(decoded is Map
+            ? (decoded['detail'] ?? 'HTTP ${res.statusCode}')
+            : 'HTTP ${res.statusCode}');
+      }
+      setState(() {
+        aiVaultProviders = (decoded['providers'] as List?) ?? [];
+        aiVaultKeys = (decoded['keys'] as List?) ?? [];
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => aiVaultLoading = false);
+    }
+  }
+
+  Future<void> _submitAiVaultKey(
+    Map provider,
+    String apiKey,
+    String label,
+    String tier,
+    String model,
+  ) async {
+    final pin = pinCtrl.text.trim();
+    final res = await http
+        .post(
+          Uri.parse("$_apiBase/api/admin/ai-keys?pin=${Uri.encodeQueryComponent(pin)}"),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'provider': provider['provider'],
+            'api_key': apiKey,
+            'label': label,
+            'tier': tier,
+            'model_name': model,
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+    final decoded = jsonDecode(res.body);
+    if (res.statusCode >= 400) {
+      throw Exception(decoded is Map
+          ? (decoded['detail'] ?? 'HTTP ${res.statusCode}')
+          : 'HTTP ${res.statusCode}');
+    }
+    await loadAiVault();
+  }
+
+  Future<void> _showAddAiKeyDialog(Map provider) async {
+    final keyCtrl = TextEditingController();
+    final labelCtrl = TextEditingController();
+    final models = ((provider['models'] as List?) ?? []).map((e) => e.toString()).toList();
+    String tier = (provider['default_tier'] ?? 'free_daily').toString();
+    String model = models.isNotEmpty ? models.first : '';
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          backgroundColor: kMidnightNavy,
+          title: Text(
+            "${provider['label'] ?? provider['provider']} • Add Key",
+            style: const TextStyle(color: kElectricEmerald, fontSize: 15),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: keyCtrl,
+                  obscureText: true,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: "API Key",
+                    hintText: "Paste provider API key",
+                  ),
+                ),
+                TextField(
+                  controller: labelCtrl,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(labelText: "Label (optional)"),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: tier,
+                  dropdownColor: kMidnightNavy,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(labelText: "Tier"),
+                  items: const [
+                    DropdownMenuItem(value: "free_always", child: Text("🆓 Always-Free")),
+                    DropdownMenuItem(value: "free_daily", child: Text("⏳ Daily-Free")),
+                    DropdownMenuItem(value: "paid_pro", child: Text("💳 Paid/Pro")),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialog(() => tier = v);
+                  },
+                ),
+                if (models.isNotEmpty)
+                  DropdownButtonFormField<String>(
+                    value: model,
+                    dropdownColor: kMidnightNavy,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(labelText: "Model"),
+                    items: models
+                        .map((m) => DropdownMenuItem(value: m, child: Text(m)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setDialog(() => model = v);
+                    },
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("Cancel"),
+            ),
+            FilledButton(
+              onPressed: () async {
+                try {
+                  await _submitAiVaultKey(
+                      provider, keyCtrl.text.trim(), labelCtrl.text.trim(), tier, model);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } catch (e) {
+                  if (ctx.mounted) {
+                    ScaffoldMessenger.of(ctx)
+                        .showSnackBar(SnackBar(content: Text(e.toString())));
+                  }
+                }
+              },
+              child: const Text("Save Key"),
+            ),
+          ],
+        ),
+      ),
+    );
+    keyCtrl.dispose();
+    labelCtrl.dispose();
+  }
+
+  Future<void> _testAiVaultKey(int id) async {
+    try {
+      final res = await http
+          .post(Uri.parse(
+              "$_apiBase/api/admin/ai-keys/$id/test?pin=${Uri.encodeQueryComponent(pinCtrl.text.trim())}"))
+          .timeout(const Duration(seconds: 40));
+      final decoded = jsonDecode(res.body);
+      final msg = decoded is Map
+          ? (decoded['ok'] == true
+              ? "✅ ${decoded['provider']} replied: ${decoded['reply'] ?? 'OK'}"
+              : "❌ ${decoded['provider']} HTTP ${decoded['status']}: ${decoded['error'] ?? 'failed'}")
+          : "HTTP ${res.statusCode}";
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
+      await loadAiVault();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  Future<void> _toggleAiVaultKey(int id, bool next) async {
+    try {
+      await http
+          .patch(Uri.parse(
+              "$_apiBase/api/admin/ai-keys/$id/toggle?pin=${Uri.encodeQueryComponent(pinCtrl.text.trim())}&is_active=$next"))
+          .timeout(const Duration(seconds: 30));
+      await loadAiVault();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  Future<void> _deleteAiVaultKey(int id) async {
+    try {
+      await http
+          .delete(Uri.parse(
+              "$_apiBase/api/admin/ai-keys/$id?pin=${Uri.encodeQueryComponent(pinCtrl.text.trim())}"))
+          .timeout(const Duration(seconds: 30));
+      await loadAiVault();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  Widget _buildAiVaultTab() {
+    if (!_aiVaultLoadedOnce && pinCtrl.text.trim().isNotEmpty) {
+      _aiVaultLoadedOnce = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => loadAiVault());
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                "🔑 AI Keys Vault (5 Providers)",
+                style: TextStyle(
+                    color: kElectricEmerald,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 16),
+              ),
+            ),
+            IconButton(
+              onPressed: aiVaultLoading ? null : loadAiVault,
+              icon: const Icon(Icons.refresh_rounded, color: kCyberCyan),
+            ),
+          ],
+        ),
+        const Text(
+          "Keys are encrypted at rest and only a masked preview is returned. Admin PIN required.",
+          style: TextStyle(color: Colors.white70, fontSize: 11),
+        ),
+        if (aiVaultLoading)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: LinearProgressIndicator(minHeight: 2, color: kElectricEmerald),
+          ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: aiVaultProviders.map((raw) {
+            final provider = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+            final name = (provider['provider'] ?? '').toString();
+            final color = _providerColor(name);
+            final models = (provider['models'] as List?) ?? const [];
+            return SizedBox(
+              width: 300,
+              child: AdminGlassCard(
+                borderColor: color,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "${provider['label'] ?? name}",
+                      style: TextStyle(
+                          color: color, fontWeight: FontWeight.w900, fontSize: 13),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      models.join(" • "),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white54, fontSize: 9.5),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      "Configured ${provider['configured_count'] ?? 0} • Active ${provider['active_count'] ?? 0}",
+                      style: const TextStyle(color: Colors.white70, fontSize: 10),
+                    ),
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: color,
+                          foregroundColor: kObsidianBg,
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                        ),
+                        onPressed: () => _showAddAiKeyDialog(provider),
+                        icon: const Icon(Icons.add_rounded, size: 15),
+                        label: const Text(
+                          "Add / Paste Key",
+                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        const Divider(height: 24),
+        if (aiVaultKeys.isEmpty)
+          const Text(
+            "No AI keys added yet. Deterministic fallback is active.",
+            style: TextStyle(color: Colors.white54, fontSize: 11),
+          )
+        else
+          ...aiVaultKeys.map((raw) {
+            final key = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+            final id = int.tryParse((key['id'] ?? '').toString()) ?? 0;
+            final active = key['is_active'] == true;
+            final color = _providerColor((key['provider'] ?? '').toString());
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: AdminGlassCard(
+                borderColor: active ? color : Colors.white24,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                "${key['provider']} • ${key['label'] ?? ''}",
+                                style: TextStyle(
+                                    color: color,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 12.5),
+                              ),
+                              Text(
+                                "${key['api_key_masked'] ?? ''}",
+                                style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11,
+                                    fontFamily: "monospace"),
+                              ),
+                              Text(
+                                "tier ${key['tier']} • ${key['model_name']} • ${key['last_status']}",
+                                style: const TextStyle(
+                                    color: Colors.white38, fontSize: 9.5),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          value: active,
+                          activeColor: kElectricEmerald,
+                          onChanged: (v) => _toggleAiVaultKey(id, v),
+                        ),
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        TextButton.icon(
+                          onPressed: () => _testAiVaultKey(id),
+                          icon: const Icon(Icons.bolt_rounded, size: 15),
+                          label: const Text("Test Key",
+                              style: TextStyle(fontSize: 10.5)),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => _deleteAiVaultKey(id),
+                          icon: const Icon(Icons.delete_outline_rounded,
+                              size: 15, color: kAlertCrimson),
+                          label: const Text("Delete",
+                              style: TextStyle(
+                                  fontSize: 10.5, color: kAlertCrimson)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!unlocked) {
@@ -1199,7 +1591,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
     }
 
     return DefaultTabController(
-      length: 6,
+      length: 7,
       child: Scaffold(
         backgroundColor: kObsidianBg,
         appBar: AppBar(
@@ -1247,6 +1639,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
               const Tab(text: "4. Watchdog, Lockdown & VIP"),
               Tab(text: "5. Client Radar & Issues (${clientActivityEvents.length})"),
               const Tab(text: "6. Target PoC Panel"),
+              const Tab(text: "7. AI Keys Vault"),
             ],
           ),
         ),
@@ -2149,6 +2542,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen>
               ),
               // TAB 6: TARGET ADMIN & TEST-ID POC PANEL
               _buildTargetPocTab(),
+              // TAB 7: 5-PROVIDER AI KEY VAULT
+              _buildAiVaultTab(),
             ],
           ),
         ),

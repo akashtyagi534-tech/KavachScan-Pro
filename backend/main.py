@@ -81,6 +81,14 @@ from scanner.api_tamper_verifier import (
     run_all_in_one_tamper_poc,
 )
 from scanner.deep_web_recon import run_deep_web_recon
+from scanner.ai_key_vault import (
+    add_key as vault_add_key,
+    delete_key as vault_delete_key,
+    list_keys as vault_list_keys,
+    test_key_live as vault_test_key,
+    toggle_key as vault_toggle_key,
+)
+from scanner.multi_agent_warroom import run_adaptive_swarm
 from scanner.hacker_eye import (
     analyze_jwt_xray,
     crawl_deep_hacker_xray,
@@ -117,7 +125,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "4.9.6"
+APP_VERSION = "4.9.9"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -525,6 +533,18 @@ def init_db():
         source_ip TEXT DEFAULT '',
         created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS ai_api_keys (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        provider TEXT NOT NULL,
+        label TEXT DEFAULT '',
+        tier TEXT DEFAULT 'free_daily',
+        model_name TEXT DEFAULT '',
+        base_url TEXT DEFAULT '',
+        api_key_encrypted TEXT NOT NULL,
+        is_active INTEGER DEFAULT 1,
+        last_status TEXT DEFAULT 'untested',
+        created_at TEXT NOT NULL
+    );
     INSERT OR IGNORE INTO agency_branding (id) VALUES (1);
     INSERT OR IGNORE INTO admin_config (id, active_ai_model, failover_enabled, daily_free_scans, vip_paywall_enabled)
     VALUES (1, 'gemini-3.5-flash-lite', 1, 5, 0);
@@ -852,6 +872,21 @@ class ClientReviewPdfPayload(BaseModel):
 class AdminPinPayload(BaseModel):
     pin: str = ""
     model: str = "gemini-3.5-flash-lite"
+
+
+class AiKeyAddPayload(BaseModel):
+    provider: str
+    api_key: str
+    label: str = ""
+    tier: str = ""
+    model_name: str = ""
+    base_url: str = ""
+    pin: str = ""
+
+
+class AiSwarmPayload(BaseModel):
+    prompt: str = "Authorized test-ID wallet tamper review"
+    pin: str = ""
 
 
 class AdminLockdownPayload(BaseModel):
@@ -1559,15 +1594,19 @@ async def app_live_config(request: Request):
             "rank_extracted_urls": True,
             "deep_web_recon": True,
             "websocket_sniffer": True,
+            "ai_key_vault": True,
+            "adaptive_swarm": True,
         },
         "dynamic_modules": [
-            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.6", "enabled": True},
-            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.6", "enabled": True},
-            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.6", "enabled": True},
-            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.6", "enabled": True},
-            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "4.9.6", "enabled": True},
-            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "4.9.6", "enabled": True},
-            {"id": "deep_web_recon", "name": "Deep Website Recon (JS / Maps / Paths / GraphQL)", "version": "4.9.6", "enabled": True},
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.9", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.9", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.9", "enabled": True},
+            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.9", "enabled": True},
+            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "4.9.9", "enabled": True},
+            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "4.9.9", "enabled": True},
+            {"id": "deep_web_recon", "name": "Deep Website Recon (JS / Maps / Paths / GraphQL)", "version": "4.9.9", "enabled": True},
+            {"id": "ai_key_vault", "name": "5-Provider AI Key Vault", "version": "4.9.9", "enabled": True},
+            {"id": "adaptive_swarm", "name": "Adaptive Multi-Agent War Room", "version": "4.9.9", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -4879,6 +4918,142 @@ async def update_exposed_key_status(
     conn.commit()
     conn.close()
     return {"ok": True, "updated": changed, "status": clean_status}
+
+
+@app.get("/api/admin/ai-keys")
+def admin_list_ai_keys(request: Request, pin: str = Query("")):
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
+    conn = get_db()
+    try:
+        return vault_list_keys(conn)
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/ai-keys")
+def admin_add_ai_key(payload: AiKeyAddPayload, request: Request, pin: str = Query("")):
+    verify_admin_pin(_extract_admin_pin(request, payload.pin or pin), _client_ip(request))
+    conn = get_db()
+    try:
+        row = vault_add_key(
+            conn,
+            payload.provider,
+            payload.api_key,
+            payload.label,
+            payload.tier,
+            payload.model_name,
+            payload.base_url,
+        )
+        _record_audit_trail(
+            event_type="ai_key_added",
+            run_id=uuid.uuid4().hex,
+            endpoint="/api/admin/ai-keys",
+            method="POST",
+            target_url=payload.provider,
+            token_masked=row.get("api_key_masked", ""),
+            detail=f"provider={payload.provider} tier={row.get('tier')} model={row.get('model_name')}",
+            source_ip=_client_ip(request),
+        )
+        return {"ok": True, "key": row}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    finally:
+        conn.close()
+
+
+@app.patch("/api/admin/ai-keys/{key_id}/toggle")
+def admin_toggle_ai_key(
+    key_id: int,
+    request: Request,
+    pin: str = Query(""),
+    is_active: bool | None = Query(None),
+):
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
+    conn = get_db()
+    try:
+        row = vault_toggle_key(conn, key_id, is_active)
+        _record_audit_trail(
+            event_type="ai_key_toggled",
+            run_id=uuid.uuid4().hex,
+            endpoint=f"/api/admin/ai-keys/{key_id}/toggle",
+            method="PATCH",
+            target_url=row.get("provider", ""),
+            token_masked=row.get("api_key_masked", ""),
+            detail=f"provider={row.get('provider')} active={row.get('is_active')}",
+            source_ip=_client_ip(request),
+        )
+        return {"ok": True, "key": row}
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
+    finally:
+        conn.close()
+
+
+@app.delete("/api/admin/ai-keys/{key_id}")
+def admin_delete_ai_key(key_id: int, request: Request, pin: str = Query("")):
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
+    conn = get_db()
+    try:
+        deleted = vault_delete_key(conn, key_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="AI key not found")
+        _record_audit_trail(
+            event_type="ai_key_deleted",
+            run_id=uuid.uuid4().hex,
+            endpoint=f"/api/admin/ai-keys/{key_id}",
+            method="DELETE",
+            target_url="ai_key_vault",
+            token_masked="",
+            detail=f"key_id={key_id}",
+            source_ip=_client_ip(request),
+        )
+        return {"ok": True, "deleted": key_id}
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/ai-keys/{key_id}/test")
+async def admin_test_ai_key(key_id: int, request: Request, pin: str = Query("")):
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
+    conn = get_db()
+    try:
+        result = await vault_test_key(conn, key_id)
+        _record_audit_trail(
+            event_type="ai_key_tested",
+            run_id=uuid.uuid4().hex,
+            endpoint=f"/api/admin/ai-keys/{key_id}/test",
+            method="POST",
+            target_url=result.get("provider", ""),
+            token_masked=result.get("key_masked", ""),
+            detail=f"ok={result.get('ok')} status={result.get('status')} model={result.get('model')}",
+            source_ip=_client_ip(request),
+        )
+        return result
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/ai-keys/swarm-test")
+async def admin_swarm_test(payload: AiSwarmPayload, request: Request, pin: str = Query("")):
+    verify_admin_pin(_extract_admin_pin(request, payload.pin or pin), _client_ip(request))
+    conn = get_db()
+    try:
+        result = await run_adaptive_swarm(payload.prompt, conn=conn)
+    finally:
+        conn.close()
+    _record_audit_trail(
+        event_type="ai_swarm_test",
+        run_id=uuid.uuid4().hex,
+        endpoint="/api/admin/ai-keys/swarm-test",
+        method="POST",
+        target_url="adaptive_swarm",
+        token_masked="",
+        detail=f"mode={result.get('mode')} keys={result.get('active_key_count')}",
+        source_ip=_client_ip(request),
+    )
+    return result
 
 
 @app.post("/api/admin/test-ai")

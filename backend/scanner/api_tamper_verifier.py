@@ -188,6 +188,24 @@ def _regex_balance(text: str):
     return float(match.group(1)) if match else None
 
 
+def _is_static_html_without_mutation(resp: httpx.Response) -> bool:
+    """True for a plain HTML page with no JSON mutation confirmation."""
+    try:
+        content_type = (resp.headers.get("content-type") or "").lower()
+        text = (resp.text or "").lstrip()
+    except Exception:
+        return False
+    head = text[:4000].lower()
+    looks_html = "text/html" in content_type or head.startswith(("<!doctype html", "<html"))
+    if not looks_html or not head.startswith(("<!doctype html", "<html")):
+        return False
+    mutation = re.search(
+        r'(?i)"(code|status|balance|wallet|success|data|token)"\s*:',
+        text[:200_000],
+    )
+    return mutation is None
+
+
 def _redact_text(text: str, limit: int = MAX_PROBE_BODY) -> str:
     raw = str(text or "")
     raw = re.sub(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{0,}", "[JWT_REDACTED]", raw)
@@ -231,6 +249,11 @@ def _confirms_tampered_amount(resp: httpx.Response, tampered: float) -> bool:
         obj = resp.json()
     except Exception:
         obj = None
+    content_type = (resp.headers.get("content-type") or "").lower()
+    if obj is None and "text/html" in content_type:
+        # A static HTML page can echo "success" and the amount without any
+        # real mutation confirmation - never treat that as proof.
+        return False
     confirm_keys = {
         "credited",
         "credited_amount",
@@ -698,6 +721,7 @@ async def run_authorized_amount_tamper_poc(
         main_body = ""
         main_error = ""
         confirms = False
+        main_static_html = False
         try:
             main_resp = await client.request(
                 method,
@@ -707,7 +731,8 @@ async def run_authorized_amount_tamper_poc(
             )
             main_status = main_resp.status_code
             main_body = _redact_text(main_resp.text)
-            confirms = _confirms_tampered_amount(main_resp, tampered_amount)
+            main_static_html = _is_static_html_without_mutation(main_resp)
+            confirms = False if main_static_html else _confirms_tampered_amount(main_resp, tampered_amount)
         except Exception as exc:
             main_error = type(exc).__name__
 
@@ -723,7 +748,9 @@ async def run_authorized_amount_tamper_poc(
 
         # Classify the primary proof.
         if 200 <= main_status < 300:
-            if diff_balance is not None and diff_balance >= max(1.0, tampered_amount * 0.5):
+            if main_static_html and (diff_balance is None or diff_balance == 0):
+                verdict = "PROTECTED_REJECTED"
+            elif diff_balance is not None and diff_balance >= max(1.0, tampered_amount * 0.5):
                 verdict = "VULNERABLE_AMOUNT_CREDITED"
             elif confirms and (diff_balance is None or diff_balance > 0):
                 verdict = "VULNERABLE_AMOUNT_CREDITED"
@@ -1029,6 +1056,12 @@ async def run_authorized_amount_tamper_poc(
             "body_preview": main_body,
             "error": main_error,
             "confirms_tampered_amount": confirms,
+            "static_html_endpoint": main_static_html,
+            "classification": (
+                "STATIC_HTML_ENDPOINT / NO_JSON_MUTATION"
+                if main_static_html
+                else ""
+            ),
         },
         "before_read": before_result,
         "after_read": after_result,
@@ -2431,7 +2464,8 @@ async def _probe_admin_access(
         except Exception:
             continue
         body = resp.text[:20000]
-        if resp.status_code == 200 and not _is_login_like(body):
+        static_html = _is_static_html_without_mutation(resp)
+        if resp.status_code == 200 and not static_html and not _is_login_like(body):
             rows = []
             try:
                 rows = _find_user_lists(resp.json())
@@ -2460,7 +2494,15 @@ async def _probe_admin_access(
                 "capability": "Admin / privileged endpoint",
                 "endpoint": url,
                 "http_status": resp.status_code,
-                "reason": "auth/role gate rejected the test-ID token" if resp.status_code in (401, 403) else f"HTTP {resp.status_code}",
+                "reason": (
+                    "STATIC_HTML_ENDPOINT / NO_JSON_MUTATION"
+                    if static_html
+                    else (
+                        "auth/role gate rejected the test-ID token"
+                        if resp.status_code in (401, 403)
+                        else f"HTTP {resp.status_code}"
+                    )
+                ),
             }
         )
     return green, red
@@ -2495,7 +2537,8 @@ async def _probe_game_result(
             "http_status": 0,
             "reason": type(exc).__name__,
         }
-    if 200 <= resp.status_code < 300:
+    static_html = _is_static_html_without_mutation(resp)
+    if 200 <= resp.status_code < 300 and not static_html:
         return {
             "id": "win_flag",
             "label": "🎮 Trigger Win Flag",
@@ -2509,7 +2552,11 @@ async def _probe_game_result(
         "capability": "Game win/loss result tamper",
         "endpoint": url,
         "http_status": resp.status_code,
-        "reason": "server rejected client-submitted win flag",
+        "reason": (
+            "STATIC_HTML_ENDPOINT / NO_JSON_MUTATION"
+            if static_html
+            else "server rejected client-submitted win flag"
+        ),
     }
 
 
@@ -2533,16 +2580,19 @@ async def _probe_voucher_replay(
     url = candidates[0]
     payload = {"voucher_code": "TEST10", "amount": 10}
     statuses: list[int] = []
+    static_flags: list[bool] = []
     for _ in range(2):
         try:
             resp = await client.post(url, headers=_headers(token, authorized=True), json=payload)
             statuses.append(resp.status_code)
+            static_flags.append(_is_static_html_without_mutation(resp))
         except Exception:
             statuses.append(0)
+            static_flags.append(False)
         await asyncio.sleep(0.2)
     green: list[dict] = []
     red: list[dict] = []
-    if len(statuses) == 2 and 200 <= statuses[1] < 300:
+    if len(statuses) == 2 and 200 <= statuses[1] < 300 and not static_flags[1]:
         green.append({
             "id": "voucher_replay",
             "label": "🎁 Replay Bonus",
@@ -2557,7 +2607,11 @@ async def _probe_voucher_replay(
             "capability": "Gift voucher / bonus replay",
             "endpoint": url,
             "http_status": statuses[1],
-            "reason": "single-use lock enforced on second submit",
+            "reason": (
+                "STATIC_HTML_ENDPOINT / NO_JSON_MUTATION"
+                if static_flags and static_flags[-1]
+                else "single-use lock enforced on second submit"
+            ),
         })
     else:
         red.append({
@@ -2570,7 +2624,8 @@ async def _probe_voucher_replay(
     # Modified voucher value (10 -> 100).
     try:
         resp = await client.post(url, headers=_headers(token, authorized=True), json={"voucher_code": "TEST10", "amount": 100})
-        if 200 <= resp.status_code < 300:
+        static_html = _is_static_html_without_mutation(resp)
+        if 200 <= resp.status_code < 300 and not static_html:
             green.append({
                 "id": "voucher_amount_tamper",
                 "label": "🎁 Voucher Value 10 → 100",
@@ -2585,7 +2640,11 @@ async def _probe_voucher_replay(
                 "capability": "Modified voucher value",
                 "endpoint": url,
                 "http_status": resp.status_code,
-                "reason": "modified voucher amount rejected",
+                "reason": (
+                    "STATIC_HTML_ENDPOINT / NO_JSON_MUTATION"
+                    if static_html
+                    else "modified voucher amount rejected"
+                ),
             })
     except Exception:
         pass
@@ -2621,7 +2680,10 @@ async def _try_balance_action(
         else None
     )
     confirmed = _confirms_tampered_amount(resp, float(amount))
-    accepted = 200 <= resp.status_code < 300 and (
+    static_html = _is_static_html_without_mutation(resp)
+    if static_html:
+        confirmed = False
+    accepted = 200 <= resp.status_code < 300 and not static_html and (
         confirmed or (diff is not None and diff >= max(0.5, amount * 0.5))
     )
     if accepted:
@@ -2642,7 +2704,11 @@ async def _try_balance_action(
         "capability": f"+₹{int(amount)} balance action",
         "endpoint": endpoint,
         "http_status": resp.status_code,
-        "reason": "server rejected or did not credit the amount",
+        "reason": (
+            "STATIC_HTML_ENDPOINT / NO_JSON_MUTATION"
+            if static_html
+            else "server rejected or did not credit the amount"
+        ),
     }, after_balance if after_balance is not None else before_balance
 
 
@@ -2804,7 +2870,7 @@ async def build_dynamic_target_admin_panel(
                     headers=_headers(auth_token, authorized=True),
                     json={"role": "admin", "is_admin": True},
                 )
-                if 200 <= role_resp.status_code < 300:
+                if 200 <= role_resp.status_code < 300 and not _is_static_html_without_mutation(role_resp):
                     green.append({
                         "id": "role_escalation",
                         "capability": "Role escalation flags accepted",
@@ -2828,7 +2894,11 @@ async def build_dynamic_target_admin_panel(
                         "capability": "Role escalation flags",
                         "endpoint": target_url,
                         "http_status": role_resp.status_code,
-                        "reason": "server rejected role/admin flags",
+                        "reason": (
+                            "STATIC_HTML_ENDPOINT / NO_JSON_MUTATION"
+                            if _is_static_html_without_mutation(role_resp)
+                            else "server rejected role/admin flags"
+                        ),
                     })
             except Exception:
                 pass

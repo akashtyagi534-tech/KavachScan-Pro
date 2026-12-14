@@ -125,6 +125,11 @@ AUTO_EXTRACT_IGNORE_SUFFIXES = ANALYTICS_SUFFIXES + (
     "npmjs.com",
     "pub.dev",
     "maven.org",
+    "eligrey.com",
+    "adjust.cn",
+    "adjust.world",
+    "crbug.com",
+    "chromium.org",
     "openoffice.org",
     "oasis-open.org",
     "libreoffice.org",
@@ -442,6 +447,24 @@ def _candidate_paths(entry: dict, segments: tuple[str, ...], limit: int = 10) ->
     return cleaned[:limit]
 
 
+def _static_html_without_mutation(text: str, content_type: str = "") -> bool:
+    head = (text or "").lstrip()[:4000].lower()
+    if not (
+        "text/html" in (content_type or "").lower()
+        or head.startswith(("<!doctype html", "<html"))
+    ):
+        return False
+    if not head.startswith(("<!doctype html", "<html")):
+        return False
+    return (
+        re.search(
+            r'(?i)"(code|status|balance|wallet|success|data|token)"\s*:',
+            (text or "")[:200_000],
+        )
+        is None
+    )
+
+
 def _body_has_marker(body: str) -> bool:
     low = (body or "").lower()
     return any(marker in low for marker in SENSITIVE_MARKERS)
@@ -592,7 +615,9 @@ async def _probe_origin(
             if money and status in (200, 201, 202, 203):
                 json_like = "json" in ctype or body.strip().startswith(("{", "["))
                 wallet_like = any(seg in low for seg in ("wallet", "balance", "withdraw", "withdrawal", "payout"))
-                if _body_has_marker(body) or (json_like and wallet_like and len(body.strip()) > 2):
+                if not _static_html_without_mutation(body, ctype) and (
+                    _body_has_marker(body) or (json_like and wallet_like and len(body.strip()) > 2)
+                ):
                     # CHK-1021 covers every money-flow read surface, including
                     # game result / bonus routes that answer without a session.
                     flags.add("wallet_auth_gate")
