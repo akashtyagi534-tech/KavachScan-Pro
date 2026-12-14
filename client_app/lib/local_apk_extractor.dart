@@ -126,6 +126,13 @@ class LocalApkExtractor {
     'adjust.world',
     'crbug.com',
     'chromium.org',
+    'whatwg.org',
+    'heycam.github.io',
+    'github.io',
+    'googlesource.com',
+    'jsdelivr.net',
+    'unpkg.com',
+    'cdnjs.cloudflare.com',
   ];
 
   static const _assetExtensions = {

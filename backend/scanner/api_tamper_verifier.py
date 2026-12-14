@@ -1374,6 +1374,7 @@ def _extract_apk_surface_raw(apk_bytes: bytes, filename: str = "") -> dict:
         _prefer_https_url(entry["origin"])
         for entry in origin_entries
         if _plausible_host(urlparse(entry["origin"]).hostname or "")
+        and not _is_noise_host(urlparse(entry["origin"]).hostname or "")
     ]
 
     def _url_allowed(url: str) -> bool:
@@ -2064,9 +2065,23 @@ TRANSACTION_HINTS = (
 BALANCE_ROUTE_HINTS = ("balance", "userinfo", "user-info", "profile", "wallet")
 
 
+EXTRA_NOISE_SUFFIXES = (
+    "whatwg.org",
+    "heycam.github.io",
+    "github.io",
+    "googlesource.com",
+    "jsdelivr.net",
+    "unpkg.com",
+    "cdnjs.cloudflare.com",
+)
+
+
 def _is_noise_host(host: str) -> bool:
     h = (host or "").lower().rstrip(".")
-    return any(h == suffix or h.endswith("." + suffix) for suffix in AUTO_EXTRACT_IGNORE_SUFFIXES)
+    return any(
+        h == suffix or h.endswith("." + suffix)
+        for suffix in AUTO_EXTRACT_IGNORE_SUFFIXES + EXTRA_NOISE_SUFFIXES
+    )
 
 
 def _surface_url_allowed(url: str) -> bool:
