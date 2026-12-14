@@ -3921,14 +3921,14 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Authorized Test-ID Amount Tamper Verifier',
+            '1-Tap Master Security Audit + Authorized Tamper Verifier',
             style: TextStyle(color: kAlertOrange, fontWeight: FontWeight.w900, fontSize: 15),
           ),
           const SizedBox(height: 6),
           Text(
             hi
-                ? 'Installed app ya APK se backend URL extract karo, phir client-approved TEST ID par token tamper + ₹10 → ₹500 amount proof. Before/after balance exact dikhega.'
-                : 'Extract backend URLs from an installed app or APK, then run token tamper + ₹10 → ₹500 amount proof on a client-approved TEST ID with exact before/after balance.',
+                ? 'Ek tap me poora authorized audit: recon, session/routes, threat matrix aur 16-check PoC lab. Advanced Tools me APK extract, manual tamper (₹10 → ₹500) aur Copilot sab intact hain.'
+                : 'One tap runs the complete authorized audit: recon, session/routes, threat matrix and the 16-check PoC lab. APK extraction, manual tamper (₹10 → ₹500) and Copilot stay intact in Advanced Tools.',
             style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.35),
           ),
         ],
