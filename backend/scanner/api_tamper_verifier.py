@@ -2549,6 +2549,7 @@ async def run_all_in_one_tamper_poc(
                 "Reject client-supplied amount/order_amount/wallet_credit fields.",
             ],
         }
+    findings = list(amount_result.get("findings") or [])
     # Attach zero-payment findings (deduped by title).
     seen_titles = {str(f.get("title_en") or "") for f in findings}
     for entry in zero_payment.get("findings") or []:
