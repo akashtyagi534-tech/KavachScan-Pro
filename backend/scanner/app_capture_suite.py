@@ -198,7 +198,7 @@ async def _probe_one(
 ) -> dict:
     headers = {
         "Accept": "application/json, text/plain, */*",
-        "User-Agent": "KavachScan-Pro/5.0.0 authorized-test-discovery",
+        "User-Agent": "KavachScan-Pro/5.2.0 authorized-test-discovery",
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"

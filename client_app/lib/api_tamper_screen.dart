@@ -75,6 +75,22 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   bool panelLoading = false;
   bool webReconLoading = false;
   Map<String, dynamic>? webReconResult;
+
+  // v5.2.0 - direct in-app API/OTP login + interactive practical PoC lab.
+  final phoneCtrl = TextEditingController();
+  final passwordCtrl = TextEditingController();
+  final otpCtrl = TextEditingController();
+  bool directOtpMode = false;
+  bool otpSending = false;
+  bool directLoginRunning = false;
+  String? directLoginMsg;
+  Map<String, dynamic>? directLoginResult;
+  bool practicalRunning = false;
+  String? practicalActiveCheck;
+  String? practicalError;
+  final Map<String, Map<String, dynamic>> practicalChecks = {};
+  Map<String, dynamic>? practicalMatrix;
+  Map<String, dynamic>? practicalSummary;
   List<String> extractedEndpoints = [];
   List<String> discoveredOrigins = [];
   List<String> liveApiRoutes = [];
@@ -132,6 +148,9 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     tamperedCtrl.dispose();
     payloadCtrl.dispose();
     webReconCtrl.dispose();
+    phoneCtrl.dispose();
+    passwordCtrl.dispose();
+    otpCtrl.dispose();
     super.dispose();
   }
 
@@ -315,6 +334,286 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     } finally {
       if (mounted) setState(() => autoAuditLoading = false);
     }
+  }
+
+  // ---------------------------------------------------------------------
+  // v5.2.0 - Direct In-App API / OTP Login (no external app needed)
+  // ---------------------------------------------------------------------
+  bool _guardAuthorized() {
+    if (authorized) return true;
+    setState(() => errorMsg = hi
+        ? 'Pehle confirm karein ki yeh aapka authorized test ID hai.'
+        : 'Please confirm this is your authorized test ID.');
+    return false;
+  }
+
+  String _serverDetail(Object? decoded, int status) {
+    if (decoded is Map && decoded['detail'] != null) {
+      return decoded['detail'].toString();
+    }
+    return 'HTTP $status';
+  }
+
+  Future<void> _sendDirectOtp() async {
+    FocusScope.of(context).unfocus();
+    if (!_guardAuthorized()) return;
+    final target = targetCtrl.text.trim();
+    final phone = phoneCtrl.text.trim();
+    if (target.isEmpty) {
+      setState(() => directLoginMsg = hi ? 'Target URL required hai.' : 'Target URL is required.');
+      return;
+    }
+    if (phone.isEmpty) {
+      setState(() => directLoginMsg = hi
+          ? 'Authorized test phone number dalein.'
+          : 'Enter the authorized test phone number.');
+      return;
+    }
+    setState(() {
+      otpSending = true;
+      directLoginMsg = null;
+      directLoginResult = null;
+    });
+    try {
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/scan/direct-api-send-otp'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'target_url': target,
+              'phone': phone,
+              'auth_token': tokenCtrl.text.trim(),
+              'user_mobile': '9876543210',
+              'authorized_test_account': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 120));
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(_serverDetail(decoded, res.statusCode));
+      }
+      if (!mounted) return;
+      final data = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+      final leaked = (data['leaked_otp_value'] ?? '').toString().trim();
+      final status = data['http_status'];
+      setState(() {
+        directLoginResult = data;
+        if (leaked.isNotEmpty) otpCtrl.text = leaked;
+        directLoginMsg = leaked.isNotEmpty
+            ? (hi
+                ? 'OTP response me mila — OTP field me auto-fill kar diya.'
+                : 'OTP found in the API response — auto-filled into the OTP field.')
+            : (status != null
+                ? (hi
+                    ? 'OTP request bheji gayi (HTTP $status). Test phone par OTP dekhein.'
+                    : 'OTP request sent (HTTP $status). Check the test phone for the OTP.')
+                : (hi ? 'OTP request complete.' : 'OTP request completed.'));
+      });
+      _snack(hi ? 'OTP step complete' : 'OTP step complete');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => directLoginMsg = e.toString().replaceAll('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => otpSending = false);
+    }
+  }
+
+  Future<void> _directLogin() async {
+    FocusScope.of(context).unfocus();
+    if (!_guardAuthorized()) return;
+    final target = targetCtrl.text.trim();
+    final phone = phoneCtrl.text.trim();
+    if (target.isEmpty || phone.isEmpty) {
+      setState(() => directLoginMsg = hi
+          ? 'Target URL aur test phone number dono required hain.'
+          : 'Target URL and test phone number are both required.');
+      return;
+    }
+    if (directOtpMode ? otpCtrl.text.trim().isEmpty : passwordCtrl.text.isEmpty) {
+      setState(() => directLoginMsg = directOtpMode
+          ? (hi ? 'OTP dalein.' : 'Enter the OTP.')
+          : (hi ? 'Password dalein.' : 'Enter the password.'));
+      return;
+    }
+    setState(() {
+      directLoginRunning = true;
+      directLoginMsg = null;
+      directLoginResult = null;
+    });
+    try {
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/scan/direct-api-login'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'target_url': target,
+              'phone': phone,
+              'password': passwordCtrl.text,
+              'otp': otpCtrl.text.trim(),
+              'mode': directOtpMode ? 'otp' : 'password',
+              'login_url': detectedLoginUrl,
+              'balance_check_url': balanceCtrl.text.trim(),
+              'auth_token': tokenCtrl.text.trim(),
+              'user_mobile': '9876543210',
+              'authorized_test_account': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 180));
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(_serverDetail(decoded, res.statusCode));
+      }
+      if (!mounted) return;
+      final data = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+      final token = (data['auth_token'] ?? '').toString().trim();
+      final balanceUrl = (data['balance_url'] ?? '').toString().trim();
+      setState(() {
+        directLoginResult = data;
+        if (token.isNotEmpty) tokenCtrl.text = token;
+        if (balanceUrl.isNotEmpty && balanceCtrl.text.trim().isEmpty) {
+          balanceCtrl.text = balanceUrl;
+        }
+        directLoginMsg = data['login_success'] == true
+            ? (hi
+                ? 'Login successful — token aur balance auto-fill ho gaye.'
+                : 'Login succeeded — token and balance were auto-filled.')
+            : (hi
+                ? 'Login token nahi mila. Login URL / credentials verify karein.'
+                : 'No login token returned. Verify the login URL / credentials.');
+      });
+      _snack(
+        data['login_success'] == true
+            ? (hi ? 'Token + balance auto-filled' : 'Token + balance auto-filled')
+            : (hi ? 'Login response received' : 'Login response received'),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => directLoginMsg = e.toString().replaceAll('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => directLoginRunning = false);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // v5.2.0 - Interactive Practical PoC Lab (single live check per tap)
+  // ---------------------------------------------------------------------
+  static const List<({String type, String label, String hint})> _practicalRows = [
+    (
+      type: 'wallet_amount_tamper',
+      label: 'Wallet ₹10 → ₹500 Tamper',
+      hint: 'Before/after balance + credit proof',
+    ),
+    (
+      type: 'otp_response_leak',
+      label: 'OTP Response Leak',
+      hint: 'Checks if OTP is returned in JSON',
+    ),
+    (
+      type: 'otp_weak_backdoor',
+      label: 'Weak OTP Backdoor',
+      hint: 'Tries 0000 / 1234 / 123456 on test account',
+    ),
+    (
+      type: 'otp_rate_limit',
+      label: 'OTP Rate Limit',
+      hint: '5 rapid invalid OTP attempts',
+    ),
+    (
+      type: 'jwt_alg_none_tamper',
+      label: 'JWT alg=none / Bad Signature',
+      hint: 'Forged token acceptance check',
+    ),
+    (
+      type: 'unauth_replay',
+      label: 'Unauthenticated + Replay',
+      hint: 'No-auth request + duplicate submit',
+    ),
+  ];
+
+  Future<void> _runPracticalCheck(String checkType) async {
+    FocusScope.of(context).unfocus();
+    if (!_guardAuthorized()) return;
+    final target = targetCtrl.text.trim();
+    if (target.isEmpty) {
+      setState(() => practicalError = hi
+          ? 'Pehle Target URL dalein.'
+          : 'Enter the Target URL first.');
+      return;
+    }
+    final original = double.tryParse(originalCtrl.text.trim()) ?? 10;
+    final tampered = double.tryParse(tamperedCtrl.text.trim()) ?? 500;
+    setState(() {
+      practicalRunning = true;
+      practicalActiveCheck = checkType;
+      practicalError = null;
+    });
+    try {
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/scan/practical-poc-step'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'check_type': checkType,
+              'target_url': target,
+              'balance_check_url': balanceCtrl.text.trim(),
+              'login_url': detectedLoginUrl,
+              'auth_token': tokenCtrl.text.trim(),
+              'test_phone': phoneCtrl.text.trim(),
+              'test_otp': otpCtrl.text.trim(),
+              'original_amount': original,
+              'tampered_amount': tampered,
+              'sample_payload': _practicalPayload(),
+              'method': method,
+              'user_mobile': '9876543210',
+              'authorized_test_account': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 180));
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(_serverDetail(decoded, res.statusCode));
+      }
+      if (!mounted) return;
+      final map = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+      final check = map['check'];
+      setState(() {
+        if (check is Map<String, dynamic>) {
+          practicalChecks[checkType] = check;
+        }
+        if (map['owasp_api_top10'] is Map<String, dynamic>) {
+          practicalMatrix = map['owasp_api_top10'] as Map<String, dynamic>;
+        }
+        if (map['summary'] is Map<String, dynamic>) {
+          practicalSummary = map['summary'] as Map<String, dynamic>;
+        }
+      });
+      _snack(
+        (check is Map && check['vulnerable'] == true)
+            ? (hi ? '⚠️ VULNERABLE — live proof mila' : '⚠️ VULNERABLE — live proof captured')
+            : (hi ? '🛡️ PROTECTED — request reject hui' : '🛡️ PROTECTED — request rejected'),
+        isError: check is Map && check['vulnerable'] == true,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => practicalError = e.toString().replaceAll('Exception: ', ''));
+    } finally {
+      if (mounted) {
+        setState(() {
+          practicalRunning = false;
+          practicalActiveCheck = null;
+        });
+      }
+    }
+  }
+
+  Map<String, dynamic>? _practicalPayload() {
+    final raw = payloadCtrl.text.trim();
+    if (raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    return null;
   }
 
   void _applyPreset(String preset) {
@@ -1191,6 +1490,10 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           const SizedBox(height: 14),
           _inputCard(),
           const SizedBox(height: 14),
+          _directApiLoginCard(),
+          const SizedBox(height: 14),
+          _practicalLabCard(),
+          const SizedBox(height: 14),
           SizedBox(
             width: double.infinity,
             height: 52,
@@ -1227,6 +1530,435 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
             _resultCard(),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _directApiLoginCard() {
+    final data = directLoginResult ?? const <String, dynamic>{};
+    final success = data['login_success'] == true;
+    return FrostedGlassCard(
+      borderColor: kElectricEmerald.withOpacity(0.55),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            hi
+                ? '🔐 Direct In-App API / OTP Login (External App ki zaroorat nahi)'
+                : '🔐 Direct In-App API / OTP Login (No External App Needed)',
+            style: const TextStyle(
+                color: kElectricEmerald, fontWeight: FontWeight.w900, fontSize: 14.5),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            hi
+                ? 'Authorized test account se seedha in-app login karo — password ya 2-step OTP. Token aur wallet balance auto-fill ho jate hain.'
+                : 'Log in directly with the authorized test account — password or 2-step OTP. The session token and wallet balance auto-fill into the lab.',
+            style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
+          ),
+          const SizedBox(height: 12),
+          _label(hi ? 'Test Phone / Account' : 'Test Phone / Account'),
+          _field(phoneCtrl, '98765 43210', keyboard: TextInputType.phone),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            children: [
+              ChoiceChip(
+                label: Text(hi ? 'Password Login' : 'Password', style: const TextStyle(fontSize: 12)),
+                selected: !directOtpMode,
+                selectedColor: kElectricEmerald,
+                backgroundColor: kGlassSurface,
+                labelStyle: TextStyle(
+                  color: !directOtpMode ? kObsidianBg : Colors.white70,
+                  fontWeight: FontWeight.w800,
+                ),
+                onSelected: (_) => setState(() => directOtpMode = false),
+              ),
+              ChoiceChip(
+                label: Text(hi ? '2-Step OTP' : '2-Step OTP', style: const TextStyle(fontSize: 12)),
+                selected: directOtpMode,
+                selectedColor: kElectricEmerald,
+                backgroundColor: kGlassSurface,
+                labelStyle: TextStyle(
+                  color: directOtpMode ? kObsidianBg : Colors.white70,
+                  fontWeight: FontWeight.w800,
+                ),
+                onSelected: (_) => setState(() => directOtpMode = true),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (directOtpMode) ...[
+            _label('OTP'),
+            _field(otpCtrl, '123456', keyboard: TextInputType.number),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: otpSending ? null : _sendDirectOtp,
+                    icon: otpSending
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.sms_rounded, size: 16),
+                    label: Text(hi ? 'Send OTP' : 'Send OTP',
+                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kCyberCyan,
+                      side: BorderSide(color: kCyberCyan.withOpacity(0.6)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: directLoginRunning ? null : _directLogin,
+                    icon: directLoginRunning
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: kObsidianBg),
+                          )
+                        : const Icon(Icons.verified_user_rounded, size: 16),
+                    label: Text(hi ? 'Verify OTP & Auto-Fill' : 'Verify & Auto-Fill',
+                        style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11.5)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: kElectricEmerald,
+                      foregroundColor: kObsidianBg,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ] else ...[
+            _label(hi ? 'Password' : 'Password'),
+            _field(passwordCtrl, '••••••••', obscure: true),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: directLoginRunning ? null : _directLogin,
+                icon: directLoginRunning
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: kObsidianBg),
+                      )
+                    : const Icon(Icons.login_rounded, size: 16),
+                label: Text(hi ? 'Login & Auto-Fill Token / Balance' : 'Login & Auto-Fill Token / Balance',
+                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kElectricEmerald,
+                  foregroundColor: kObsidianBg,
+                ),
+              ),
+            ),
+          ],
+          if (directLoginMsg != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              directLoginMsg!,
+              style: TextStyle(
+                color: success ? kElectricEmerald : kAlertOrange,
+                fontSize: 11.5,
+                height: 1.3,
+              ),
+            ),
+          ],
+          if (data.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                _pocChip('HTTP ${data['http_status'] ?? '--'}', kCyberCyan),
+                _pocChip(
+                  data['login_success'] == true ? 'TOKEN CAPTURED' : 'NO TOKEN',
+                  success ? kElectricEmerald : kAlertOrange,
+                ),
+                if ((data['auth_token_masked'] ?? '').toString().isNotEmpty)
+                  _pocChip('token ${data['auth_token_masked']}', Colors.white54),
+                if (data['before_balance'] != null)
+                  _pocChip('balance ${_money(data['before_balance'])}', kElectricEmerald),
+              ],
+            ),
+            if ((data['raw_request_curl'] ?? '').toString().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      (data['raw_request_curl'] ?? '').toString(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: Colors.white54, fontSize: 9.5, fontFamily: 'monospace'),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => _copy('cURL', data['raw_request_curl']?.toString()),
+                    icon: const Icon(Icons.copy_rounded, size: 16, color: kCyberCyan),
+                    tooltip: 'Copy cURL',
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _practicalLabCard() {
+    final wallet = practicalChecks['wallet_amount_tamper'];
+    final before = wallet?['before_balance'];
+    final after = wallet?['after_balance'];
+    final matrixItems = ((practicalMatrix?['items'] as List?) ?? const []);
+    return FrostedGlassCard(
+      borderColor: kAlertOrange.withOpacity(0.6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            hi
+                ? '🧪 Interactive Practical PoC Lab (Live Client Demo)'
+                : '🧪 Interactive Practical PoC Lab (Live Client Demo)',
+            style: const TextStyle(
+                color: kAlertOrange, fontWeight: FontWeight.w900, fontSize: 14.5),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            hi
+                ? 'Har check ek tap par live chalta hai. Sirf authorized test account par. Result, raw request/response aur copy-ready cURL milta hai.'
+                : 'Each check runs live on one tap — authorized test account only. You get the verdict, raw request/response and a copy-ready cURL.',
+            style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: kObsidianBg.withOpacity(0.6),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: kElectricEmerald.withOpacity(0.35)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.account_balance_wallet_rounded,
+                    color: kElectricEmerald, size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '${_money(before)}  →  ${_money(after)}',
+                    style: const TextStyle(
+                        color: kElectricEmerald, fontWeight: FontWeight.w900, fontSize: 16),
+                  ),
+                ),
+                _pocChip(
+                  wallet == null
+                      ? 'NOT RUN'
+                      : (wallet['vulnerable'] == true ? 'VULNERABLE' : 'PROTECTED'),
+                  wallet == null
+                      ? Colors.white54
+                      : (wallet['vulnerable'] == true ? kAlertCrimson : kElectricEmerald),
+                ),
+              ],
+            ),
+          ),
+          if (practicalSummary != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              '${practicalSummary!['vulnerable_count'] ?? 0} vulnerable  •  '
+              '${practicalSummary!['protected_count'] ?? 0} protected  •  '
+              '${practicalSummary!['not_tested_count'] ?? 0} not tested',
+              style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+            ),
+          ],
+          const SizedBox(height: 10),
+          ..._practicalRows.map(_practicalRow),
+          if (practicalError != null) ...[
+            const SizedBox(height: 8),
+            Text(practicalError!,
+                style: const TextStyle(color: kAlertCrimson, fontSize: 11.5)),
+          ],
+          if (matrixItems.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            const Text('OWASP API Security Top 10 (2023)',
+                style: TextStyle(
+                    color: kCyberCyan, fontWeight: FontWeight.w800, fontSize: 11.5)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: matrixItems.map((raw) {
+                final item = raw is Map ? raw : const {};
+                final status = (item['status'] ?? 'NOT_TESTED').toString();
+                final color = status == 'VULNERABLE'
+                    ? kAlertCrimson
+                    : status == 'PROTECTED'
+                        ? kElectricEmerald
+                        : Colors.white54;
+                return _pocChip('${item['id'] ?? ''} $status', color);
+              }).toList(),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: (result?['scan_id'] == null || pdfLoading) ? null : _downloadPdf,
+                  icon: pdfLoading
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.picture_as_pdf_rounded, size: 16),
+                  label: Text(hi ? 'Synced PDF Download' : 'Synced PDF Download',
+                      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: kAlertOrange,
+                    side: BorderSide(color: kAlertOrange.withOpacity(0.6)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (result?['scan_id'] == null)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'Run the 1-click full audit below to attach these results to a PDF.',
+                style: TextStyle(color: Colors.white38, fontSize: 10),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _practicalRow(({String type, String label, String hint}) row) {
+    final check = practicalChecks[row.type];
+    final vulnerable = check?['vulnerable'] == true;
+    final runningThis = practicalRunning && practicalActiveCheck == row.type;
+    final statusColor = check == null
+        ? Colors.white54
+        : (vulnerable ? kAlertCrimson : kElectricEmerald);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: kObsidianBg.withOpacity(0.5),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: statusColor.withOpacity(0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(row.label,
+                        style: const TextStyle(
+                            color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12)),
+                    Text(row.hint,
+                        style: const TextStyle(color: Colors.white38, fontSize: 9.5)),
+                  ],
+                ),
+              ),
+              if (check != null)
+                _pocChip(vulnerable ? 'VULNERABLE' : 'PROTECTED', statusColor),
+              const SizedBox(width: 6),
+              SizedBox(
+                height: 30,
+                child: ElevatedButton(
+                  onPressed: practicalRunning ? null : () => _runPracticalCheck(row.type),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kAlertOrange,
+                    foregroundColor: kObsidianBg,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: runningThis
+                      ? const SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: kObsidianBg),
+                        )
+                      : Text(hi ? '▶ Run Live' : '▶ Run Live',
+                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 10.5)),
+                ),
+              ),
+            ],
+          ),
+          if (check != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              'HTTP ${check['http_status'] ?? '--'}  •  ${check['endpoint'] ?? ''}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white54, fontSize: 9.5),
+            ),
+            if (check['explanation_hi'] != null || check['explanation_en'] != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  (hi ? check['explanation_hi'] : check['explanation_en'])?.toString() ?? '',
+                  style: const TextStyle(color: Colors.white60, fontSize: 10, height: 1.3),
+                ),
+              ),
+            const SizedBox(height: 4),
+            Theme(
+              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 6),
+                title: const Text('Raw request / response',
+                    style: TextStyle(color: kCyberCyan, fontSize: 10.5)),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: SelectableText(
+                      'cURL:\n${check['raw_request_curl'] ?? '-'}\n\nResponse:\n${check['raw_response_json'] ?? '-'}',
+                      style: const TextStyle(
+                          color: Colors.white60, fontSize: 9, fontFamily: 'monospace'),
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: () =>
+                          _copy('cURL', check['raw_request_curl']?.toString()),
+                      icon: const Icon(Icons.copy_rounded, size: 14, color: kCyberCyan),
+                      label: const Text('Copy cURL',
+                          style: TextStyle(color: kCyberCyan, fontSize: 10.5)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _pocChip(String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.15),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withOpacity(0.5)),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(color: color, fontSize: 8.8, fontWeight: FontWeight.w800),
       ),
     );
   }

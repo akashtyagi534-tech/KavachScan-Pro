@@ -297,6 +297,83 @@ def generate_executive_pdf(
             for line_no, fix_line in enumerate(_safe(fix, 700).splitlines()[:8], start=1):
                 w.line(f"  Fix {line_no}: {fix_line}", size=7.6, color=colors.HexColor("#1E293B"))
 
+        practical = poc.get("practical_lab") or {}
+        checks = practical.get("checks") or poc.get("practical_checks") or []
+        if checks:
+            p_summary = practical.get("summary") or {}
+            p_vuln = int(p_summary.get("vulnerable_count") or 0)
+            p_color = CRIMSON if p_vuln else EMERALD
+            w.heading("Interactive Practical PoC Lab (Live Client Checks)", p_color)
+            w.line(
+                "Checks: {}  |  VULNERABLE: {}  |  PROTECTED: {}  |  Not tested: {}".format(
+                    _safe(p_summary.get("total_checks", len(checks)), 8),
+                    _safe(p_vuln, 8),
+                    _safe(p_summary.get("protected_count"), 8),
+                    _safe(p_summary.get("not_tested_count"), 8),
+                ),
+                "Helvetica-Bold",
+                9,
+                p_color,
+            )
+            for item in checks[:12]:
+                w.ensure(48)
+                verdict = str(item.get("verdict") or ("VULNERABLE" if item.get("vulnerable") else "PROTECTED"))
+                row_color = CRIMSON if verdict == "VULNERABLE" else EMERALD
+                w.line(
+                    "{}  |  {}  -> HTTP {}".format(
+                        _safe(item.get("check_type"), 40),
+                        verdict,
+                        _safe(item.get("http_status"), 8),
+                    ),
+                    "Helvetica-Bold",
+                    8.6,
+                    row_color,
+                )
+                w.line(
+                    "Endpoint: {} {}".format(
+                        _safe(item.get("method") or "POST", 8),
+                        _safe(item.get("endpoint") or "-", 150),
+                    ),
+                    size=7.6,
+                    color=SLATE,
+                )
+                if item.get("before_balance") is not None or item.get("after_balance") is not None:
+                    w.line(
+                        "Balance: {} -> {}  (diff {})".format(
+                            _safe(item.get("before_balance"), 20),
+                            _safe(item.get("after_balance"), 20),
+                            _safe(item.get("balance_diff"), 20),
+                        ),
+                        size=7.6,
+                    )
+                if item.get("explanation_en"):
+                    w.line("Result (EN): " + _safe(item.get("explanation_en"), 300), size=7.4, color=SLATE)
+                if item.get("raw_request_curl"):
+                    w.line("Reproduce (curl):", "Helvetica-Bold", 7.2, CYAN)
+                    for curl_line in _safe(item.get("raw_request_curl"), 700).splitlines()[:6]:
+                        w.line("  " + curl_line, size=6.8, color=colors.HexColor("#1E293B"))
+            owasp = practical.get("owasp_api_top10") or poc.get("owasp_api_top10") or {}
+            items = owasp.get("items") or []
+            if items:
+                w.heading("OWASP API Security Top 10 (2023) Matrix", EMERALD)
+                for entry in items:
+                    status = str(entry.get("status") or "NOT_TESTED")
+                    entry_color = (
+                        CRIMSON if status == "VULNERABLE"
+                        else EMERALD if status == "PROTECTED"
+                        else SLATE
+                    )
+                    w.line(
+                        "{} {}  ->  {}".format(
+                            _safe(entry.get("id"), 12),
+                            _safe(entry.get("name"), 70),
+                            status,
+                        ),
+                        "Helvetica-Bold",
+                        8,
+                        entry_color,
+                    )
+
         panel = poc.get("admin_panel") or {}
         if panel:
             w.heading("Target Admin & Exposure Panel (Authorized Test ID)", EMERALD)

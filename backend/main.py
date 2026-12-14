@@ -81,6 +81,15 @@ from scanner.api_tamper_verifier import (
     run_all_in_one_tamper_poc,
 )
 from scanner.deep_web_recon import run_deep_web_recon
+from scanner.direct_api_authenticator import (
+    PRACTICAL_CHECK_TYPES,
+    build_owasp_api_matrix,
+    build_practical_lab_from_tamper,
+    direct_api_login,
+    direct_api_send_otp,
+    practical_summary,
+    run_practical_check,
+)
 from scanner.app_capture_suite import discover_app_endpoints
 from scanner.ai_key_vault import (
     add_key as vault_add_key,
@@ -126,7 +135,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "5.0.1"
+APP_VERSION = "5.2.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -850,10 +859,56 @@ class AutoFullAuditPayload(BaseModel):
     authorized_test_account: bool = False
     use_ai_swarm: bool = True
     prompt: str = ""
+    test_phone: str = ""
+    test_otp: str = ""
+    login_url: str = ""
     user_name: str = "Kavach Auditor"
     user_mobile: str = "9876543210"
     user_email: str = "user@kavachscan.pro"
     model: str = ""
+
+
+class DirectApiSendOtpPayload(BaseModel):
+    """v5.2.0 - in-app OTP send for the authorized test account."""
+
+    target_url: str = ""
+    phone: str = ""
+    auth_token: str = ""
+    user_mobile: str = "9876543210"
+    authorized_test_account: bool = False
+
+
+class DirectApiLoginPayload(BaseModel):
+    """v5.2.0 - in-app password / 2-step OTP login (no external app needed)."""
+
+    target_url: str = ""
+    phone: str = ""
+    password: str = ""
+    otp: str = ""
+    mode: str = "password"
+    login_url: str = ""
+    balance_check_url: str = ""
+    auth_token: str = ""
+    user_mobile: str = "9876543210"
+    authorized_test_account: bool = False
+
+
+class PracticalPocStepPayload(BaseModel):
+    """v5.2.0 - single interactive live practical PoC check."""
+
+    check_type: str = ""
+    target_url: str = ""
+    balance_check_url: str = ""
+    login_url: str = ""
+    auth_token: str = ""
+    test_phone: str = ""
+    test_otp: str = ""
+    original_amount: float = 10
+    tampered_amount: float = 500
+    sample_payload: dict | None = None
+    method: str = "POST"
+    user_mobile: str = "9876543210"
+    authorized_test_account: bool = False
 
 
 class DeepWebReconPayload(BaseModel):
@@ -1636,18 +1691,21 @@ async def app_live_config(request: Request):
             "one_click_full_audit": True,
         },
         "dynamic_modules": [
-            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "5.0.1", "enabled": True},
-            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "5.0.1", "enabled": True},
-            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "5.0.1", "enabled": True},
-            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "5.0.1", "enabled": True},
-            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "5.0.1", "enabled": True},
-            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "5.0.1", "enabled": True},
-            {"id": "deep_web_recon", "name": "Deep Website Recon (JS / Maps / Paths / GraphQL)", "version": "5.0.1", "enabled": True},
-            {"id": "ai_key_vault", "name": "5-Provider AI Key Vault", "version": "5.0.1", "enabled": True},
-            {"id": "adaptive_swarm", "name": "Adaptive Multi-Agent War Room", "version": "5.0.1", "enabled": True},
-            {"id": "live_traffic_sniffer", "name": "Native Local Traffic & Session Host Sniffer", "version": "5.0.1", "enabled": True},
-            {"id": "endpoint_discovery", "name": "Smart API Route & H5 Login Discovery", "version": "5.0.1", "enabled": True},
-            {"id": "one_click_full_audit", "name": "1-Click Discover + Tamper + AI + PDF Audit", "version": "5.0.1", "enabled": True},
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "5.2.0", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "5.2.0", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "5.2.0", "enabled": True},
+            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "5.2.0", "enabled": True},
+            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "5.2.0", "enabled": True},
+            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "5.2.0", "enabled": True},
+            {"id": "deep_web_recon", "name": "Deep Website Recon (JS / Maps / Paths / GraphQL)", "version": "5.2.0", "enabled": True},
+            {"id": "ai_key_vault", "name": "5-Provider AI Key Vault", "version": "5.2.0", "enabled": True},
+            {"id": "adaptive_swarm", "name": "Adaptive Multi-Agent War Room", "version": "5.2.0", "enabled": True},
+            {"id": "live_traffic_sniffer", "name": "Native Local Traffic & Session Host Sniffer", "version": "5.2.0", "enabled": True},
+            {"id": "endpoint_discovery", "name": "Smart API Route & H5 Login Discovery", "version": "5.2.0", "enabled": True},
+            {"id": "one_click_full_audit", "name": "1-Click Discover + Tamper + AI + PDF Audit", "version": "5.2.0", "enabled": True},
+            {"id": "practical_poc_lab", "name": "Interactive Live Practical PoC Lab (6 Live Checks)", "version": "5.2.0", "enabled": True},
+            {"id": "direct_api_auth", "name": "Direct In-App API / OTP Login + Token Auto-Fill", "version": "5.2.0", "enabled": True},
+            {"id": "owasp_api_top10", "name": "OWASP API Security Top 10 (2023) Matrix", "version": "5.2.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -2800,7 +2858,7 @@ async def rank_extracted_urls_endpoint(payload: RankExtractedUrlsPayload):
 async def discover_app_endpoints_endpoint(
     payload: DiscoverAppEndpointsPayload, request: Request
 ):
-    """v5.0.1 - safely discover live JSON APIs and H5 login entrypoints.
+    """v5.2.0 - safely discover live JSON APIs and H5 login entrypoints.
 
     Read-only OPTIONS/GET-style probing only. Static HTML-200 pages are ignored,
     SDK/CDN hosts are filtered, and no money action is ever sent here.
@@ -2847,7 +2905,7 @@ async def discover_app_endpoints_endpoint(
 
 @app.post("/api/scan/auto-full-audit")
 async def auto_full_audit_endpoint(payload: AutoFullAuditPayload, request: Request):
-    """v5.0.1 - one-tap chain: discover -> tamper -> admin panel -> AI -> PDF."""
+    """v5.2.0 - one-tap chain: discover -> tamper -> admin panel -> AI -> PDF."""
     check_not_locked_down()
     if payload.authorized_test_account is not True:
         raise HTTPException(
@@ -2978,6 +3036,35 @@ async def auto_full_audit_endpoint(payload: AutoFullAuditPayload, request: Reque
             "active_key_count": swarm.get("active_key_count", 0),
         }
 
+    # Step 5 - v5.2.0 interactive practical PoC lab (derived + OTP when supplied).
+    practical_lab: dict = {}
+    try:
+        practical_lab = await build_practical_lab_from_tamper(
+            tamper=tamper if isinstance(tamper, dict) else {},
+            target_url=target,
+            balance_check_url=balance,
+            auth_token=(payload.auth_token or "").strip(),
+            test_phone=(payload.test_phone or "").strip(),
+            test_otp=(payload.test_otp or "").strip(),
+            login_url=(payload.login_url or "").strip(),
+            original_amount=payload.original_amount,
+            tampered_amount=payload.tampered_amount,
+            sample_payload=payload.sample_payload,
+            method=payload.method or "POST",
+            discovery=discovery,
+            run_otp_checks=bool((payload.test_phone or "").strip()),
+        )
+        steps["practical_lab"] = {
+            "ok": True,
+            "total_checks": (practical_lab.get("summary") or {}).get("total_checks"),
+            "vulnerable": (practical_lab.get("summary") or {}).get("vulnerable_count"),
+            "protected": (practical_lab.get("summary") or {}).get("protected_count"),
+            "not_tested": (practical_lab.get("summary") or {}).get("not_tested_count"),
+        }
+    except Exception as exc:
+        practical_lab = {"ok": False, "error": str(exc)[:240], "checks": []}
+        steps["practical_lab"] = {"ok": False, "error": str(exc)[:240]}
+
     # Merge findings without duplicating titles.
     findings = list(tamper.get("findings") or [])
     seen = {(str(f.get("title_en") or ""), str(f.get("endpoint") or "")) for f in findings}
@@ -3019,6 +3106,18 @@ async def auto_full_audit_endpoint(payload: AutoFullAuditPayload, request: Reque
             "static_html_ignored_count": discovery.get("static_html_ignored_count"),
         },
         "ai_war_room": swarm,
+        "practical_lab": practical_lab,
+        "practical_checks": practical_lab.get("checks") or [],
+        "practical_curls": [
+            {
+                "check_type": item.get("check_type"),
+                "endpoint": item.get("endpoint"),
+                "curl": item.get("raw_request_curl"),
+            }
+            for item in (practical_lab.get("checks") or [])
+            if item.get("raw_request_curl")
+        ],
+        "owasp_api_top10": practical_lab.get("owasp_api_top10") or {},
     }
     ai_summary = {
         "engine": f"{tamper.get('engine') or 'rule-based'} + {swarm.get('mode') or 'auto-full-audit'}",
@@ -3058,6 +3157,8 @@ async def auto_full_audit_endpoint(payload: AutoFullAuditPayload, request: Reque
             f"discovered={discovery.get('verified_count')} "
             f"panel_actions={len(panel.get('active_panel_actions') or [])} "
             f"swarm={swarm.get('mode')} keys={swarm.get('active_key_count', 0)} "
+            f"practical_vuln={(practical_lab.get('summary') or {}).get('vulnerable_count')} "
+            f"practical_total={(practical_lab.get('summary') or {}).get('total_checks')} "
             f"steps={json.dumps({k: v.get('ok') for k, v in steps.items()})}"
         ),
         source_ip=_client_ip(request),
@@ -3086,6 +3187,10 @@ async def auto_full_audit_endpoint(payload: AutoFullAuditPayload, request: Reque
         "admin_panel": panel,
         "capability_matrix": tamper_poc.get("capability_matrix") or {},
         "ai_war_room": swarm,
+        "practical_lab": practical_lab,
+        "practical_results": practical_lab.get("checks") or [],
+        "practical_summary": practical_lab.get("summary") or {},
+        "owasp_api_top10": practical_lab.get("owasp_api_top10") or {},
         "scan_id": report.get("scan_id"),
         "security_score": report.get("security_score"),
         "summary": report.get("summary"),
@@ -3097,6 +3202,194 @@ async def auto_full_audit_endpoint(payload: AutoFullAuditPayload, request: Reque
             "raw_token_stored": False,
             "static_html_200_rejected": True,
         },
+    }
+
+
+@app.post("/api/scan/direct-api-send-otp")
+async def direct_api_send_otp_endpoint(payload: DirectApiSendOtpPayload, request: Request):
+    """v5.2.0 - send OTP to the authorized test account from inside the app."""
+    check_not_locked_down()
+    if payload.authorized_test_account is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized_test_account=true confirmation is required",
+        )
+    if not (payload.target_url or "").strip():
+        raise HTTPException(status_code=400, detail="target_url is required")
+    if not (payload.phone or "").strip():
+        raise HTTPException(status_code=400, detail="phone (authorized test number) is required")
+    check_and_increment_quota(payload.user_mobile)
+    try:
+        result = await direct_api_send_otp(
+            target_url=(payload.target_url or "").strip(),
+            phone=(payload.phone or "").strip(),
+            auth_token=(payload.auth_token or "").strip(),
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OTP send probe failed: {str(exc)[:240]}")
+    _record_audit_trail(
+        event_type="direct_api_send_otp",
+        run_id=uuid.uuid4().hex,
+        endpoint=result.get("endpoint_used") or "",
+        method="POST",
+        target_url=(payload.target_url or "").strip(),
+        token_masked=mask_token(payload.auth_token),
+        detail=(
+            f"status={result.get('http_status')} "
+            f"leaked={result.get('otp_leaked_in_response')} "
+            f"probes={result.get('probed_count')} "
+            f"static_html_filtered={result.get('static_html_filtered')}"
+        ),
+        source_ip=_client_ip(request),
+    )
+    return {
+        "ok": True,
+        "authorized_test_account": True,
+        "phone_masked": result.get("phone_masked"),
+        "endpoint_used": result.get("endpoint_used"),
+        "http_status": result.get("http_status"),
+        "otp_leaked_in_response": result.get("otp_leaked_in_response"),
+        "leaked_otp_field": result.get("leaked_otp_field"),
+        "leaked_otp_value": result.get("leaked_otp_value"),
+        "raw_response_json": result.get("raw_response_json"),
+        "raw_request_curl": result.get("raw_request_curl"),
+        "explanation_en": result.get("explanation_en"),
+        "explanation_hi": result.get("explanation_hi"),
+        "probes": result.get("probes"),
+        "safety": result.get("safety"),
+    }
+
+
+@app.post("/api/scan/direct-api-login")
+async def direct_api_login_endpoint(payload: DirectApiLoginPayload, request: Request):
+    """v5.2.0 - in-app password / 2-step OTP login, token + balance auto-fill."""
+    check_not_locked_down()
+    if payload.authorized_test_account is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized_test_account=true confirmation is required",
+        )
+    if not (payload.target_url or "").strip():
+        raise HTTPException(status_code=400, detail="target_url is required")
+    if not (payload.phone or "").strip():
+        raise HTTPException(status_code=400, detail="phone (authorized test number) is required")
+    check_and_increment_quota(payload.user_mobile)
+    try:
+        result = await direct_api_login(
+            target_url=(payload.target_url or "").strip(),
+            phone=(payload.phone or "").strip(),
+            password=payload.password or "",
+            otp=payload.otp or "",
+            mode=(payload.mode or "password").strip().lower(),
+            login_url=(payload.login_url or "").strip(),
+            balance_check_url=(payload.balance_check_url or "").strip(),
+            auth_token=(payload.auth_token or "").strip(),
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Direct API login probe failed: {str(exc)[:240]}")
+    _record_audit_trail(
+        event_type="direct_api_login",
+        run_id=uuid.uuid4().hex,
+        endpoint=result.get("endpoint_used") or "",
+        method="POST",
+        target_url=(payload.target_url or "").strip(),
+        token_masked=result.get("auth_token_masked") or "",
+        detail=(
+            f"mode={result.get('login_mode')} status={result.get('http_status')} "
+            f"success={result.get('login_success')} "
+            f"balance_url={result.get('balance_url')} "
+            f"balance={result.get('before_balance')}"
+        ),
+        source_ip=_client_ip(request),
+    )
+    return {
+        "ok": True,
+        "authorized_test_account": True,
+        "login_mode": result.get("login_mode"),
+        "phone_masked": result.get("phone_masked"),
+        "endpoint_used": result.get("endpoint_used"),
+        "http_status": result.get("http_status"),
+        "login_success": result.get("login_success"),
+        "auth_token": result.get("auth_token"),
+        "auth_token_masked": result.get("auth_token_masked"),
+        "token_source": result.get("token_source"),
+        "before_balance": result.get("before_balance"),
+        "balance_url": result.get("balance_url"),
+        "balance_http_status": result.get("balance_http_status"),
+        "auto_fill_tamper_config": result.get("auto_fill_tamper_config"),
+        "raw_response_json": result.get("raw_response_json"),
+        "raw_request_curl": result.get("raw_request_curl"),
+        "explanation_en": result.get("explanation_en"),
+        "explanation_hi": result.get("explanation_hi"),
+        "probes": result.get("probes"),
+        "safety": result.get("safety"),
+    }
+
+
+@app.post("/api/scan/practical-poc-step")
+async def practical_poc_step_endpoint(payload: PracticalPocStepPayload, request: Request):
+    """v5.2.0 - run one interactive live practical PoC check at a time."""
+    check_not_locked_down()
+    if payload.authorized_test_account is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized_test_account=true confirmation is required",
+        )
+    check_type = (payload.check_type or "").strip()
+    if check_type not in PRACTICAL_CHECK_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"check_type must be one of: {', '.join(PRACTICAL_CHECK_TYPES)}",
+        )
+    if not (payload.target_url or "").strip():
+        raise HTTPException(status_code=400, detail="target_url is required")
+    check_and_increment_quota(payload.user_mobile)
+    try:
+        result = await run_practical_check(
+            check_type=check_type,
+            target_url=(payload.target_url or "").strip(),
+            balance_check_url=(payload.balance_check_url or "").strip(),
+            login_url=(payload.login_url or "").strip(),
+            auth_token=(payload.auth_token or "").strip(),
+            test_phone=(payload.test_phone or "").strip(),
+            test_otp=(payload.test_otp or "").strip(),
+            original_amount=payload.original_amount,
+            tampered_amount=payload.tampered_amount,
+            sample_payload=payload.sample_payload,
+            method=payload.method or "POST",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Practical PoC step failed: {str(exc)[:240]}")
+    matrix = build_owasp_api_matrix([result])
+    _record_audit_trail(
+        event_type=f"practical_poc:{check_type}",
+        run_id=uuid.uuid4().hex,
+        endpoint=result.get("endpoint") or "",
+        method=result.get("method") or "POST",
+        target_url=(payload.target_url or "").strip(),
+        token_masked=mask_token(payload.auth_token),
+        detail=(
+            f"verdict={result.get('verdict')} "
+            f"http_status={result.get('http_status')} "
+            f"before={result.get('before_balance')} "
+            f"after={result.get('after_balance')} "
+            f"diff={result.get('balance_diff')}"
+        ),
+        source_ip=_client_ip(request),
+    )
+    return {
+        "ok": True,
+        "authorized_test_account": True,
+        "check": result,
+        "summary": practical_summary([result]),
+        "owasp_api_top10": matrix,
+        "safety": result.get("safety"),
     }
 
 

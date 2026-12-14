@@ -2073,6 +2073,11 @@ EXTRA_NOISE_SUFFIXES = (
     "jsdelivr.net",
     "unpkg.com",
     "cdnjs.cloudflare.com",
+    # v5.2.0 - WebGL/Chromium and Google Ads SDK noise (never a client backend).
+    "khronos.org",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "admob.com",
 )
 
 

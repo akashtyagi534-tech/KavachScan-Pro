@@ -145,6 +145,9 @@ class LocalApkExtractor {
     'jsdelivr.net',
     'unpkg.com',
     'cdnjs.cloudflare.com',
+    'khronos.org',
+    'googlesyndication.com',
+    'googleadservices.com',
   ];
 
   static const _assetExtensions = {
