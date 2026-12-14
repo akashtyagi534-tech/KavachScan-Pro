@@ -304,6 +304,26 @@ def generate_executive_pdf(
             p_vuln = int(p_summary.get("vulnerable_count") or 0)
             p_color = CRIMSON if p_vuln else EMERALD
             w.heading("Interactive Practical PoC Lab (Live Client Checks)", p_color)
+            catalog_total = "1,850+"
+            catalog_ids = "1850"
+            try:
+                from scanner.checks_500_registry import get_total_checks
+
+                total_now = int(get_total_checks())
+                catalog_total = f"{total_now:,}"
+                catalog_ids = f"{total_now:04d}"
+            except Exception:
+                pass
+            w.line(
+                "Check catalog: {} integrated checks (CHK-0001..CHK-{})  |  Lab checks: {}".format(
+                    catalog_total,
+                    catalog_ids,
+                    _safe(len(checks), 8),
+                ),
+                "Helvetica-Bold",
+                8.4,
+                CYAN,
+            )
             w.line(
                 "Checks: {}  |  VULNERABLE: {}  |  PROTECTED: {}  |  Not tested: {}".format(
                     _safe(p_summary.get("total_checks", len(checks)), 8),
@@ -315,7 +335,7 @@ def generate_executive_pdf(
                 9,
                 p_color,
             )
-            for item in checks[:12]:
+            for item in checks[:16]:
                 w.ensure(48)
                 verdict = str(item.get("verdict") or ("VULNERABLE" if item.get("vulnerable") else "PROTECTED"))
                 row_color = CRIMSON if verdict == "VULNERABLE" else EMERALD
@@ -348,6 +368,8 @@ def generate_executive_pdf(
                     )
                 if item.get("explanation_en"):
                     w.line("Result (EN): " + _safe(item.get("explanation_en"), 300), size=7.4, color=SLATE)
+                if item.get("attack_chain_en"):
+                    w.line("Attack chain: " + _safe(item.get("attack_chain_en"), 320), size=7.4, color=CRIMSON)
                 if item.get("raw_request_curl"):
                     w.line("Reproduce (curl):", "Helvetica-Bold", 7.2, CYAN)
                     for curl_line in _safe(item.get("raw_request_curl"), 700).splitlines()[:6]:

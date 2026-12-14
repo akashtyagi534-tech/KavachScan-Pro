@@ -30,7 +30,8 @@ const List<String> kAudit500Categories = [
   "Transport, DNS & Email Hardening",
 ];
 
-/// Deterministic offline 1,000-check builder matching backend CHK-001..CHK-1000 ranges
+/// Deterministic offline builder for the core CHK-001..CHK-1000 ranges.
+/// The backend catalog also serves CHK-1031..CHK-1850 (1,850+ total).
 List<Map<String, dynamic>> buildOfflineChecks500(
   String targetName,
   List<dynamic> findings,
@@ -120,7 +121,7 @@ class Audit500ExplorerScreen extends StatelessWidget {
       appBar: AppBar(
         backgroundColor: kMidnightNavy,
         title: const Text(
-          "1,000-Point Security Audit (CHK-001..1000)",
+          "1,850+ Red-Team Security Audit (CHK-001..1850)",
           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
         ),
       ),
@@ -412,7 +413,7 @@ class _Audit500PanelWidgetState extends State<Audit500PanelWidget> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    "1,000-Check Platinum Engine • Score $auditScore/100",
+                    "1,850+ Check Platinum Engine • Score $auditScore/100",
                     style: const TextStyle(fontWeight: FontWeight.w800, color: kCyberCyan, fontSize: 13),
                   ),
                   IconButton(

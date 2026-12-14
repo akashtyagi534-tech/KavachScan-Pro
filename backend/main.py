@@ -89,8 +89,10 @@ from scanner.direct_api_authenticator import (
     direct_api_send_otp,
     practical_summary,
     run_practical_check,
+    synthesize_attack_chains,
 )
 from scanner.app_capture_suite import discover_app_endpoints
+from scanner.kavach_copilot import copilot_advise, quick_chips as copilot_quick_chips
 from scanner.ai_key_vault import (
     add_key as vault_add_key,
     delete_key as vault_delete_key,
@@ -135,7 +137,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "5.2.0"
+APP_VERSION = "5.5.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -1022,6 +1024,20 @@ class ChatCopilotPayload(BaseModel):
     user_email: str = ""
 
 
+class CopilotAdvisePayload(BaseModel):
+    question: str = ""
+    target_url: str = ""
+    target_type: str = "API"
+    http_status: int | None = None
+    endpoint: str = ""
+    last_check: str = ""
+    security_score: int | None = None
+    findings: list[dict] = []
+    practical: dict = {}
+    user_mobile: str = ""
+    authorized_test_account: bool = False
+
+
 class TtsPayload(BaseModel):
     text: str
     voice: str = "Charon"
@@ -1703,9 +1719,12 @@ async def app_live_config(request: Request):
             {"id": "live_traffic_sniffer", "name": "Native Local Traffic & Session Host Sniffer", "version": "5.2.0", "enabled": True},
             {"id": "endpoint_discovery", "name": "Smart API Route & H5 Login Discovery", "version": "5.2.0", "enabled": True},
             {"id": "one_click_full_audit", "name": "1-Click Discover + Tamper + AI + PDF Audit", "version": "5.2.0", "enabled": True},
-            {"id": "practical_poc_lab", "name": "Interactive Live Practical PoC Lab (6 Live Checks)", "version": "5.2.0", "enabled": True},
+            {"id": "practical_poc_lab", "name": "Interactive Live Practical PoC Lab (16 Live Checks)", "version": "5.5.0", "enabled": True},
             {"id": "direct_api_auth", "name": "Direct In-App API / OTP Login + Token Auto-Fill", "version": "5.2.0", "enabled": True},
             {"id": "owasp_api_top10", "name": "OWASP API Security Top 10 (2023) Matrix", "version": "5.2.0", "enabled": True},
+            {"id": "advanced_1850_checks", "name": "1,850+ Structured Red-Team Check Catalog", "version": "5.5.0", "enabled": True},
+            {"id": "kavach_copilot", "name": "Kavach-Copilot Hinglish AI + Voice Advisor", "version": "5.5.0", "enabled": True},
+            {"id": "attack_chain_synth", "name": "Attack-Chain Synthesizer (Modules A-F)", "version": "5.5.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -1814,7 +1833,7 @@ def _render_download_page(rel: dict, base: str) -> str:
     client_card = card(
         "client",
         "KavachScan Client APK",
-        "Main audit app — 1,030 checks, 1-Click App + Server + Wallet audit, PDF, Auto-Heal aur in-app updater.",
+        "Main audit app — 1,850+ red-team checks, 16-check live PoC lab, Kavach-Copilot AI + voice, 1-Click App + Server + Wallet audit, PDF, Auto-Heal aur in-app updater.",
         str(rel.get("client_apk_sha256") or ""),
         client_size,
         f"{base}/api/app/download/client.apk",
@@ -2059,6 +2078,8 @@ def _summarize_audit_500(target_name: str, telemetry: dict) -> dict:
     }
 
 
+@app.get("/api/checks/catalog")
+@app.get("/api/checks/catalog-1850")
 @app.get("/api/checks/catalog-500")
 @app.get("/api/checks/catalog-1000")
 def checks_catalog_500_endpoint():
@@ -3191,6 +3212,9 @@ async def auto_full_audit_endpoint(payload: AutoFullAuditPayload, request: Reque
         "practical_results": practical_lab.get("checks") or [],
         "practical_summary": practical_lab.get("summary") or {},
         "owasp_api_top10": practical_lab.get("owasp_api_top10") or {},
+        "attack_chains": practical_lab.get("attack_chains") or synthesize_attack_chains(
+            practical_lab.get("checks") or []
+        ),
         "scan_id": report.get("scan_id"),
         "security_score": report.get("security_score"),
         "summary": report.get("summary"),
@@ -3389,6 +3413,7 @@ async def practical_poc_step_endpoint(payload: PracticalPocStepPayload, request:
         "check": result,
         "summary": practical_summary([result]),
         "owasp_api_top10": matrix,
+        "attack_chains": synthesize_attack_chains([result]),
         "safety": result.get("safety"),
     }
 
@@ -4708,6 +4733,61 @@ async def ai_security_advisor(payload: AiAdvisorPayload):
         "advice": advice,
         "reply": res["reply"],
     }
+
+
+@app.post("/api/ai/copilot-advise")
+async def ai_copilot_advise(payload: CopilotAdvisePayload, request: Request):
+    """v5.5.0 - Kavach-Copilot: fast Hinglish advisor with 1-tap next-check trigger."""
+    check_not_locked_down()
+    if payload.authorized_test_account is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized_test_account=true confirmation is required",
+        )
+    context = {
+        "target_url": payload.target_url,
+        "target_type": payload.target_type,
+        "http_status": payload.http_status,
+        "endpoint": payload.endpoint,
+        "last_check": payload.last_check,
+        "security_score": payload.security_score,
+        "findings": payload.findings or [],
+        "practical": payload.practical or {},
+    }
+    conn = None
+    try:
+        conn = get_db()
+    except Exception:
+        conn = None
+    try:
+        result = await copilot_advise(
+            question=(payload.question or "").strip(),
+            context=context,
+            conn=conn,
+        )
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    _record_audit_trail(
+        event_type="kavach_copilot_advise",
+        run_id=uuid.uuid4().hex,
+        endpoint=(payload.endpoint or payload.target_url or "")[:220],
+        method="POST",
+        target_url=(payload.target_url or "")[:220],
+        token_masked="",
+        detail=(
+            f"mode={result.get('mode')} provider={result.get('provider')} "
+            f"recommended={((result.get('recommendation') or {}).get('check_id'))} "
+            f"latency_ms={result.get('latency_ms')}"
+        ),
+        source_ip=_client_ip(request),
+    )
+    result["quick_chips"] = copilot_quick_chips()
+    result["authorized_test_account"] = True
+    return result
 
 
 @app.post("/api/ai/chat-copilot")

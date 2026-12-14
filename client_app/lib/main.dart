@@ -4681,7 +4681,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
               ),
               _buildUltraQuickChip(
                 icon: Icons.fact_check_rounded,
-                label: "1,000-Point Audit",
+                label: "1,850+ Red-Team Checks",
                 color: kCyberCyan,
                 onTap: () => Navigator.push(
                   context,
@@ -5209,7 +5209,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
       "War-Room",
       "🛡️ Client PoC Demo",
       "⚡ Storyboard & Ultra",
-      "🔬 1,000 Checks (CHK-1000)",
+      "🔬 1,850+ Red-Team Checks",
     ];
     final rawBadges = (result?["tech_stack_badges"] as List<dynamic>?) ??
         (xray["tech_stack_badges"] as List<dynamic>?) ??
@@ -5221,6 +5221,27 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
 
     return Column(
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: kCyberCyan.withOpacity(0.14),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: kCyberCyan.withOpacity(0.5)),
+              ),
+              child: const Text(
+                "1,850+ Red-Team Checks",
+                style: TextStyle(
+                    color: kCyberCyan,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 9.5),
+              ),
+            ),
+          ),
+        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
           child: Row(
@@ -6399,7 +6420,7 @@ class _LuxuryCommandCenterScreenState extends State<LuxuryCommandCenterScreen>
                 ),
                 ActionChip(
                   avatar: const Icon(Icons.fact_check_rounded, size: 16),
-                  label: const Text("1,000-Point Audit"),
+                  label: const Text("1,850+ Red-Team Checks"),
                   onPressed: () => Navigator.push(
                     context,
                     MaterialPageRoute(

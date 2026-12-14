@@ -14,6 +14,7 @@ import 'test_id_session_grabber.dart';
 import 'local_apk_extractor.dart';
 import 'live_traffic_sniffer.dart';
 import 'theme.dart';
+import 'voice_service.dart';
 
 /// v4.8.0 — Authorized Test-ID Amount Tamper PoC (Rs.10 -> Rs.500).
 ///
@@ -91,6 +92,21 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   final Map<String, Map<String, dynamic>> practicalChecks = {};
   Map<String, dynamic>? practicalMatrix;
   Map<String, dynamic>? practicalSummary;
+  Map<String, dynamic>? practicalChains;
+  bool practicalRunningAll = false;
+
+  // v5.5.0 - Kavach-Copilot Hinglish AI + voice.
+  final copilotCtrl = TextEditingController();
+  final KavachVoiceService _voice = KavachVoiceService();
+  bool copilotLoading = false;
+  bool copilotSpeaking = false;
+  String? copilotError;
+  Map<String, dynamic>? copilotResult;
+  static const List<String> _copilotQuickChips = [
+    'Agla attack kya check karoon?',
+    'Client ko Hindi mein samjhao',
+    'Is endpoint ka risk kya hai?',
+  ];
   List<String> extractedEndpoints = [];
   List<String> discoveredOrigins = [];
   List<String> liveApiRoutes = [];
@@ -151,6 +167,9 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     phoneCtrl.dispose();
     passwordCtrl.dispose();
     otpCtrl.dispose();
+    copilotCtrl.dispose();
+    _voice.stopSpeaking();
+    _voice.dispose();
     super.dispose();
   }
 
@@ -498,40 +517,26 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   // v5.2.0 - Interactive Practical PoC Lab (single live check per tap)
   // ---------------------------------------------------------------------
   static const List<({String type, String label, String hint})> _practicalRows = [
-    (
-      type: 'wallet_amount_tamper',
-      label: 'Wallet ₹10 → ₹500 Tamper',
-      hint: 'Before/after balance + credit proof',
-    ),
-    (
-      type: 'otp_response_leak',
-      label: 'OTP Response Leak',
-      hint: 'Checks if OTP is returned in JSON',
-    ),
-    (
-      type: 'otp_weak_backdoor',
-      label: 'Weak OTP Backdoor',
-      hint: 'Tries 0000 / 1234 / 123456 on test account',
-    ),
-    (
-      type: 'otp_rate_limit',
-      label: 'OTP Rate Limit',
-      hint: '5 rapid invalid OTP attempts',
-    ),
-    (
-      type: 'jwt_alg_none_tamper',
-      label: 'JWT alg=none / Bad Signature',
-      hint: 'Forged token acceptance check',
-    ),
-    (
-      type: 'unauth_replay',
-      label: 'Unauthenticated + Replay',
-      hint: 'No-auth request + duplicate submit',
-    ),
+    (type: 'wallet_amount_tamper', label: 'Wallet ₹10 → ₹500 Tamper', hint: 'Before/after balance + credit proof'),
+    (type: 'negative_amount_tamper', label: 'Negative Amount (-₹500)', hint: 'Debit validation bypass proof'),
+    (type: 'float_precision_tamper', label: 'Float Precision (₹0.0001)', hint: 'Rounding / ledger overflow'),
+    (type: 'race_condition_burst', label: 'Race Condition 5-Burst', hint: 'Parallel double-credit proof'),
+    (type: 'webhook_signature_spoof', label: 'Webhook Signature Spoof', hint: 'Unsigned payment.captured callback'),
+    (type: 'http_param_pollution', label: 'HTTP Parameter Pollution', hint: 'Duplicate amount + type confusion'),
+    (type: 'mass_assignment_admin', label: 'Mass Assignment (role=admin)', hint: 'Privilege escalation proof'),
+    (type: 'idor_user_swap', label: 'IDOR user_id Swap', hint: 'Adjacent account data access'),
+    (type: 'otp_response_leak', label: 'OTP Response Leak', hint: 'Checks if OTP is returned in JSON'),
+    (type: 'otp_weak_backdoor', label: 'Weak OTP Backdoor', hint: 'Tries 0000 / 1234 / 123456'),
+    (type: 'otp_rate_limit', label: 'OTP Rate Limit', hint: '5 rapid invalid OTP attempts'),
+    (type: 'jwt_alg_none_tamper', label: 'JWT alg=none / Bad Sig', hint: 'Forged token acceptance check'),
+    (type: 'refresh_token_reuse', label: 'Refresh Token Reuse', hint: 'Replay after logout'),
+    (type: 'cors_credential_leak', label: 'CORS Credential Leak', hint: 'Origin: evil.com reflection'),
+    (type: 'sensitive_file_exposure', label: 'Sensitive File Exposure', hint: '.env / .git / swagger / firebase'),
+    (type: 'unauth_replay', label: 'Unauthenticated + Replay', hint: 'No-auth request + duplicate submit'),
   ];
 
-  Future<void> _runPracticalCheck(String checkType) async {
-    FocusScope.of(context).unfocus();
+  Future<void> _runPracticalCheck(String checkType, {bool silent = false}) async {
+    if (!silent) FocusScope.of(context).unfocus();
     if (!_guardAuthorized()) return;
     final target = targetCtrl.text.trim();
     if (target.isEmpty) {
@@ -586,13 +591,18 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
         if (map['summary'] is Map<String, dynamic>) {
           practicalSummary = map['summary'] as Map<String, dynamic>;
         }
+        if (map['attack_chains'] is Map<String, dynamic>) {
+          practicalChains = map['attack_chains'] as Map<String, dynamic>;
+        }
       });
-      _snack(
-        (check is Map && check['vulnerable'] == true)
-            ? (hi ? '⚠️ VULNERABLE — live proof mila' : '⚠️ VULNERABLE — live proof captured')
-            : (hi ? '🛡️ PROTECTED — request reject hui' : '🛡️ PROTECTED — request rejected'),
-        isError: check is Map && check['vulnerable'] == true,
-      );
+      if (!silent) {
+        _snack(
+          (check is Map && check['vulnerable'] == true)
+              ? (hi ? '⚠️ VULNERABLE — live proof mila' : '⚠️ VULNERABLE — live proof captured')
+              : (hi ? '🛡️ PROTECTED — request reject hui' : '🛡️ PROTECTED — request rejected'),
+          isError: check is Map && check['vulnerable'] == true,
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => practicalError = e.toString().replaceAll('Exception: ', ''));
@@ -604,6 +614,104 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
         });
       }
     }
+  }
+
+  Future<void> _runAllPracticalChecks() async {
+    if (practicalRunning || practicalRunningAll) return;
+    if (!_guardAuthorized()) return;
+    setState(() => practicalRunningAll = true);
+    try {
+      for (final row in _practicalRows) {
+        await _runPracticalCheck(row.type, silent: true);
+        if (!mounted) return;
+      }
+      if (!mounted) return;
+      _snack(hi ? '✅ Saare 16 live checks complete' : '✅ All 16 live checks complete');
+    } finally {
+      if (mounted) setState(() => practicalRunningAll = false);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // v5.5.0 - Kavach-Copilot AI (Hinglish, voice, 1-tap next check)
+  // ---------------------------------------------------------------------
+  Future<void> _askCopilot([String? preset]) async {
+    final question = (preset ?? copilotCtrl.text).trim();
+    if (question.isEmpty) {
+      setState(() => copilotError = hi
+          ? 'Copilot se kuch poochhein — jaise "agla attack kya?".'
+          : 'Ask Copilot something — e.g. "what next?".');
+      return;
+    }
+    if (!_guardAuthorized()) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      copilotLoading = true;
+      copilotError = null;
+    });
+    try {
+      final last = practicalChecks.isEmpty
+          ? ''
+          : (practicalActiveCheck ??
+              (practicalChecks.keys.isNotEmpty ? practicalChecks.keys.last : ''));
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/ai/copilot-advise'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'question': question,
+              'target_url': targetCtrl.text.trim(),
+              'target_type': 'API',
+              'http_status': (practicalChecks[last]?['http_status']) ?? 0,
+              'endpoint': practicalChecks[last]?['endpoint'] ?? targetCtrl.text.trim(),
+              'last_check': last,
+              'security_score': result?['security_score'] ?? 0,
+              'findings': (result?['findings'] as List?) ?? const [],
+              'practical': practicalChecks,
+              'user_mobile': '9876543210',
+              'authorized_test_account': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 45));
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(_serverDetail(decoded, res.statusCode));
+      }
+      if (!mounted) return;
+      setState(() {
+        copilotResult = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+        copilotCtrl.text = question;
+      });
+      _speakCopilot();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => copilotError = e.toString().replaceAll('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => copilotLoading = false);
+    }
+  }
+
+  Future<void> _speakCopilot() async {
+    final text = (copilotResult?['reply'] ?? copilotResult?['reply_hi'] ?? '').toString();
+    if (text.isEmpty) return;
+    setState(() => copilotSpeaking = true);
+    try {
+      await _voice.speakText(apiBase: widget.apiBase, text: text);
+    } catch (_) {
+      // Voice is best-effort; the written reply stays visible.
+    } finally {
+      if (mounted) setState(() => copilotSpeaking = false);
+    }
+  }
+
+  void _runSuggestedCheck() {
+    final rec = copilotResult?['recommendation'];
+    final checkId = rec is Map ? (rec['check_id'] ?? '').toString() : '';
+    if (checkId.isEmpty) {
+      _snack(hi ? 'Pehle Copilot se salah lein.' : 'Ask Copilot for advice first.');
+      return;
+    }
+    _runPracticalCheck(checkId);
   }
 
   Map<String, dynamic>? _practicalPayload() {
@@ -1492,6 +1600,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           const SizedBox(height: 14),
           _directApiLoginCard(),
           const SizedBox(height: 14),
+          _copilotCard(),
+          const SizedBox(height: 14),
           _practicalLabCard(),
           const SizedBox(height: 14),
           SizedBox(
@@ -1712,11 +1822,201 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     );
   }
 
+  Widget _copilotCard() {
+    final data = copilotResult ?? const <String, dynamic>{};
+    final rec = data['recommendation'];
+    final recMap = rec is Map ? rec : const <String, dynamic>{};
+    final reply = (data['reply'] ?? '').toString();
+    final mode = (data['mode'] ?? '').toString();
+    final provider = (data['provider'] ?? '').toString();
+    final rawChips = data['quick_chips'];
+    final chips = (rawChips is List && rawChips.isNotEmpty)
+        ? rawChips
+        : _copilotQuickChips;
+    return FrostedGlassCard(
+      borderColor: kCyberCyan.withOpacity(0.65),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  hi ? '🤖 Kavach-Copilot AI (Hinglish + Voice)' : '🤖 Kavach-Copilot AI (Hinglish + Voice)',
+                  style: const TextStyle(
+                      color: kCyberCyan, fontWeight: FontWeight.w900, fontSize: 14.5),
+                ),
+              ),
+              _pocChip(
+                mode == 'ai' ? 'AI · ${provider.toUpperCase()}' : 'FAST · 0-KEY',
+                mode == 'ai' ? kElectricEmerald : kCyberCyan,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            hi
+                ? 'Scan result ko simple Hinglish mein samjho, attack chain dekho aur ek tap mein agla live check chalao. Voice 🔊 se sun bhi sakte ho.'
+                : 'Understand the current result in plain Hinglish, see the attack chain, and trigger the next live check in one tap. Tap 🔊 to hear it.',
+            style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: copilotCtrl,
+            minLines: 1,
+            maxLines: 3,
+            style: const TextStyle(color: Colors.white, fontSize: 12.5),
+            decoration: InputDecoration(
+              hintText: hi ? 'Copilot se poochho…' : 'Ask Copilot…',
+              hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
+              prefixIcon: const Icon(Icons.auto_awesome_rounded, color: kCyberCyan, size: 18),
+              filled: true,
+              fillColor: kObsidianBg.withOpacity(0.6),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: kCyberCyan.withOpacity(0.35)),
+              ),
+            ),
+            onSubmitted: (_) => _askCopilot(),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: chips.map((raw) {
+              String label = '';
+              String prompt = '';
+              if (raw is Map) {
+                label = (hi ? (raw['label_hi'] ?? raw['label_en']) : (raw['label_en'] ?? raw['label_hi']) ?? '').toString();
+                prompt = (raw['prompt'] ?? label).toString();
+              } else {
+                label = raw.toString();
+                prompt = label;
+              }
+              return ActionChip(
+                backgroundColor: kObsidianBg.withOpacity(0.7),
+                side: BorderSide(color: kCyberCyan.withOpacity(0.35)),
+                label: Text(label,
+                    style: const TextStyle(color: kCyberCyan, fontSize: 10.5)),
+                onPressed: copilotLoading ? null : () => _askCopilot(prompt),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: copilotLoading ? null : () => _askCopilot(),
+                  icon: copilotLoading
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: kObsidianBg),
+                        )
+                      : const Icon(Icons.auto_awesome_rounded, size: 16),
+                  label: Text(
+                    copilotLoading
+                        ? (hi ? 'Soch raha hoon…' : 'Thinking…')
+                        : (hi ? '💬 Copilot se poochho' : '💬 Ask Copilot'),
+                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kCyberCyan,
+                    foregroundColor: kObsidianBg,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 40,
+                child: OutlinedButton.icon(
+                  onPressed: reply.isEmpty ? null : _speakCopilot,
+                  icon: Icon(
+                    copilotSpeaking ? Icons.graphic_eq_rounded : Icons.volume_up_rounded,
+                    size: 17,
+                  ),
+                  label: const Text('🔊', style: TextStyle(fontSize: 13)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: kElectricEmerald,
+                    side: BorderSide(color: kElectricEmerald.withOpacity(0.6)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (copilotError != null) ...[
+            const SizedBox(height: 8),
+            Text(copilotError!, style: const TextStyle(color: kAlertCrimson, fontSize: 11.5)),
+          ],
+          if (reply.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: kObsidianBg.withOpacity(0.6),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: kElectricEmerald.withOpacity(0.3)),
+              ),
+              child: SelectableText(
+                reply,
+                style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.4),
+              ),
+            ),
+          ],
+          if (recMap.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: kAlertOrange.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: kAlertOrange.withOpacity(0.45)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Next: ${recMap['label'] ?? recMap['check_id'] ?? ''}',
+                    style: const TextStyle(
+                        color: kAlertOrange, fontWeight: FontWeight.w900, fontSize: 12),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    (hi ? (recMap['reason_hi'] ?? recMap['reason_en']) : (recMap['reason_en'] ?? recMap['reason_hi']) ?? '').toString(),
+                    style: const TextStyle(color: Colors.white60, fontSize: 10.5, height: 1.3),
+                  ),
+                  const SizedBox(height: 6),
+                  ElevatedButton.icon(
+                    onPressed: practicalRunning ? null : _runSuggestedCheck,
+                    icon: const Icon(Icons.bolt_rounded, size: 16),
+                    label: Text(hi ? '⚡ Suggested Check Chalao' : '⚡ Run Suggested Check',
+                        style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11.5)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: kAlertOrange,
+                      foregroundColor: kObsidianBg,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _practicalLabCard() {
     final wallet = practicalChecks['wallet_amount_tamper'];
     final before = wallet?['before_balance'];
     final after = wallet?['after_balance'];
+    final diff = wallet?['balance_diff'];
+    final tamperedValue = double.tryParse(tamperedCtrl.text.trim()) ?? 500;
     final matrixItems = ((practicalMatrix?['items'] as List?) ?? const []);
+    final chainItems = ((practicalChains?['chains'] as List?) ?? const []);
     return FrostedGlassCard(
       borderColor: kAlertOrange.withOpacity(0.6),
       child: Column(
@@ -1724,16 +2024,16 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
         children: [
           Text(
             hi
-                ? '🧪 Interactive Practical PoC Lab (Live Client Demo)'
-                : '🧪 Interactive Practical PoC Lab (Live Client Demo)',
+                ? '🧪 Practical PoC Lab — 16 Live Checks'
+                : '🧪 Practical PoC Lab — 16 Live Checks',
             style: const TextStyle(
                 color: kAlertOrange, fontWeight: FontWeight.w900, fontSize: 14.5),
           ),
           const SizedBox(height: 6),
           Text(
             hi
-                ? 'Har check ek tap par live chalta hai. Sirf authorized test account par. Result, raw request/response aur copy-ready cURL milta hai.'
-                : 'Each check runs live on one tap — authorized test account only. You get the verdict, raw request/response and a copy-ready cURL.',
+                ? '16 checks — har ek ek tap par live. Sirf authorized test account par. Result, attack chain, before→tampered→after balance, raw request/response aur copy-ready cURL milta hai.'
+                : '16 checks — each runs live on one tap, authorized test account only. You get the verdict, attack chain, before→tampered→after balance, raw request/response and a copy-ready cURL.',
             style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
           ),
           const SizedBox(height: 12),
@@ -1744,25 +2044,86 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: kElectricEmerald.withOpacity(0.35)),
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.account_balance_wallet_rounded,
-                    color: kElectricEmerald, size: 20),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    '${_money(before)}  →  ${_money(after)}',
-                    style: const TextStyle(
-                        color: kElectricEmerald, fontWeight: FontWeight.w900, fontSize: 16),
-                  ),
+                Row(
+                  children: [
+                    const Icon(Icons.account_balance_wallet_rounded,
+                        color: kElectricEmerald, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Balance meter: Before → Tampered → After',
+                        style: TextStyle(
+                            color: Colors.white.withOpacity(0.75),
+                            fontWeight: FontWeight.w700,
+                            fontSize: 11),
+                      ),
+                    ),
+                    _pocChip(
+                      wallet == null
+                          ? 'NOT RUN'
+                          : (wallet['vulnerable'] == true ? 'VULNERABLE' : 'PROTECTED'),
+                      wallet == null
+                          ? Colors.white54
+                          : (wallet['vulnerable'] == true ? kAlertCrimson : kElectricEmerald),
+                    ),
+                  ],
                 ),
-                _pocChip(
-                  wallet == null
-                      ? 'NOT RUN'
-                      : (wallet['vulnerable'] == true ? 'VULNERABLE' : 'PROTECTED'),
-                  wallet == null
-                      ? Colors.white54
-                      : (wallet['vulnerable'] == true ? kAlertCrimson : kElectricEmerald),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('BEFORE',
+                              style: TextStyle(color: Colors.white38, fontSize: 8.5)),
+                          Text(_money(before),
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 15)),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.arrow_forward_rounded, color: Colors.white30, size: 15),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('TAMPERED',
+                              style: TextStyle(color: kAlertOrange, fontSize: 8.5)),
+                          Text(_money(tamperedValue),
+                              style: const TextStyle(
+                                  color: kAlertOrange,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 15)),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.arrow_forward_rounded, color: Colors.white30, size: 15),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('AFTER',
+                              style: TextStyle(color: kElectricEmerald, fontSize: 8.5)),
+                          Text(_money(after),
+                              style: const TextStyle(
+                                  color: kElectricEmerald,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 15)),
+                        ],
+                      ),
+                    ),
+                    if (diff is num)
+                      _pocChip(
+                        '${diff >= 0 ? '+' : ''}${_money(diff)}',
+                        diff.abs() > 0.00001 ? kAlertCrimson : Colors.white54,
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -1777,11 +2138,74 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
             ),
           ],
           const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            height: 40,
+            child: ElevatedButton.icon(
+              onPressed: (practicalRunning || practicalRunningAll) ? null : _runAllPracticalChecks,
+              icon: practicalRunningAll
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: kObsidianBg),
+                    )
+                  : const Icon(Icons.playlist_play_rounded, size: 18),
+              label: Text(
+                practicalRunningAll
+                    ? (hi ? '16 checks chal rahe hain…' : 'Running all 16 checks…')
+                    : (hi ? '⚡ Run All 16 Live' : '⚡ Run All 16 Live'),
+                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: kElectricEmerald,
+                foregroundColor: kObsidianBg,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
           ..._practicalRows.map(_practicalRow),
           if (practicalError != null) ...[
             const SizedBox(height: 8),
             Text(practicalError!,
                 style: const TextStyle(color: kAlertCrimson, fontSize: 11.5)),
+          ],
+          if (chainItems.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            const Text('⛓ Synthesized Attack Chains',
+                style: TextStyle(
+                    color: kAlertOrange, fontWeight: FontWeight.w800, fontSize: 11.5)),
+            const SizedBox(height: 6),
+            ...chainItems.take(4).map((raw) {
+              final chain = raw is Map ? raw : const {};
+              final steps = ((chain['steps'] as List?) ?? const [])
+                  .map((step) => step is Map ? (step['title'] ?? step['check_type'] ?? '') : step)
+                  .where((e) => e.toString().isNotEmpty)
+                  .join('  →  ');
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: kObsidianBg.withOpacity(0.55),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: kAlertOrange.withOpacity(0.35)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${chain['id'] ?? 'CHAIN'} · ${chain['severity'] ?? 'HIGH'} · ${chain['entry_title'] ?? chain['entry_check'] ?? ''}',
+                      style: const TextStyle(
+                          color: kAlertOrange, fontWeight: FontWeight.w800, fontSize: 10.5),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(steps,
+                        style: const TextStyle(
+                            color: Colors.white60, fontSize: 9.5, height: 1.3)),
+                  ],
+                ),
+              );
+            }),
           ],
           if (matrixItems.isNotEmpty) ...[
             const SizedBox(height: 12),
@@ -1910,6 +2334,14 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                 child: Text(
                   (hi ? check['explanation_hi'] : check['explanation_en'])?.toString() ?? '',
                   style: const TextStyle(color: Colors.white60, fontSize: 10, height: 1.3),
+                ),
+              ),
+            if ((hi ? check['attack_chain_hi'] : check['attack_chain_en']) != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  '⛓ ${(hi ? check['attack_chain_hi'] : check['attack_chain_en'])?.toString() ?? ''}',
+                  style: const TextStyle(color: kAlertOrange, fontSize: 9.5, height: 1.3),
                 ),
               ),
             const SizedBox(height: 4),

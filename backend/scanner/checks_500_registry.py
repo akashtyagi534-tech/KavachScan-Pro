@@ -809,6 +809,27 @@ ALL_CHECKS: list[dict] = CATALOG_1000 + CATALOG_DEEP
 CHECKS_1000_BY_ID.update({c["id"]: c for c in CATALOG_DEEP})
 CHECKS_500_BY_ID = CHECKS_1000_BY_ID
 
+# ---------------------------------------------------------------------------
+# v5.5.0 additive enterprise / red-team catalog (CHK-1031..CHK-1850).
+# The 1,030 checks above stay untouched; the advanced module only extends the
+# in-memory catalog so /api/health, /api/checks/catalog and PDF stay in sync.
+# ---------------------------------------------------------------------------
+try:  # pragma: no cover - defensive import for degraded installs
+    from scanner.advanced_1850_checks import ADVANCED_CATALOG as _ADVANCED_CATALOG
+
+    _seen_ids = {c["id"] for c in ALL_CHECKS}
+    _seen_titles = {c["title"] for c in ALL_CHECKS}
+    for _check in _ADVANCED_CATALOG:
+        if _check["id"] in _seen_ids or _check["title"] in _seen_titles:
+            continue
+        ALL_CHECKS.append(_check)
+        _seen_ids.add(_check["id"])
+        _seen_titles.add(_check["title"])
+    CHECKS_1000_BY_ID.update({c["id"]: c for c in ALL_CHECKS})
+    CHECKS_500_BY_ID = CHECKS_1000_BY_ID
+except Exception:  # pragma: no cover - never break the original catalog
+    pass
+
 
 def get_total_checks() -> int:
     """Total checks exposed by /api/health and the catalog endpoints."""
@@ -1067,6 +1088,12 @@ def evaluate_audit_500(target_name: str, telemetry: dict[str, Any] | None = None
     """Evaluate all 1,000 checks (CHK-001..CHK-1000) deterministically against target scan telemetry."""
     t_data = telemetry or {}
     flags = _extract_telemetry_flags(target_name, t_data)
+    try:  # v5.5.0 - additive advanced evidence bridge
+        from scanner.advanced_1850_checks import derive_advanced_flags
+
+        flags |= derive_advanced_flags(t_data)
+    except Exception:
+        pass
     findings = t_data.get("findings") or []
 
     results: list[dict] = []
