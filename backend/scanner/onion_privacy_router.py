@@ -32,7 +32,11 @@ TOR_SOCKS_PORT = int(os.environ.get("TOR_SOCKS_PORT", "9050"))
 TOR_CONTROL_HOST = os.environ.get("TOR_CONTROL_HOST", "127.0.0.1").strip() or "127.0.0.1"
 TOR_CONTROL_PORT = int(os.environ.get("TOR_CONTROL_PORT", "9051"))
 TOR_CONTROL_COOKIE = os.environ.get("TOR_CONTROL_COOKIE", "/tmp/tor/control_auth_cookie")
-TOR_PROXY_URL = f"socks5h://{TOR_SOCKS_HOST}:{TOR_SOCKS_PORT}"
+TOR_PROXY_URL = f"socks5://{TOR_SOCKS_HOST}:{TOR_SOCKS_PORT}"
+# NOTE: httpx 0.27 accepts only the "socks5" scheme. Its SOCKS5 CONNECT sends
+# the target *hostname* to the proxy (httpcore SOCKSProxy), so DNS is resolved
+# remotely by Tor — the same leak protection as "socks5h", without the
+# ValueError that "socks5h://" raises in httpx.Proxy.
 AUTO_ROTATE_SECONDS = max(10, int(os.environ.get("ONION_AUTO_ROTATE_SECONDS", "45")))
 NEW_TARGET_THROTTLE_SECONDS = 8.0
 
@@ -87,6 +91,7 @@ _STATE = {
     "manual_rotations": 0,
     "new_target_rotations": 0,
     "tor_loss_count": 0,
+    "last_rate_limit_rotation_ts": 0.0,
     "requests_routed": 0,
     "last_rotation_ts": 0.0,
     "last_rotation_reason": "",
@@ -264,19 +269,27 @@ def create_stealthed_async_client(**kwargs) -> httpx.AsyncClient:
             _STATE["transport"] = "direct-hardened-fallback"
         use_tor = False
     if use_tor:
-        try:
-            return httpx.AsyncClient(proxy=TOR_PROXY_URL, **kwargs)
-        except TypeError:
-            try:
-                return httpx.AsyncClient(proxies=TOR_PROXY_URL, **kwargs)
-            except Exception as exc:
-                with _STATE_LOCK:
-                    _STATE["socks_available"] = False
-                    _STATE["last_error"] = f"socks-client-fallback: {type(exc).__name__}"
-        except Exception as exc:
+        def _note_socks_failure(exc: Exception) -> None:
             with _STATE_LOCK:
                 _STATE["socks_available"] = False
-                _STATE["last_error"] = f"socks-client-fallback: {type(exc).__name__}"
+                _STATE["last_error"] = (
+                    f"socks-client-fallback: {type(exc).__name__}: {str(exc)[:120]}"
+                )
+
+        client: httpx.AsyncClient | None = None
+        try:
+            client = httpx.AsyncClient(proxy=TOR_PROXY_URL, **kwargs)
+        except TypeError:
+            try:
+                client = httpx.AsyncClient(proxies=TOR_PROXY_URL, **kwargs)
+            except Exception as exc:
+                _note_socks_failure(exc)
+        except Exception as exc:
+            _note_socks_failure(exc)
+        if client is not None:
+            with _STATE_LOCK:
+                _STATE["socks_available"] = True
+            return client
     return httpx.AsyncClient(**kwargs)
 
 
@@ -303,12 +316,23 @@ def note_new_target(url: str) -> None:
 
 
 def note_rate_limit(status: int, url: str = "") -> None:
-    """Rotate circuits immediately when a target rate-limits the scanner."""
+    """Rotate circuits when a target rate-limits the scanner.
+
+    Coalesced to at most one NEWNYM per 10s so a burst of 45x HTTP 429 does
+    not thrash the Tor circuit (each NEWNYM needs fresh circuits).
+    """
     try:
+        now = time.time()
+        should_rotate = False
         with _STATE_LOCK:
             _STATE["rate_limit_rotations"] += 1
             _STATE["last_error"] = f"rate-limited HTTP {int(status)}; circuit rotation queued"
-        request_rotation(f"http-{int(status)}")
+            gap = now - float(_STATE.get("last_rate_limit_rotation_ts") or 0.0)
+            if gap >= 10.0:
+                _STATE["last_rate_limit_rotation_ts"] = now
+                should_rotate = True
+        if should_rotate:
+            request_rotation(f"http-{int(status)}")
     except Exception:
         pass
 
@@ -436,7 +460,7 @@ async def _wait_for_tor(max_wait_seconds: float = 90.0) -> bool:
         with _STATE_LOCK:
             _STATE["tor_ready"] = ready
             _STATE["transport"] = (
-                "tor-socks5h-3hop"
+                "tor-socks5-remote-dns-3hop"
                 if ready and _STATE["onion_enabled"]
                 else ("disabled" if not _STATE["onion_enabled"] else "direct-hardened-fallback")
             )
@@ -475,7 +499,7 @@ async def _rotation_loop() -> None:
             with _STATE_LOCK:
                 _STATE["tor_ready"] = ready
                 _STATE["transport"] = (
-                    "tor-socks5h-3hop" if ready else "direct-hardened-fallback"
+                    "tor-socks5-remote-dns-3hop" if ready else "direct-hardened-fallback"
                 )
             if ready:
                 await rotate_now(reason)
@@ -516,7 +540,7 @@ def set_onion_enabled(enabled: bool) -> dict:
         _STATE["onion_enabled"] = bool(enabled)
         _STATE["auto_mode"] = bool(enabled)
         _STATE["transport"] = (
-            ("tor-socks5h-3hop" if _STATE["tor_ready"] else "direct-hardened-fallback")
+            ("tor-socks5-remote-dns-3hop" if _STATE["tor_ready"] else "direct-hardened-fallback")
             if enabled
             else "disabled"
         )
@@ -546,7 +570,8 @@ def get_onion_status() -> dict:
         "transport": transport,
         "proxy": TOR_PROXY_URL if ready else "",
         "circuit_hops": 3 if ready else 0,
-        "dns_leak_protection": "remote-dns-socks5h",
+        "dns_leak_protection": "remote-dns-via-socks5-connect",
+        "proxy_scheme": "socks5",
         "native_onion_support": True,
         "rotation_count": int(state.get("rotation_count") or 0),
         "rotation_countdown_seconds": countdown,
