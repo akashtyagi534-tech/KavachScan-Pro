@@ -535,6 +535,87 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     (type: 'unauth_replay', label: 'Unauthenticated + Replay', hint: 'No-auth request + duplicate submit'),
   ];
 
+  void _recomputePracticalSummary() {
+    final items = practicalChecks.values.toList();
+    final vuln = items.where((c) => c['vulnerable'] == true).length;
+    final notTested = items
+        .where((c) => c['applicable'] == false || c['executed'] == false)
+        .length;
+    practicalSummary = <String, dynamic>{
+      'total_checks': items.length,
+      'vulnerable_count': vuln,
+      'protected_count': items.length - vuln - notTested,
+      'not_tested_count': notTested,
+      'verdict': vuln > 0 ? 'VULNERABLE' : 'PROTECTED',
+    };
+  }
+
+  int _statusRank(String status) {
+    if (status == 'VULNERABLE') return 3;
+    if (status == 'PROTECTED') return 2;
+    return 1;
+  }
+
+  Map<String, dynamic> _mergePracticalMatrix(
+      Map<String, dynamic>? previous, Map<String, dynamic> incoming) {
+    final merged = <String, Map<String, dynamic>>{};
+    final order = <String>[];
+    void add(Map<String, dynamic> src) {
+      for (final raw in ((src['items'] as List?) ?? const [])) {
+        if (raw is! Map) continue;
+        final item = Map<String, dynamic>.from(raw);
+        final id = (item['id'] ?? '').toString();
+        if (id.isEmpty) continue;
+        final existing = merged[id];
+        if (existing == null) {
+          order.add(id);
+          merged[id] = item;
+          continue;
+        }
+        if (_statusRank((item['status'] ?? '').toString()) >
+            _statusRank((existing['status'] ?? '').toString())) {
+          merged[id] = item;
+        }
+      }
+    }
+
+    if (previous != null) add(previous);
+    add(incoming);
+    return <String, dynamic>{
+      'items': [for (final id in order) merged[id]],
+      'updated_at': DateTime.now().toIso8601String(),
+    };
+  }
+
+  Map<String, dynamic> _mergePracticalChains(
+      Map<String, dynamic>? previous, Map<String, dynamic> incoming) {
+    final byEntry = <String, Map<String, dynamic>>{};
+    void add(Map<String, dynamic> src) {
+      for (final raw in ((src['chains'] as List?) ?? const [])) {
+        if (raw is! Map) continue;
+        final chain = Map<String, dynamic>.from(raw);
+        final entry = (chain['entry_check'] ?? chain['id'] ?? '').toString();
+        if (entry.isEmpty) continue;
+        final existing = byEntry[entry];
+        final newSteps = ((chain['steps'] as List?) ?? const []).length;
+        final oldSteps = ((existing?['steps'] as List?) ?? const []).length;
+        if (existing == null || newSteps > oldSteps) byEntry[entry] = chain;
+      }
+    }
+
+    if (previous != null) add(previous);
+    add(incoming);
+    final chains = byEntry.values.toList();
+    for (var i = 0; i < chains.length; i++) {
+      chains[i]['id'] = 'CHAIN-${(i + 1).toString().padLeft(2, '0')}';
+    }
+    return <String, dynamic>{
+      'total_vulnerable': chains.length,
+      'total_chains': chains.length,
+      'chains': chains,
+    };
+  }
+
   Future<void> _runPracticalCheck(String checkType, {bool silent = false}) async {
     if (!silent) FocusScope.of(context).unfocus();
     if (!_guardAuthorized()) return;
@@ -586,14 +667,14 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           practicalChecks[checkType] = check;
         }
         if (map['owasp_api_top10'] is Map<String, dynamic>) {
-          practicalMatrix = map['owasp_api_top10'] as Map<String, dynamic>;
-        }
-        if (map['summary'] is Map<String, dynamic>) {
-          practicalSummary = map['summary'] as Map<String, dynamic>;
+          practicalMatrix = _mergePracticalMatrix(
+              practicalMatrix, map['owasp_api_top10'] as Map<String, dynamic>);
         }
         if (map['attack_chains'] is Map<String, dynamic>) {
-          practicalChains = map['attack_chains'] as Map<String, dynamic>;
+          practicalChains = _mergePracticalChains(
+              practicalChains, map['attack_chains'] as Map<String, dynamic>);
         }
+        _recomputePracticalSummary();
       });
       if (!silent) {
         _snack(
