@@ -85,6 +85,7 @@ from scanner.direct_api_authenticator import (
     PRACTICAL_CHECK_TYPES,
     build_owasp_api_matrix,
     build_practical_lab_from_tamper,
+    direct_api_guest_login,
     direct_api_login,
     direct_api_send_otp,
     practical_summary,
@@ -138,7 +139,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "5.8.0"
+APP_VERSION = "5.9.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -872,17 +873,18 @@ class AutoFullAuditPayload(BaseModel):
 
 
 class DirectApiSendOtpPayload(BaseModel):
-    """v5.2.0 - in-app OTP send for the authorized test account."""
+    """v5.9.0 - in-app OTP send with APK-extracted route priority."""
 
     target_url: str = ""
     phone: str = ""
     auth_token: str = ""
+    extracted_routes: list = []
     user_mobile: str = "9876543210"
     authorized_test_account: bool = False
 
 
 class DirectApiLoginPayload(BaseModel):
-    """v5.2.0 - in-app password / 2-step OTP login (no external app needed)."""
+    """v5.9.0 - password / OTP / guest login with extracted-route priority."""
 
     target_url: str = ""
     phone: str = ""
@@ -892,6 +894,20 @@ class DirectApiLoginPayload(BaseModel):
     login_url: str = ""
     balance_check_url: str = ""
     auth_token: str = ""
+    device_id: str = ""
+    extracted_routes: list = []
+    user_mobile: str = "9876543210"
+    authorized_test_account: bool = False
+
+
+class DirectApiGuestLoginPayload(BaseModel):
+    """v5.9.0 - guest / device-initialization session token discovery."""
+
+    target_url: str = ""
+    device_id: str = ""
+    auth_token: str = ""
+    balance_check_url: str = ""
+    extracted_routes: list = []
     user_mobile: str = "9876543210"
     authorized_test_account: bool = False
 
@@ -1738,6 +1754,9 @@ async def app_live_config(request: Request):
             {"id": "attack_chain_synth", "name": "Attack-Chain Synthesizer (Modules A-F)", "version": "5.5.0", "enabled": True},
             {"id": "access_control_auditor", "name": "Adversarial Threat-Modeling & Client Audit Console", "version": "5.8.0", "enabled": True},
             {"id": "client_audit_console_matrix", "name": "Client Audit Console Matrix + 1-Tap Remediation Drawer", "version": "5.8.0", "enabled": True},
+            {"id": "smart_otp_route_discovery", "name": "Smart OTP/Login Route Auto-Discovery (Extracted APK Routes First)", "version": "5.9.0", "enabled": True},
+            {"id": "guest_device_session_grabber", "name": "Guest / Device-ID Session Token Grabber", "version": "5.9.0", "enabled": True},
+            {"id": "auth_route_diagnostics", "name": "Per-Route HTTP + Signature Diagnostic Hints", "version": "5.9.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -3261,6 +3280,7 @@ async def direct_api_send_otp_endpoint(payload: DirectApiSendOtpPayload, request
             target_url=(payload.target_url or "").strip(),
             phone=(payload.phone or "").strip(),
             auth_token=(payload.auth_token or "").strip(),
+            extracted_routes=payload.extracted_routes or [],
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -3295,6 +3315,17 @@ async def direct_api_send_otp_endpoint(payload: DirectApiSendOtpPayload, request
         "explanation_en": result.get("explanation_en"),
         "explanation_hi": result.get("explanation_hi"),
         "probes": result.get("probes"),
+        "probed_routes_summary": result.get("probed_routes_summary"),
+        "signature_hints": result.get("signature_hints"),
+        "next_step_en": result.get("next_step_en"),
+        "next_step_hi": result.get("next_step_hi"),
+        "diagnostics": result.get("diagnostics"),
+        "phone_variants_tested": result.get("phone_variants_tested"),
+        "extracted_routes_used": result.get("extracted_routes_used"),
+        "auth_readiness": result.get("auth_readiness"),
+        "auth_playbook": result.get("auth_playbook"),
+        "auth_timeline": result.get("auth_timeline"),
+        "signature_header_library": result.get("signature_header_library"),
         "safety": result.get("safety"),
     }
 
@@ -3310,7 +3341,8 @@ async def direct_api_login_endpoint(payload: DirectApiLoginPayload, request: Req
         )
     if not (payload.target_url or "").strip():
         raise HTTPException(status_code=400, detail="target_url is required")
-    if not (payload.phone or "").strip():
+    login_mode = (payload.mode or "password").strip().lower()
+    if login_mode != "guest" and not (payload.phone or "").strip():
         raise HTTPException(status_code=400, detail="phone (authorized test number) is required")
     check_and_increment_quota(payload.user_mobile)
     try:
@@ -3319,10 +3351,12 @@ async def direct_api_login_endpoint(payload: DirectApiLoginPayload, request: Req
             phone=(payload.phone or "").strip(),
             password=payload.password or "",
             otp=payload.otp or "",
-            mode=(payload.mode or "password").strip().lower(),
+            mode=login_mode,
             login_url=(payload.login_url or "").strip(),
             balance_check_url=(payload.balance_check_url or "").strip(),
             auth_token=(payload.auth_token or "").strip(),
+            device_id=(payload.device_id or "").strip(),
+            extracted_routes=payload.extracted_routes or [],
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -3363,6 +3397,92 @@ async def direct_api_login_endpoint(payload: DirectApiLoginPayload, request: Req
         "explanation_en": result.get("explanation_en"),
         "explanation_hi": result.get("explanation_hi"),
         "probes": result.get("probes"),
+        "probed_routes_summary": result.get("probed_routes_summary"),
+        "signature_hints": result.get("signature_hints"),
+        "next_step_en": result.get("next_step_en"),
+        "next_step_hi": result.get("next_step_hi"),
+        "diagnostics": result.get("diagnostics"),
+        "phone_variants_tested": result.get("phone_variants_tested"),
+        "extracted_routes_used": result.get("extracted_routes_used"),
+        "device_id_masked": result.get("device_id_masked"),
+        "auth_readiness": result.get("auth_readiness"),
+        "auth_playbook": result.get("auth_playbook"),
+        "auth_timeline": result.get("auth_timeline"),
+        "signature_header_library": result.get("signature_header_library"),
+        "safety": result.get("safety"),
+    }
+
+
+@app.post("/api/scan/direct-api-guest-login")
+async def direct_api_guest_login_endpoint(payload: DirectApiGuestLoginPayload, request: Request):
+    """v5.9.0 - guest/device session token discovery (no SMS required)."""
+    check_not_locked_down()
+    if payload.authorized_test_account is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized_test_account=true confirmation is required",
+        )
+    if not (payload.target_url or "").strip():
+        raise HTTPException(status_code=400, detail="target_url is required")
+    check_and_increment_quota(payload.user_mobile)
+    try:
+        result = await direct_api_guest_login(
+            target_url=(payload.target_url or "").strip(),
+            device_id=(payload.device_id or "").strip(),
+            auth_token=(payload.auth_token or "").strip(),
+            balance_check_url=(payload.balance_check_url or "").strip(),
+            extracted_routes=payload.extracted_routes or [],
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Guest/device login probe failed: {str(exc)[:240]}")
+    _record_audit_trail(
+        event_type="direct_api_guest_login",
+        run_id=uuid.uuid4().hex,
+        endpoint=result.get("endpoint_used") or "",
+        method="POST",
+        target_url=(payload.target_url or "").strip(),
+        token_masked=result.get("auth_token_masked") or "",
+        detail=(
+            f"mode=guest status={result.get('http_status')} "
+            f"success={result.get('login_success')} "
+            f"balance={result.get('before_balance')} "
+            f"routes={len(result.get('probed_routes_summary') or [])}"
+        ),
+        source_ip=_client_ip(request),
+    )
+    return {
+        "ok": True,
+        "authorized_test_account": True,
+        "login_mode": "guest",
+        "device_id_masked": result.get("device_id_masked"),
+        "endpoint_used": result.get("endpoint_used"),
+        "http_status": result.get("http_status"),
+        "login_success": result.get("login_success"),
+        "auth_token": result.get("auth_token"),
+        "auth_token_masked": result.get("auth_token_masked"),
+        "token_source": result.get("token_source"),
+        "before_balance": result.get("before_balance"),
+        "balance_url": result.get("balance_url"),
+        "balance_http_status": result.get("balance_http_status"),
+        "auto_fill_tamper_config": result.get("auto_fill_tamper_config"),
+        "raw_response_json": result.get("raw_response_json"),
+        "raw_request_curl": result.get("raw_request_curl"),
+        "explanation_en": result.get("explanation_en"),
+        "explanation_hi": result.get("explanation_hi"),
+        "probes": result.get("probes"),
+        "probed_routes_summary": result.get("probed_routes_summary"),
+        "signature_hints": result.get("signature_hints"),
+        "next_step_en": result.get("next_step_en"),
+        "next_step_hi": result.get("next_step_hi"),
+        "diagnostics": result.get("diagnostics"),
+        "extracted_routes_used": result.get("extracted_routes_used"),
+        "auth_readiness": result.get("auth_readiness"),
+        "auth_playbook": result.get("auth_playbook"),
+        "auth_timeline": result.get("auth_timeline"),
+        "signature_header_library": result.get("signature_header_library"),
+        "device_templates": result.get("device_templates"),
         "safety": result.get("safety"),
     }
 

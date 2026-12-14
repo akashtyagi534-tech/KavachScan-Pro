@@ -81,7 +81,9 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   final phoneCtrl = TextEditingController();
   final passwordCtrl = TextEditingController();
   final otpCtrl = TextEditingController();
+  final deviceIdCtrl = TextEditingController(); // v5.9.0 guest/device token
   bool directOtpMode = false;
+  bool directGuestMode = false; // v5.9.0 - guest/device token fallback
   bool otpSending = false;
   bool directLoginRunning = false;
   String? directLoginMsg;
@@ -174,6 +176,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     phoneCtrl.dispose();
     passwordCtrl.dispose();
     otpCtrl.dispose();
+    deviceIdCtrl.dispose();
     copilotCtrl.dispose();
     _voice.stopSpeaking();
     _voice.dispose();
@@ -409,6 +412,10 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
               'target_url': target,
               'phone': phone,
               'auth_token': tokenCtrl.text.trim(),
+              'extracted_routes': <String>{
+                ...extractedEndpoints,
+                ...liveApiRoutes,
+              }.take(24).toList(),
               'user_mobile': '9876543210',
               'authorized_test_account': true,
             }),
@@ -449,13 +456,20 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     if (!_guardAuthorized()) return;
     final target = targetCtrl.text.trim();
     final phone = phoneCtrl.text.trim();
-    if (target.isEmpty || phone.isEmpty) {
+    if (target.isEmpty) {
       setState(() => directLoginMsg = hi
-          ? 'Target URL aur test phone number dono required hain.'
-          : 'Target URL and test phone number are both required.');
+          ? 'Target URL required hai.'
+          : 'Target URL is required.');
       return;
     }
-    if (directOtpMode ? otpCtrl.text.trim().isEmpty : passwordCtrl.text.isEmpty) {
+    if (!directGuestMode && phone.isEmpty) {
+      setState(() => directLoginMsg = hi
+          ? 'Authorized test phone number dalein, ya Guest / Device Token mode chunein.'
+          : 'Enter the authorized test phone number, or choose Guest / Device Token mode.');
+      return;
+    }
+    if (!directGuestMode &&
+        (directOtpMode ? otpCtrl.text.trim().isEmpty : passwordCtrl.text.isEmpty)) {
       setState(() => directLoginMsg = directOtpMode
           ? (hi ? 'OTP dalein.' : 'Enter the OTP.')
           : (hi ? 'Password dalein.' : 'Enter the password.'));
@@ -467,19 +481,25 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
       directLoginResult = null;
     });
     try {
+      final routes = <String>{
+        ...extractedEndpoints,
+        ...liveApiRoutes,
+      }.take(24).toList();
       final res = await http
           .post(
-            Uri.parse('${widget.apiBase}/api/scan/direct-api-login'),
+            Uri.parse('${widget.apiBase}${directGuestMode ? '/api/scan/direct-api-guest-login' : '/api/scan/direct-api-login'}'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
               'target_url': target,
-              'phone': phone,
-              'password': passwordCtrl.text,
-              'otp': otpCtrl.text.trim(),
-              'mode': directOtpMode ? 'otp' : 'password',
+              if (!directGuestMode) 'phone': phone,
+              if (!directGuestMode) 'password': passwordCtrl.text,
+              if (!directGuestMode) 'otp': otpCtrl.text.trim(),
+              if (!directGuestMode) 'mode': directOtpMode ? 'otp' : 'password',
               'login_url': detectedLoginUrl,
               'balance_check_url': balanceCtrl.text.trim(),
               'auth_token': tokenCtrl.text.trim(),
+              'extracted_routes': routes,
+              if (directGuestMode) 'device_id': deviceIdCtrl.text.trim(),
               'user_mobile': '9876543210',
               'authorized_test_account': true,
             }),
@@ -500,12 +520,20 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           balanceCtrl.text = balanceUrl;
         }
         directLoginMsg = data['login_success'] == true
-            ? (hi
-                ? 'Login successful — token aur balance auto-fill ho gaye.'
-                : 'Login succeeded — token and balance were auto-filled.')
-            : (hi
-                ? 'Login token nahi mila. Login URL / credentials verify karein.'
-                : 'No login token returned. Verify the login URL / credentials.');
+            ? (directGuestMode
+                ? (hi
+                    ? 'Guest/device token capture ho gaya — token + balance auto-fill.'
+                    : 'Guest/device token captured — token and balance auto-filled.')
+                : (hi
+                    ? 'Login successful — token aur balance auto-fill ho gaye.'
+                    : 'Login succeeded — token and balance were auto-filled.'))
+            : (directGuestMode
+                ? (hi
+                    ? 'Koi guest/device token nahi mila. Diagnostics dekho ya Live Traffic Capture try karo.'
+                    : 'No guest/device token returned. Check diagnostics or try Live Traffic Capture.')
+                : (hi
+                    ? 'Login token nahi mila. Login URL / credentials verify karein.'
+                    : 'No login token returned. Verify the login URL / credentials.'));
       });
       _snack(
         data['login_success'] == true
@@ -1734,6 +1762,211 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     );
   }
 
+  // v5.9.0 - per-route OTP/login diagnostics + signature hints.
+  Widget _authRouteDiagnostics(Map<String, dynamic> data) {
+    final routes = (data['probed_routes_summary'] as List?) ?? const [];
+    final hints = (data['signature_hints'] as List?) ?? const [];
+    final nextStep =
+        (hi ? data['next_step_hi'] : data['next_step_en'])?.toString() ?? '';
+    if (routes.isEmpty && hints.isEmpty) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: kObsidianBg.withOpacity(0.55),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: kCyberCyan.withOpacity(0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            hi
+                ? '🔎 Probed Routes & Server Response'
+                : '🔎 Probed Routes & Server Response',
+            style: const TextStyle(
+                color: kCyberCyan, fontWeight: FontWeight.w800, fontSize: 11.5),
+          ),
+          const SizedBox(height: 6),
+          ...routes.take(6).map((raw) {
+            final route = raw is Map ? raw : const {};
+            final status = route['http_status'] ?? '--';
+            final category = (route['category'] ?? '').toString();
+            final msg = (route['server_message'] ?? route['error'] ?? '').toString();
+            final accepted = category == 'accepted';
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _pocChip('HTTP $status',
+                      accepted ? kElectricEmerald : kAlertOrange),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${route['url'] ?? ''}${msg.isEmpty ? '' : ' • $msg'}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: Colors.white60,
+                          fontSize: 9.5,
+                          fontFamily: 'monospace'),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+          if (hints.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            ...hints.take(4).map((h) => Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Text('• ${h.toString()}',
+                      style: const TextStyle(
+                          color: kAlertOrange, fontSize: 10, height: 1.3)),
+                )),
+          ],
+          if (nextStep.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(nextStep,
+                style: const TextStyle(
+                    color: Colors.white70, fontSize: 10, height: 1.3)),
+          ],
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: snifferRunning ? null : () => _toggleSniffer(),
+            icon: const Icon(Icons.podcasts_rounded, size: 15),
+            label: Text(
+              snifferRunning
+                  ? (hi ? 'Live Capture ON' : 'Live Capture ON')
+                  : (hi
+                      ? '📡 Switch to Live App Traffic Capture'
+                      : '📡 Switch to Live App Traffic Capture'),
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 10.5),
+            ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: kElectricEmerald,
+              side: BorderSide(color: kElectricEmerald.withOpacity(0.5)),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // v5.9.0 - auth readiness score, blockers and bilingual playbook.
+  Widget _authReadinessBox(Map<String, dynamic> data) {
+    final readiness =
+        data['auth_readiness'] is Map ? data['auth_readiness'] as Map : const {};
+    if (readiness.isEmpty) return const SizedBox.shrink();
+    final score = readiness['readiness_score'] ?? 0;
+    final verdict = (readiness['verdict'] ?? '').toString();
+    final headline =
+        (hi ? readiness['headline_hi'] : readiness['headline_en'])?.toString() ?? '';
+    final blockers = (readiness['blockers'] as List?) ?? const [];
+    final actions = (readiness['next_actions'] as List?) ?? const [];
+    final claims =
+        readiness['token_claims'] is Map ? readiness['token_claims'] as Map : const {};
+    final claimFindings =
+        (claims is Map ? claims['findings'] as List? : null) ?? const [];
+    final families =
+        readiness['route_families'] is Map ? readiness['route_families'] as Map : const {};
+    final playbook =
+        data['auth_playbook'] is Map ? data['auth_playbook'] as Map : const {};
+    final steps =
+        ((hi ? playbook['steps_hi'] : playbook['steps_en']) as List?) ?? const [];
+    final ready = verdict == 'SESSION_READY';
+    final color = ready
+        ? kElectricEmerald
+        : ((score is num && score >= 50) ? kAlertOrange : kAlertCrimson);
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.07),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withOpacity(0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  hi ? '🧭 Auth Readiness' : '🧭 Auth Readiness',
+                  style: TextStyle(
+                      color: color, fontWeight: FontWeight.w900, fontSize: 11.5),
+                ),
+              ),
+              _pocChip('$score/100', color),
+              const SizedBox(width: 6),
+              _pocChip(verdict.isEmpty ? '--' : verdict, color),
+            ],
+          ),
+          if (headline.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(headline,
+                style: const TextStyle(
+                    color: Colors.white70, fontSize: 10.5, height: 1.3)),
+          ],
+          if (families.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Wrap(
+              spacing: 5,
+              runSpacing: 5,
+              children: [
+                for (final entry in families.entries)
+                  _pocChip('${entry.key}: ${entry.value}', Colors.white38),
+              ],
+            ),
+          ],
+          if (blockers.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            ...blockers.take(3).map((b) => Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Text('• ${b.toString()}',
+                      style: const TextStyle(
+                          color: kAlertOrange, fontSize: 10, height: 1.3)),
+                )),
+          ],
+          if (claimFindings.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            ...claimFindings.take(2).map((f) => Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Text('• ${f.toString()}',
+                      style: const TextStyle(
+                          color: Colors.white54, fontSize: 9.5, height: 1.3)),
+                )),
+          ],
+          if (actions.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(hi ? 'Next actions' : 'Next actions',
+                style: TextStyle(
+                    color: color, fontWeight: FontWeight.w800, fontSize: 10)),
+            const SizedBox(height: 2),
+            ...actions.take(3).map((a) => Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Text('→ ${a.toString()}',
+                      style: const TextStyle(
+                          color: Colors.white70, fontSize: 10, height: 1.3)),
+                )),
+          ],
+          if (steps.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            ...steps.take(4).map((s) => Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Text(s.toString(),
+                      style: const TextStyle(
+                          color: Colors.white60, fontSize: 9.5, height: 1.3)),
+                )),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _directApiLoginCard() {
     final data = directLoginResult ?? const <String, dynamic>{};
     final success = data['login_success'] == true;
@@ -1752,8 +1985,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           const SizedBox(height: 6),
           Text(
             hi
-                ? 'Authorized test account se seedha in-app login karo — password ya 2-step OTP. Token aur wallet balance auto-fill ho jate hain.'
-                : 'Log in directly with the authorized test account — password or 2-step OTP. The session token and wallet balance auto-fill into the lab.',
+                ? 'Authorized test account se seedha in-app login karo — password, 2-step OTP ya Guest / Device token. Token aur wallet balance auto-fill ho jate hain.'
+                : 'Log in directly with the authorized test account — password, 2-step OTP, or a guest/device token. The session token and wallet balance auto-fill into the lab.',
             style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
           ),
           const SizedBox(height: 12),
@@ -1765,30 +1998,84 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
             children: [
               ChoiceChip(
                 label: Text(hi ? 'Password Login' : 'Password', style: const TextStyle(fontSize: 12)),
-                selected: !directOtpMode,
+                selected: !directOtpMode && !directGuestMode,
                 selectedColor: kElectricEmerald,
                 backgroundColor: kGlassSurface,
                 labelStyle: TextStyle(
-                  color: !directOtpMode ? kObsidianBg : Colors.white70,
+                  color: !directOtpMode && !directGuestMode ? kObsidianBg : Colors.white70,
                   fontWeight: FontWeight.w800,
                 ),
-                onSelected: (_) => setState(() => directOtpMode = false),
+                onSelected: (_) => setState(() {
+                  directOtpMode = false;
+                  directGuestMode = false;
+                }),
               ),
               ChoiceChip(
                 label: Text(hi ? '2-Step OTP' : '2-Step OTP', style: const TextStyle(fontSize: 12)),
-                selected: directOtpMode,
+                selected: directOtpMode && !directGuestMode,
                 selectedColor: kElectricEmerald,
                 backgroundColor: kGlassSurface,
                 labelStyle: TextStyle(
-                  color: directOtpMode ? kObsidianBg : Colors.white70,
+                  color: directOtpMode && !directGuestMode ? kObsidianBg : Colors.white70,
                   fontWeight: FontWeight.w800,
                 ),
-                onSelected: (_) => setState(() => directOtpMode = true),
+                onSelected: (_) => setState(() {
+                  directOtpMode = true;
+                  directGuestMode = false;
+                }),
+              ),
+              ChoiceChip(
+                label: Text(hi ? '🎮 Guest / Device Token' : '🎮 Guest / Device',
+                    style: const TextStyle(fontSize: 12)),
+                selected: directGuestMode,
+                selectedColor: kCyberCyan,
+                backgroundColor: kGlassSurface,
+                labelStyle: TextStyle(
+                  color: directGuestMode ? kObsidianBg : Colors.white70,
+                  fontWeight: FontWeight.w800,
+                ),
+                onSelected: (_) => setState(() {
+                  directGuestMode = true;
+                  directOtpMode = false;
+                }),
               ),
             ],
           ),
           const SizedBox(height: 10),
-          if (directOtpMode) ...[
+          if (directGuestMode) ...[
+            _label(hi ? 'Device ID (optional)' : 'Device ID (optional)'),
+            _field(deviceIdCtrl, 'auto-generated'),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: directLoginRunning ? null : _directLogin,
+                icon: directLoginRunning
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: kObsidianBg),
+                      )
+                    : const Icon(Icons.smart_toy_rounded, size: 16),
+                label: Text(
+                    hi
+                        ? 'Grab Guest / Device Token & Auto-Fill'
+                        : 'Grab Guest / Device Token & Auto-Fill',
+                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kCyberCyan,
+                  foregroundColor: kObsidianBg,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              hi
+                  ? 'SMS ki zaroorat nahi — backends jo device init par turant test-session token dete hain unke liye.'
+                  : 'No SMS needed — for backends that issue an immediate test-session token during device initialization.',
+              style: const TextStyle(color: Colors.white54, fontSize: 10.5, height: 1.3),
+            ),
+          ] else if (directOtpMode) ...[
             _label('OTP'),
             _field(otpCtrl, '123456', keyboard: TextInputType.number),
             const SizedBox(height: 10),
@@ -1857,6 +2144,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
               ),
             ),
           ],
+          if (data.isNotEmpty) _authRouteDiagnostics(data),
+          if (data.isNotEmpty) _authReadinessBox(data),
           if (directLoginMsg != null) ...[
             const SizedBox(height: 10),
             Text(

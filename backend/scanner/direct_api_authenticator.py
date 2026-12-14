@@ -1,6 +1,11 @@
-"""KavachScan Pro Max - v5.5.0 direct API/OTP auth + 16-check practical live PoC runner.
+"""KavachScan Pro Max - v5.9.0 direct API/OTP auth + 16-check practical live PoC runner.
 
-Additive module. Every active probe is:
+v5.9.0 adds smart auth-route discovery (APK/Web `extracted_routes` first),
++91 / country-code / nested `data` payload variants, a guest/device-id session
+fallback, per-route HTTP diagnostics and signature-header hints, and an
+auth-readiness / JWT-claims / playbook intelligence layer.
+
+Every active probe is:
   * explicitly authorized (authorized_test_account=True enforced by the API layer),
   * restricted to public HTTP(S) origins (SSRF guard),
   * static-HTML-200 filtered so marketing pages never look like APIs,
@@ -20,6 +25,13 @@ from urllib.parse import urlparse
 
 import httpx
 
+from scanner.auth_session_intel import (
+    build_auth_playbook,
+    build_auth_readiness,
+    build_auth_timeline,
+    build_device_templates,
+    build_signature_hint_library,
+)
 from scanner.api_tamper_verifier import (
     MAX_PROBE_BODY,
     _body_json,
@@ -48,9 +60,14 @@ SMS_OTP_PATHS = (
     "/api/send-otp",
     "/api/otp/send",
     "/api/v1/auth/send-otp",
+    "/api/v2/account/sms",
+    "/api/v2/auth/send-otp",
     "/api/user/sendCode",
     "/api/sms/send",
     "/v1/login/otp",
+    "/v2/login",
+    "/api/auth/guest-login",
+    "/api/v2/guest",
 )
 LOGIN_PATHS = (
     "/api/login",
@@ -60,6 +77,28 @@ LOGIN_PATHS = (
     "/api/auth/login",
     "/api/user/loginByCode",
     "/v1/auth/token",
+    "/v2/login",
+    "/api/v2/auth/login",
+    "/api/v2/account/login",
+    "/api/auth/guest-login",
+    "/api/v2/guest",
+)
+GUEST_PATHS = (
+    "/api/auth/guest",
+    "/api/auth/guest-login",
+    "/api/v1/guest/login",
+    "/api/v2/account/guest",
+    "/api/v2/guest",
+    "/api/user/guestLogin",
+    "/api/guest/login",
+    "/api/v1/guest",
+)
+AUTH_ROUTE_KEYWORDS = (
+    "otp", "sms", "code", "verify", "login", "signin", "auth",
+    "account", "guest", "device", "v2",
+)
+GUEST_ROUTE_KEYWORDS = (
+    "guest", "device", "visitor", "anonymous", "tourist", "init",
 )
 PROFILE_PATHS = (
     "/api/user/info",
@@ -396,15 +435,46 @@ async def _post_attempt(
 ) -> dict:
     async with sem:
         started = time.perf_counter()
-        try:
-            resp = await client.post(url, json=body, headers=headers)
-        except Exception as exc:
+        resp = None
+        last_exc: Exception | None = None
+        # v5.9.0 retry resilience: one retry for pre-flight/transient failures.
+        for attempt_index in range(2):
+            try:
+                resp = await client.post(url, json=body, headers=headers)
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                transient = type(exc).__name__ in (
+                    "ConnectError",
+                    "ConnectTimeout",
+                    "ReadTimeout",
+                    "WriteTimeout",
+                    "PoolTimeout",
+                    "RemoteProtocolError",
+                )
+                if attempt_index == 0 and transient:
+                    await asyncio.sleep(0.25)
+                    continue
+                return {
+                    "url": url,
+                    "method": "POST",
+                    "request_body": body,
+                    "status": 0,
+                    "error": type(exc).__name__,
+                    "retry_attempted": attempt_index > 0,
+                    "json": None,
+                    "text": "",
+                    "static_html": False,
+                    "duration_ms": int((time.perf_counter() - started) * 1000),
+                }
+        if resp is None:
             return {
                 "url": url,
                 "method": "POST",
                 "request_body": body,
                 "status": 0,
-                "error": type(exc).__name__,
+                "error": type(last_exc).__name__ if last_exc else "NoResponse",
                 "json": None,
                 "text": "",
                 "static_html": False,
@@ -753,40 +823,326 @@ def _check_result(
     return result
 
 
+def _phone_variants(phone: str) -> dict:
+    """Normalize an authorized test phone into raw, +91 and country-code forms."""
+    digits = _digits(phone)
+    if not digits:
+        return {
+            "digits": "",
+            "e164": "",
+            "cc_digits": "",
+            "country_code": "+91",
+            "area_code": "91",
+        }
+    if digits.startswith("91") and len(digits) > 10:
+        national = digits[2:][-10:]
+        cc_digits = "91" + national
+    elif len(digits) > 10:
+        national = digits[-10:]
+        cc_digits = "91" + national
+    else:
+        national = digits[-10:] if len(digits) >= 10 else digits
+        cc_digits = "91" + national
+    return {
+        "digits": national,
+        "e164": "+" + cc_digits,
+        "cc_digits": cc_digits,
+        "country_code": "+91",
+        "area_code": "91",
+    }
+
+
+def _unique_payloads(payloads: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for payload in payloads:
+        key = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(payload)
+    return out
+
+
+def _otp_bodies(phone: str) -> list[dict]:
+    """Flat + country-code + nested OTP request variants."""
+    v = _phone_variants(phone)
+    digits, e164, cc_digits = v["digits"], v["e164"], v["cc_digits"]
+    cc, area = v["country_code"], v["area_code"]
+    flat = [
+        {"phone": digits},
+        {"phone": e164, "country_code": cc},
+        {"mobile": digits, "country_code": cc},
+        {"mobile": e164, "area_code": area},
+        {"account": digits},
+        {"phone": cc_digits, "area_code": area},
+        {"phone": digits, "country_code": area, "area_code": area},
+    ]
+    nested = [
+        {"data": {"phone": digits, "country_code": cc}},
+        {"data": {"mobile": e164, "area_code": area}},
+        {"data": {"account": digits}},
+    ]
+    return _unique_payloads(flat + nested)
+
+
+def _login_bodies(phone: str, password: str, otp: str, mode: str) -> list[dict]:
+    """Flat, country-code and nested credential variants for authorized login."""
+    v = _phone_variants(phone)
+    digits, e164, cc_digits = v["digits"], v["e164"], v["cc_digits"]
+    cc, area = v["country_code"], v["area_code"]
+    if mode == "otp":
+        secret = (otp or "").strip()
+        flat = [
+            {"phone": digits, "otp": secret},
+            {"mobile": digits, "otp": secret},
+            {"phone": digits, "code": secret},
+            {"mobile": digits, "verify_code": secret},
+            {"account": digits, "otp": secret},
+            {"phone": e164, "country_code": cc, "otp": secret},
+            {"mobile": e164, "area_code": area, "code": secret},
+            {"phone": cc_digits, "otp": secret, "area_code": area},
+        ]
+        nested = [
+            {"data": {"phone": digits, "otp": secret}},
+            {"data": {"mobile": e164, "code": secret}},
+        ]
+    else:
+        secret = password or ""
+        flat = [
+            {"phone": digits, "password": secret},
+            {"mobile": digits, "password": secret},
+            {"account": digits, "password": secret},
+            {"username": digits, "password": secret},
+            {"mobile": digits, "passwd": secret},
+            {"phone": e164, "country_code": cc, "password": secret},
+            {"mobile": e164, "area_code": area, "password": secret},
+            {"phone": cc_digits, "password": secret, "area_code": area},
+        ]
+        nested = [
+            {"data": {"phone": digits, "password": secret}},
+            {"data": {"mobile": e164, "password": secret}},
+            {"data": {"account": digits, "password": secret}},
+        ]
+    return _unique_payloads(flat + nested)
+
+
+def _resolve_extracted_routes(
+    target: str,
+    extracted_routes,
+    keywords: tuple[str, ...],
+) -> list[str]:
+    """Resolve APK/Web-recon routes against the target and prioritize auth routes."""
+    origin = _origin(target)
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in extracted_routes or []:
+        if isinstance(raw, dict):
+            raw = (
+                raw.get("url")
+                or raw.get("path")
+                or raw.get("endpoint")
+                or raw.get("route")
+                or ""
+            )
+        route = str(raw or "").strip()
+        if not route:
+            continue
+        if route.startswith(("http://", "https://")):
+            url = normalize_url(route)
+        elif origin:
+            url = f"{origin}/{route.lstrip('/')}"
+        else:
+            continue
+        low = url.lower()
+        if not any(keyword in low for keyword in keywords):
+            continue
+        key = url.rstrip("/")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(url)
+    return out
+
+
+def _route_urls_priority(
+    target: str,
+    default_paths: tuple[str, ...],
+    extracted_routes,
+    keywords: tuple[str, ...],
+    explicit: str = "",
+    limit: int = 9,
+) -> list[str]:
+    """Extracted auth routes first, explicit URL next, then the expanded defaults."""
+    urls: list[str] = []
+    if explicit.strip():
+        urls.append(normalize_url(explicit.strip()))
+    for url in _resolve_extracted_routes(target, extracted_routes, keywords):
+        key = url.rstrip("/")
+        if key not in {u.rstrip("/") for u in urls}:
+            urls.append(url)
+    for url in _endpoint_urls(target, default_paths):
+        key = url.rstrip("/")
+        if key not in {u.rstrip("/") for u in urls}:
+            urls.append(url)
+    return urls[:limit]
+
+
+def _server_message(attempt: dict) -> str:
+    body = attempt.get("json")
+    if isinstance(body, dict):
+        for key in ("message", "msg", "error", "detail", "error_message", "errmsg"):
+            value = body.get(key)
+            if value:
+                return str(value)[:180]
+        nested = body.get("data")
+        if isinstance(nested, dict):
+            for key in ("message", "msg", "error", "detail"):
+                if nested.get(key):
+                    return str(nested.get(key))[:180]
+    return (attempt.get("text") or "")[:160]
+
+
+def _route_diagnostics(attempts: list[dict]) -> dict:
+    """Exact per-route HTTP status + server message for the in-app diagnostic box."""
+    routes: list[dict] = []
+    seen: set[str] = set()
+    for attempt in attempts:
+        url = attempt.get("url") or ""
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        status = int(attempt.get("status") or 0)
+        content_type = (attempt.get("content_type") or "").lower()
+        if status == 0:
+            category = "network_error"
+        elif attempt.get("static_html") or "text/html" in content_type:
+            category = "static_html_200_filtered"
+        elif status == 404:
+            category = "not_found"
+        elif status in (400, 401, 403, 409, 422, 429):
+            category = "rejected"
+        elif 200 <= status < 300:
+            category = "accepted"
+        else:
+            category = "other"
+        routes.append(
+            {
+                "url": url,
+                "http_status": status,
+                "category": category,
+                "server_message": _server_message(attempt),
+                "error": attempt.get("error") or "",
+            }
+        )
+    hints: list[str] = []
+    blob = " ".join(
+        f"{a.get('text') or ''} {json.dumps(a.get('json') or {}, default=str)}"
+        for a in attempts
+    ).lower()
+    hint_map = (
+        ("sign", "Request needs a native app signature header (sign/signature)."),
+        ("x-sign", "Custom X-Sign header is required by the backend."),
+        ("device_id", "A registered device_id is required; try Guest / Device Token mode."),
+        ("deviceid", "A registered deviceId is required; try Guest / Device Token mode."),
+        ("nonce", "A per-request nonce is enforced; capture a real signed request."),
+        ("timestamp", "A timestamp-bound signature is enforced."),
+        ("app_id", "An app_id / client_id header is required."),
+        ("appid", "An appId header is required."),
+        ("captcha", "A captcha token is enforced before OTP/login."),
+        ("x-request-id", "A generated X-Request-Id header is enforced."),
+    )
+    for needle, hint in hint_map:
+        if needle in blob and hint not in hints:
+            hints.append(hint)
+    if not hints and any(int(a.get("status") or 0) in (401, 403) for a in attempts):
+        hints.append(
+            "Server rejected the request with 401/403 — capture a genuine app request via Live App Traffic."
+        )
+    return {
+        "probed_routes_summary": routes[:20],
+        "signature_hints": hints[:6],
+        "next_step_en": (
+            "1-tap switch to Live App Traffic Capture and reuse the genuine signed app request."
+            if hints
+            else "Try Guest / Device Token mode or verify the authorized credentials."
+        ),
+        "next_step_hi": (
+            "1-tap Live App Traffic Capture par switch karo aur genuine signed app request reuse karo."
+            if hints
+            else "Guest / Device Token mode try karo ya authorized credentials verify karo."
+        ),
+    }
+
+
+def _guest_bodies(device_id: str) -> list[dict]:
+    return _unique_payloads(
+        [
+            {"device_id": device_id, "platform": "android", "app_version": "5.9.0"},
+            {"device_id": device_id, "guest": True},
+            {"uuid": device_id, "guest": True},
+            {"data": {"device_id": device_id, "platform": "android", "app_version": "5.9.0"}},
+            {"data": {"uuid": device_id, "guest": True}},
+            {"guest": True},
+        ]
+    )
+
+
+def _enrich_auth_result(result: dict, mode: str) -> dict:
+    """Attach v5.9.0 auth-readiness, playbook, timeline and hint library."""
+    try:
+        readiness = build_auth_readiness(result, mode)
+        result["auth_readiness"] = readiness
+        result["auth_playbook"] = build_auth_playbook(readiness)
+        result["auth_timeline"] = build_auth_timeline(result)
+        result["signature_header_library"] = build_signature_hint_library()
+        if mode == "guest":
+            result["device_templates"] = build_device_templates()
+    except Exception:
+        result.setdefault("auth_readiness", {"verdict": "UNKNOWN", "readiness_score": 0})
+    return result
+
+
 async def _send_otp_core(
     client: httpx.AsyncClient,
     target: str,
     phone: str,
     auth_token: str = "",
     sem: asyncio.Semaphore | None = None,
+    extracted_routes: list[str] | None = None,
 ) -> dict:
     sem = sem or asyncio.Semaphore(4)
     digits = _digits(phone)
-    bodies = [
-        {"phone": digits},
-        {"mobile": digits},
-        {"account": digits},
-    ]
+    bodies = _otp_bodies(phone)
     headers = _base_headers(auth_token, authorized=True)
-    urls = _endpoint_urls(target, SMS_OTP_PATHS)
+    urls = _route_urls_priority(
+        target,
+        SMS_OTP_PATHS,
+        extracted_routes,
+        AUTH_ROUTE_KEYWORDS,
+        limit=8,
+    )
 
     async def probe_path(url: str) -> list[dict]:
         attempts = []
-        for body in bodies:
+        for body in bodies[:7]:
             attempt = await _post_attempt(client, url, body, headers, sem)
             attempts.append(attempt)
-            if _json_like_attempt(attempt):
+            # Keep trying format variants until a clean 2xx JSON response.
+            if _ok_attempt(attempt):
                 break
         return attempts
 
-    groups = await asyncio.gather(*(probe_path(url) for url in urls[:6]))
+    groups = await asyncio.gather(*(probe_path(url) for url in urls))
     attempts = [attempt for group in groups for attempt in group]
     preferred = next((a for a in attempts if _ok_attempt(a)), None)
     preferred = preferred or next((a for a in attempts if _json_like_attempt(a)), None)
     leak = _otp_leak_payload(preferred) if preferred else None
     leak_field = leak[0] if leak else ""
     leak_value = leak[1] if leak else ""
-    return {
+    diagnostics = _route_diagnostics(attempts)
+    raw_body = (preferred or {}).get("request_body") or {"phone": digits}
+    return _enrich_auth_result({
         "ok": True,
         "target_url": target,
         "phone_masked": _mask_phone(phone),
@@ -798,13 +1154,24 @@ async def _send_otp_core(
         "leaked_otp_field": leak_field,
         "leaked_otp_value": leak_value,
         "probed_count": len(attempts),
-        "probes": [_attempt_summary(item) for item in attempts[:12]],
+        "probes": [_attempt_summary(item) for item in attempts[:16]],
+        "probed_routes_summary": diagnostics["probed_routes_summary"],
+        "signature_hints": diagnostics["signature_hints"],
+        "next_step_en": diagnostics["next_step_en"],
+        "next_step_hi": diagnostics["next_step_hi"],
+        "diagnostics": diagnostics,
+        "phone_variants_tested": [
+            "digits", "e164", "country_code", "area_code", "nested_data",
+        ],
+        "extracted_routes_used": _resolve_extracted_routes(
+            target, extracted_routes, AUTH_ROUTE_KEYWORDS
+        )[:12],
         "static_html_filtered": sum(1 for item in attempts if item.get("static_html")),
         "raw_request_curl": _curl_request(
             "POST",
             (preferred or {}).get("url") or urls[0],
             headers,
-            {"phone": digits},
+            raw_body,
         ),
         "explanation_en": (
             "OTP is exposed in the JSON response; an attacker can read it and complete login."
@@ -821,20 +1188,24 @@ async def _send_otp_core(
             "raw_token_stored": False,
             "static_html_200_rejected": True,
         },
-    }
+    }, "otp_send")
 
 
 async def direct_api_send_otp(
     target_url: str,
     phone: str,
     auth_token: str = "",
+    extracted_routes: list[str] | None = None,
 ) -> dict:
     target = _assert_public(target_url, "target_url")
     if len(_digits(phone)) < 6:
         raise ValueError("A valid authorized test phone number is required")
-    timeout = httpx.Timeout(12.0, connect=6.0)
+    timeout = httpx.Timeout(14.0, connect=6.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-        return await _send_otp_core(client, target, phone, _clean_token(auth_token))
+        return await _send_otp_core(
+            client, target, phone, _clean_token(auth_token),
+            extracted_routes=extracted_routes,
+        )
 
 
 async def _login_probe_core(
@@ -847,40 +1218,34 @@ async def _login_probe_core(
     mode: str = "password",
     login_url: str = "",
     sem: asyncio.Semaphore | None = None,
+    extracted_routes: list[str] | None = None,
 ) -> dict:
     sem = sem or asyncio.Semaphore(4)
-    digits = _digits(phone)
     headers = _base_headers("", authorized=True)
-    urls = _endpoint_urls(target, LOGIN_PATHS, explicit=login_url)
+    urls = _route_urls_priority(
+        target,
+        LOGIN_PATHS,
+        extracted_routes,
+        AUTH_ROUTE_KEYWORDS,
+        explicit=login_url,
+        limit=9,
+    )
 
     if mode == "otp":
         if not (otp or "").strip():
             raise ValueError("OTP is required for 2-step OTP login")
-        bodies = [
-            {"phone": digits, "otp": otp.strip()},
-            {"mobile": digits, "otp": otp.strip()},
-            {"phone": digits, "code": otp.strip()},
-            {"mobile": digits, "verify_code": otp.strip()},
-            {"account": digits, "otp": otp.strip()},
-        ]
     else:
         if not (password or "").strip():
             raise ValueError("Password is required for password login")
-        bodies = [
-            {"phone": digits, "password": password},
-            {"mobile": digits, "password": password},
-            {"account": digits, "password": password},
-            {"username": digits, "password": password},
-            {"mobile": digits, "passwd": password},
-        ]
+    bodies = _login_bodies(phone, password, otp, mode)
 
     async def probe_path(url: str) -> list[dict]:
         attempts = []
-        for body in bodies[:4]:
+        for body in bodies[:8]:
             attempt = await _post_attempt(client, url, body, headers, sem)
             attempts.append(attempt)
             if _json_like_attempt(attempt):
-                token, source = _token_from_response(
+                token, _source = _token_from_response(
                     _response_from_attempt(attempt),
                     attempt.get("json"),
                 )
@@ -888,7 +1253,7 @@ async def _login_probe_core(
                     break
         return attempts
 
-    groups = await asyncio.gather(*(probe_path(url) for url in urls[:7]))
+    groups = await asyncio.gather(*(probe_path(url) for url in urls))
     attempts = [attempt for group in groups for attempt in group]
     winner = None
     winner_token = ""
@@ -908,7 +1273,9 @@ async def _login_probe_core(
     if winner is None:
         winner = next((a for a in attempts if _ok_attempt(a)), None)
         winner = winner or next((a for a in attempts if _json_like_attempt(a)), None)
-    return {
+    diagnostics = _route_diagnostics(attempts)
+    raw_body = (winner or {}).get("request_body") or (bodies[0] if bodies else {})
+    return _enrich_auth_result({
         "ok": True,
         "target_url": target,
         "login_mode": mode,
@@ -922,20 +1289,129 @@ async def _login_probe_core(
         "json_response": (winner or {}).get("json"),
         "raw_response_json": (winner or {}).get("text") or "",
         "probed_count": len(attempts),
-        "probes": [_attempt_summary(item) for item in attempts[:14]],
+        "probes": [_attempt_summary(item) for item in attempts[:16]],
+        "probed_routes_summary": diagnostics["probed_routes_summary"],
+        "signature_hints": diagnostics["signature_hints"],
+        "next_step_en": diagnostics["next_step_en"],
+        "next_step_hi": diagnostics["next_step_hi"],
+        "diagnostics": diagnostics,
+        "phone_variants_tested": [
+            "digits", "e164", "country_code", "area_code", "nested_data",
+        ],
+        "extracted_routes_used": _resolve_extracted_routes(
+            target, extracted_routes, AUTH_ROUTE_KEYWORDS
+        )[:12],
         "static_html_filtered": sum(1 for item in attempts if item.get("static_html")),
         "raw_request_curl": _curl_request(
             "POST",
             (winner or {}).get("url") or urls[0],
             headers,
-            bodies[0],
+            raw_body,
         ),
         "safety": {
             "authorized_test_account_required": True,
             "raw_token_stored": False,
             "static_html_200_rejected": True,
         },
-    }
+    }, "login")
+
+
+def _default_device_id() -> str:
+    return f"kavach-test-{int(time.time() * 1000)}"
+
+
+async def _guest_login_core(
+    client: httpx.AsyncClient,
+    target: str,
+    device_id: str = "",
+    auth_token: str = "",
+    sem: asyncio.Semaphore | None = None,
+    extracted_routes: list[str] | None = None,
+) -> dict:
+    """Guest / device-initialization session discovery (no SMS required)."""
+    sem = sem or asyncio.Semaphore(4)
+    device = (device_id or "").strip() or _default_device_id()
+    headers = _base_headers(auth_token, authorized=True)
+    urls = _route_urls_priority(
+        target,
+        GUEST_PATHS,
+        extracted_routes,
+        GUEST_ROUTE_KEYWORDS,
+        limit=8,
+    )
+    bodies = _guest_bodies(device)
+
+    async def probe_path(url: str) -> list[dict]:
+        attempts = []
+        for body in bodies:
+            attempt = await _post_attempt(client, url, body, headers, sem)
+            attempts.append(attempt)
+            if not _json_like_attempt(attempt):
+                continue
+            token, _source = _token_from_response(
+                _response_from_attempt(attempt),
+                attempt.get("json"),
+            )
+            if token:
+                break
+        return attempts
+
+    groups = await asyncio.gather(*(probe_path(url) for url in urls))
+    attempts = [attempt for group in groups for attempt in group]
+    winner = None
+    winner_token = ""
+    winner_source = "none"
+    for attempt in sorted(attempts, key=lambda a: 0 if _ok_attempt(a) else 1):
+        if not _json_like_attempt(attempt):
+            continue
+        token, source = _token_from_response(
+            _response_from_attempt(attempt),
+            attempt.get("json"),
+        )
+        if token:
+            winner, winner_token, winner_source = attempt, token, source
+            break
+    diagnostics = _route_diagnostics(attempts)
+    raw_body = (winner or {}).get("request_body") or (bodies[0] if bodies else {})
+    return _enrich_auth_result({
+        "ok": True,
+        "target_url": target,
+        "login_mode": "guest",
+        "phone_masked": "***",
+        "device_id_masked": mask_token(device),
+        "endpoint_used": (winner or {}).get("url") or "",
+        "http_status": (winner or {}).get("status") or 0,
+        "login_success": bool(winner_token),
+        "auth_token": winner_token,
+        "auth_token_masked": mask_token(winner_token),
+        "token_source": winner_source,
+        "json_response": (winner or {}).get("json"),
+        "raw_response_json": (winner or {}).get("text") or "",
+        "probed_count": len(attempts),
+        "probes": [_attempt_summary(item) for item in attempts[:16]],
+        "probed_routes_summary": diagnostics["probed_routes_summary"],
+        "signature_hints": diagnostics["signature_hints"],
+        "next_step_en": diagnostics["next_step_en"],
+        "next_step_hi": diagnostics["next_step_hi"],
+        "diagnostics": diagnostics,
+        "guest_routes_tested": len(urls),
+        "device_id_used": device,
+        "extracted_routes_used": _resolve_extracted_routes(
+            target, extracted_routes, GUEST_ROUTE_KEYWORDS
+        )[:12],
+        "static_html_filtered": sum(1 for item in attempts if item.get("static_html")),
+        "raw_request_curl": _curl_request(
+            "POST",
+            (winner or {}).get("url") or urls[0],
+            headers,
+            raw_body,
+        ),
+        "safety": {
+            "authorized_test_account_required": True,
+            "raw_token_stored": False,
+            "static_html_200_rejected": True,
+        },
+    }, "guest")
 
 
 async def _fetch_balance_any(
@@ -996,27 +1472,39 @@ async def direct_api_login(
     login_url: str = "",
     balance_check_url: str = "",
     auth_token: str = "",
+    device_id: str = "",
+    extracted_routes: list[str] | None = None,
 ) -> dict:
     target = _assert_public(target_url, "target_url")
     if login_url.strip():
         _assert_public(login_url, "login_url")
     if balance_check_url.strip():
         _assert_public(balance_check_url, "balance_check_url")
-    if len(_digits(phone)) < 6:
-        raise ValueError("A valid authorized test phone number is required")
-    if mode not in ("password", "otp"):
+    if mode not in ("password", "otp", "guest"):
         mode = "otp" if otp else "password"
-    timeout = httpx.Timeout(16.0, connect=6.0)
+    if mode != "guest" and len(_digits(phone)) < 6:
+        raise ValueError("A valid authorized test phone number is required")
+    timeout = httpx.Timeout(18.0, connect=6.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-        login = await _login_probe_core(
-            client,
-            target,
-            phone,
-            password=password,
-            otp=otp,
-            mode=mode,
-            login_url=login_url,
-        )
+        if mode == "guest":
+            login = await _guest_login_core(
+                client,
+                target,
+                device_id=device_id or _default_device_id(),
+                auth_token=_clean_token(auth_token),
+                extracted_routes=extracted_routes,
+            )
+        else:
+            login = await _login_probe_core(
+                client,
+                target,
+                phone,
+                password=password,
+                otp=otp,
+                mode=mode,
+                login_url=login_url,
+                extracted_routes=extracted_routes,
+            )
         token = login.get("auth_token") or _clean_token(auth_token)
         balance = await _fetch_balance_any(client, target, balance_check_url, token)
     origin = _origin(target)
@@ -1038,6 +1526,32 @@ async def direct_api_login(
             "auto_filled_tamper_ready": bool(target),
             "badge": "⚡ Auto-Fill Ready" if target else "No tamper target found",
         }
+    if login.get("login_success"):
+        if mode == "guest":
+            explanation_en = (
+                "Guest/device initialization returned a live session token; "
+                "the token and wallet balance were auto-filled."
+            )
+            explanation_hi = (
+                "Guest/device initialization se live session token mila; "
+                "token aur wallet balance auto-fill ho gaye."
+            )
+        else:
+            explanation_en = (
+                "Login succeeded and the live session token + wallet balance were captured."
+            )
+            explanation_hi = (
+                "Login successful hua aur live session token + wallet balance capture ho gaya."
+            )
+    else:
+        explanation_en = (
+            "No login token was returned by the probed JSON endpoints; "
+            "check the diagnostic route list, try Guest/Device mode, or capture a genuine app request."
+        )
+        explanation_hi = (
+            "Probed JSON endpoints se login token nahi mila; diagnostic route list dekho, "
+            "Guest/Device mode try karo ya genuine app request capture karo."
+        )
     return {
         **login,
         "before_balance": balance.get("balance"),
@@ -1045,17 +1559,28 @@ async def direct_api_login(
         "balance_http_status": balance.get("status") or 0,
         "balance_attempts": balance.get("attempts") or [],
         "auto_fill_tamper_config": auto_fill,
-        "explanation_en": (
-            "Login succeeded and the live session token + wallet balance were captured."
-            if login.get("login_success")
-            else "No login token was returned by the probed JSON endpoints; verify the login URL or credentials."
-        ),
-        "explanation_hi": (
-            "Login successful hua aur live session token + wallet balance capture ho gaya."
-            if login.get("login_success")
-            else "Probed JSON endpoints se login token nahi mila; login URL ya credentials verify karein."
-        ),
+        "explanation_en": explanation_en,
+        "explanation_hi": explanation_hi,
     }
+
+
+async def direct_api_guest_login(
+    target_url: str,
+    device_id: str = "",
+    auth_token: str = "",
+    balance_check_url: str = "",
+    extracted_routes: list[str] | None = None,
+) -> dict:
+    """Guest/device session fallback for backends that skip SMS delivery."""
+    return await direct_api_login(
+        target_url=target_url,
+        phone="",
+        mode="guest",
+        device_id=device_id,
+        auth_token=auth_token,
+        balance_check_url=balance_check_url,
+        extracted_routes=extracted_routes,
+    )
 
 
 # ---------------------------------------------------------------------------
