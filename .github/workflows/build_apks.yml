@@ -566,7 +566,7 @@ jobs:
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   if (running.get()) return START_STICKY
-                  val builder = VpnService.Builder()
+                  val builder = Builder()
                   builder.setSession("KavachScan Session Capture")
                   builder.addAddress(VPN_ADDRESS, 32)
                   builder.addDnsServer(DNS_ADDRESS)
@@ -792,7 +792,7 @@ jobs:
                       ) {
                           return null
                       }
-                      for (line in text.split("\r\n")) {
+                      for (line in text.split("\\r\\n")) {
                           if (line.lowercase().startsWith("host:")) {
                               return line.substringAfter(":").trim()
                           }
