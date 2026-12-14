@@ -238,8 +238,16 @@ jobs:
                       <action android:name="android.net.VpnService"/>
                   </intent-filter>
               </service>
+              <service
+                  android:name=".KavachSnifferVpnService"
+                  android:permission="android.permission.BIND_VPN_SERVICE"
+                  android:exported="true">
+                  <intent-filter>
+                      <action android:name="android.net.VpnService"/>
+                  </intent-filter>
+              </service>
           '''
-          if 'KavachPacketSnifferVpn' not in m:
+          if 'KavachPacketSnifferVpn' not in m or 'KavachSnifferVpnService' not in m:
               m = m.replace('</application>', vpn_service_xml + '\n    </application>', 1)
           with open(manifest_path, 'w') as f: f.write(m)
           kt_path = 'android/app/src/main/kotlin/com/kavachscan/client/kavachscan_client/MainActivity.kt'
@@ -258,6 +266,7 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.provider.OpenableColumns
+          import android.provider.Settings
           import android.os.Debug
           import android.util.Base64
           import android.view.WindowManager
@@ -276,6 +285,7 @@ jobs:
               private val INSTALLED_APPS_CHANNEL = "com.kavachscan/installed_apps"
               private val UPDATER_CHANNEL = "com.kavachscan/updater"
               private val TRAFFIC_CHANNEL = "com.kavachscan.pro/traffic_sniffer"
+              private val TRAFFIC_CHANNEL_V640 = "com.kavachscan/traffic_sniffer"
               private val SELF_ARMOR_CHANNEL = "com.kavachscan/self_armor"
               private val VPN_CONSENT_REQUEST = 7109
               private var pendingPath: String? = null
@@ -376,7 +386,7 @@ jobs:
                   KavachSnifferBridge.channel = traffic
                   traffic.setMethodCallHandler { call, result ->
                       when (call.method) {
-                          "startSniffer" -> {
+                          "startSniffer", "startVpnSniffer" -> {
                               val consent = VpnService.prepare(this)
                               if (consent != null) {
                                   startActivityForResult(consent, VPN_CONSENT_REQUEST)
@@ -386,13 +396,66 @@ jobs:
                                   result.success(mapOf("ok" to true, "running" to true))
                               }
                           }
-                          "stopSniffer" -> {
+                          "stopSniffer", "stopVpnSniffer" -> {
+                              stopService(Intent(this, KavachPacketSnifferVpn::class.java))
+                              stopService(Intent(this, KavachSnifferVpnService::class.java))
+                              KavachSnifferBridge.isRunning = false
+                              result.success(mapOf("ok" to true, "running" to false))
+                          }
+                          "isRunning" -> result.success(mapOf("running" to KavachSnifferBridge.isRunning))
+                          "getCapturedEvents" -> result.success(KavachSnifferBridge.snapshot())
+                          "pollCapturedTokens" -> result.success(KavachSnifferBridge.tokensSnapshot())
+                          "openCaInstallSettings" -> {
+                              val opened = openCaInstallSettings()
+                              result.success(mapOf(
+                                  "ok" to opened,
+                                  "opened" to opened,
+                                  "guide" to "Security -> Encryption & credentials -> Install a certificate -> CA certificate"
+                              ))
+                          }
+                          "clearCapturedEvents" -> {
+                              KavachSnifferBridge.clear()
+                              result.success(true)
+                          }
+                          else -> result.notImplemented()
+                      }
+                  }
+
+                  // v6.4.0 - new channel name + header/token sniffer methods.
+                  val trafficV640 = MethodChannel(
+                      flutterEngine.dartExecutor.binaryMessenger,
+                      TRAFFIC_CHANNEL_V640
+                  )
+                  KavachSnifferBridge.channel = trafficV640
+                  trafficV640.setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "startVpnSniffer", "startSniffer" -> {
+                              val consent = VpnService.prepare(this)
+                              if (consent != null) {
+                                  startActivityForResult(consent, VPN_CONSENT_REQUEST)
+                                  result.success(mapOf("ok" to false, "running" to false, "needsConsent" to true))
+                              } else {
+                                  startKavachSniffer()
+                                  result.success(mapOf("ok" to true, "running" to true))
+                              }
+                          }
+                          "stopVpnSniffer", "stopSniffer" -> {
+                              stopService(Intent(this, KavachSnifferVpnService::class.java))
                               stopService(Intent(this, KavachPacketSnifferVpn::class.java))
                               KavachSnifferBridge.isRunning = false
                               result.success(mapOf("ok" to true, "running" to false))
                           }
                           "isRunning" -> result.success(mapOf("running" to KavachSnifferBridge.isRunning))
                           "getCapturedEvents" -> result.success(KavachSnifferBridge.snapshot())
+                          "pollCapturedTokens" -> result.success(KavachSnifferBridge.tokensSnapshot())
+                          "openCaInstallSettings" -> {
+                              val opened = openCaInstallSettings()
+                              result.success(mapOf(
+                                  "ok" to opened,
+                                  "opened" to opened,
+                                  "guide" to "Security -> Encryption & credentials -> Install a certificate -> CA certificate"
+                              ))
+                          }
                           "clearCapturedEvents" -> {
                               KavachSnifferBridge.clear()
                               result.success(true)
@@ -507,8 +570,30 @@ jobs:
 
               private fun startKavachSniffer() {
                   try {
-                      startService(Intent(this, KavachPacketSnifferVpn::class.java))
+                      startService(Intent(this, KavachSnifferVpnService::class.java))
                   } catch (_: Exception) {
+                      try {
+                          startService(Intent(this, KavachPacketSnifferVpn::class.java))
+                      } catch (_: Exception) {
+                      }
+                  }
+              }
+
+              private fun openCaInstallSettings(): Boolean {
+                  return try {
+                      val intent = Intent(Settings.ACTION_SECURITY_SETTINGS)
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      startActivity(intent)
+                      true
+                  } catch (_: Exception) {
+                      try {
+                          val fallback = Intent(Settings.ACTION_SETTINGS)
+                          fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          startActivity(fallback)
+                          true
+                      } catch (_: Exception) {
+                          false
+                      }
                   }
               }
 
@@ -627,15 +712,23 @@ jobs:
           package com.kavachscan.client.kavachscan_client
 
           import android.content.Intent
+          import android.net.ProxyInfo
           import android.net.VpnService
+          import android.os.Build
           import android.os.ParcelFileDescriptor
           import io.flutter.plugin.common.MethodChannel
+          import java.io.ByteArrayOutputStream
           import java.io.FileInputStream
           import java.io.FileOutputStream
+          import java.io.InputStream
+          import java.io.OutputStream
           import java.net.DatagramPacket
           import java.net.DatagramSocket
           import java.net.InetAddress
           import java.net.InetSocketAddress
+          import java.net.ServerSocket
+          import java.net.Socket
+          import java.net.URI
           import java.util.Collections
           import java.util.concurrent.atomic.AtomicBoolean
 
@@ -656,6 +749,8 @@ jobs:
               @Volatile var isRunning: Boolean = false
               private val events = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
               private val seen = Collections.synchronizedSet(mutableSetOf<String>())
+              private val tokens = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+              private val seenTokens = Collections.synchronizedSet(mutableSetOf<String>())
 
               fun emit(event: Map<String, Any>) {
                   val key = "${event["host"]}|${event["method"]}|${event["url"]}"
@@ -667,15 +762,297 @@ jobs:
                   channel?.invokeMethod("onTrafficEvent", event)
               }
 
+              fun emitToken(token: String, host: String, source: String, endpoint: String) {
+                  val value = token.trim()
+                  if (value.length < 12) return
+                  val key = "$value|$host"
+                  if (!seenTokens.add(key)) return
+                  val item = linkedMapOf<String, Any>(
+                      "token" to value,
+                      "masked" to mask(value),
+                      "host" to host,
+                      "source" to source,
+                      "endpoint" to endpoint,
+                      "captured_at" to System.currentTimeMillis()
+                  )
+                  synchronized(tokens) {
+                      tokens.add(item)
+                      while (tokens.size > 40) tokens.removeAt(0)
+                  }
+                  channel?.invokeMethod("onSessionToken", item)
+              }
+
+              fun tokensSnapshot(): List<Map<String, Any>> =
+                  synchronized(tokens) { tokens.toList() }
+
               fun snapshot(): List<Map<String, Any>> = synchronized(events) { events.toList() }
 
               fun clear() {
                   synchronized(events) { events.clear() }
                   synchronized(seen) { seen.clear() }
+                  synchronized(tokens) { tokens.clear() }
+                  synchronized(seenTokens) { seenTokens.clear() }
+              }
+
+              fun mask(value: String): String {
+                  if (value.length <= 12) return value.take(2) + "****"
+                  return value.take(6) + "......" + value.takeLast(4)
               }
           }
 
-          class KavachPacketSnifferVpn : VpnService() {
+          /**
+           * v6.4.0 - loopback HTTP proxy attached to the VPN session.
+           *
+           * Android routes app HTTP traffic through this proxy when the app
+           * honours the system proxy. Cleartext requests are parsed for
+           * Authorization / Cookie / X-Device-Id / sign headers and JSON body
+           * tokens, then forwarded untouched. CONNECT tunnels are passed
+           * through byte-for-byte (no MITM, no certificate pinning break).
+           */
+          class KavachHttpProxy(private val protectSocket: (Socket) -> Boolean) {
+              private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+              private val running = AtomicBoolean(true)
+              val port: Int get() = server.localPort
+
+              fun start() {
+                  val thread = Thread {
+                      while (running.get()) {
+                          val client = try {
+                              server.accept()
+                          } catch (_: Exception) {
+                              break
+                          }
+                          val worker = Thread { handle(client) }
+                          worker.isDaemon = true
+                          worker.start()
+                      }
+                  }
+                  thread.isDaemon = true
+                  thread.start()
+              }
+
+              fun stop() {
+                  running.set(false)
+                  try {
+                      server.close()
+                  } catch (_: Exception) {
+                  }
+              }
+
+              private fun handle(client: Socket) {
+                  try {
+                      client.soTimeout = 15000
+                      val input = client.getInputStream()
+                      val head = readHead(input) ?: return
+                      val lines = head.split("\\r\\n")
+                      val requestLine = lines.firstOrNull() ?: return
+                      val parts = requestLine.split(" ")
+                      if (parts.size < 3) return
+                      val method = parts[0].uppercase()
+                      val target = parts[1]
+                      val version = parts[2]
+                      val headers = linkedMapOf<String, String>()
+                      for (line in lines.drop(1)) {
+                          val idx = line.indexOf(':')
+                          if (idx <= 0) continue
+                          headers[line.substring(0, idx).trim().lowercase()] =
+                              line.substring(idx + 1).trim()
+                      }
+                      if (method == "CONNECT") {
+                          val host = target.substringBefore(':').trim()
+                          if (host.isEmpty()) return
+                          val port = target.substringAfter(':', "443").toIntOrNull() ?: 443
+                          KavachSnifferBridge.emit(
+                              linkedMapOf<String, Any>(
+                                  "host" to host,
+                                  "sni" to host,
+                                  "url" to "https://$host",
+                                  "method" to "CONNECT",
+                                  "kind" to "tunnel",
+                                  "port" to port
+                              )
+                          )
+                          val upstream = connectUpstream(host, port) ?: return
+                          client.getOutputStream().write(
+                              "HTTP/1.1 200 Connection Established\\r\\n\\r\\n".toByteArray()
+                          )
+                          client.getOutputStream().flush()
+                          relay(client, upstream)
+                          return
+                      }
+                      val uri = try {
+                          URI(target)
+                      } catch (_: Exception) {
+                          null
+                      }
+                      val host = uri?.host
+                          ?: headers["host"]?.substringBefore(':')?.trim()
+                          ?: return
+                      if (host.isEmpty()) return
+                      val port = if (uri != null && uri.port > 0) uri.port else 80
+                      val path = if (uri != null) {
+                          val rawPath = if (uri.rawPath.isNullOrEmpty()) "/" else uri.rawPath
+                          if (uri.rawQuery != null) "$rawPath?${uri.rawQuery}" else rawPath
+                      } else {
+                          target
+                      }
+                      val endpoint = "http://$host$path"
+                      val deviceId = headers["x-device-id"] ?: ""
+                      val sign = headers["sign"] ?: headers["x-sign"] ?: ""
+                      KavachSnifferBridge.emit(
+                          linkedMapOf<String, Any>(
+                              "host" to host,
+                              "sni" to host,
+                              "url" to endpoint,
+                              "method" to method,
+                              "kind" to "api",
+                              "port" to port,
+                              "device_id" to deviceId,
+                              "sign" to sign
+                          )
+                      )
+                      val authToken = extractHeaderToken(headers["authorization"] ?: "")
+                      if (authToken.isNotEmpty()) {
+                          KavachSnifferBridge.emitToken(
+                              authToken, host, "http-authorization", endpoint
+                          )
+                      }
+                      val cookieToken = extractHeaderToken(headers["cookie"] ?: "")
+                      if (cookieToken.isNotEmpty()) {
+                          KavachSnifferBridge.emitToken(
+                              cookieToken, host, "http-cookie", endpoint
+                          )
+                      }
+                      val upstream = connectUpstream(host, port) ?: return
+                      val out = upstream.getOutputStream()
+                      out.write("$method $path $version\\r\\n".toByteArray())
+                      for (line in lines.drop(1)) {
+                          if (line.isEmpty()) continue
+                          out.write((line + "\\r\\n").toByteArray())
+                      }
+                      out.write("\\r\\n".toByteArray())
+                      val contentLength =
+                          (headers["content-length"]?.toIntOrNull() ?: 0)
+                              .coerceIn(0, 262144)
+                      val body = ByteArray(contentLength)
+                      var read = 0
+                      while (read < contentLength) {
+                          val count = input.read(body, read, contentLength - read)
+                          if (count < 0) break
+                          read += count
+                      }
+                      if (read > 0) out.write(body, 0, read)
+                      out.flush()
+                      if (read > 0) {
+                          val bodyText = String(body, 0, read, Charsets.UTF_8)
+                          val bodyToken = Regex(
+                              "(?i)\\\"(?:access_token|auth_token|token|session|jwt)\\\"\\\\s*:\\\\s*\\\"([^\\\"]{12,400})\\\""
+                          ).find(bodyText)?.groupValues?.get(1) ?: ""
+                          if (bodyToken.isNotEmpty()) {
+                              KavachSnifferBridge.emitToken(
+                                  bodyToken, host, "http-body", endpoint
+                              )
+                          }
+                      }
+                      relay(client, upstream)
+                  } catch (_: Exception) {
+                  } finally {
+                      try {
+                          client.close()
+                      } catch (_: Exception) {
+                      }
+                  }
+              }
+
+              private fun readHead(input: InputStream): String? {
+                  val out = ByteArrayOutputStream()
+                  val pattern = byteArrayOf(13, 10, 13, 10)
+                  var match = 0
+                  while (out.size() < 65536) {
+                      val value = input.read()
+                      if (value < 0) break
+                      out.write(value)
+                      val b = value.toByte()
+                      if (b == pattern[match]) {
+                          match += 1
+                          if (match == 4) break
+                      } else {
+                          match = if (b == 13.toByte()) 1 else 0
+                      }
+                  }
+                  if (out.size() == 0) return null
+                  return out.toString("ISO-8859-1")
+              }
+
+              private fun connectUpstream(host: String, port: Int): Socket? {
+                  return try {
+                      val socket = Socket()
+                      try {
+                          protectSocket(socket)
+                      } catch (_: Exception) {
+                      }
+                      socket.connect(InetSocketAddress(host, port), 15000)
+                      socket.soTimeout = 30000
+                      socket
+                  } catch (_: Exception) {
+                      null
+                  }
+              }
+
+              private fun relay(client: Socket, upstream: Socket) {
+                  val up = Thread { copyStream(client, upstream) }
+                  up.isDaemon = true
+                  up.start()
+                  val down = Thread { copyStream(upstream, client) }
+                  down.isDaemon = true
+                  down.start()
+                  try {
+                      up.join(30000)
+                  } catch (_: Exception) {
+                  }
+                  try {
+                      client.close()
+                  } catch (_: Exception) {
+                  }
+                  try {
+                      upstream.close()
+                  } catch (_: Exception) {
+                  }
+                  try {
+                      down.join(2000)
+                  } catch (_: Exception) {
+                  }
+              }
+
+              private fun copyStream(from: Socket, to: Socket) {
+                  try {
+                      val input = from.getInputStream()
+                      val output = to.getOutputStream()
+                      val buffer = ByteArray(8192)
+                      while (running.get()) {
+                          val count = input.read(buffer)
+                          if (count < 0) break
+                          output.write(buffer, 0, count)
+                          output.flush()
+                      }
+                  } catch (_: Exception) {
+                  }
+              }
+
+              private fun extractHeaderToken(raw: String): String {
+                  val text = raw.trim()
+                  if (text.isEmpty()) return ""
+                  if (text.startsWith("Bearer ", ignoreCase = true)) {
+                      return text.substring(7).trim()
+                  }
+                  val match = Regex(
+                      "(?i)(?:token|session|sessionid|access_token|auth)=([^;,\\\\s]{12,400})"
+                  ).find(text)
+                  return match?.groupValues?.get(1) ?: ""
+              }
+          }
+
+          open class KavachPacketSnifferVpn : VpnService() {
               companion object {
                   private const val VPN_ADDRESS = "10.111.0.2"
                   private const val DNS_ADDRESS = "10.111.0.1"
@@ -691,15 +1068,32 @@ jobs:
               private var tun: ParcelFileDescriptor? = null
               private var output: FileOutputStream? = null
               private var worker: Thread? = null
+              private var httpProxy: KavachHttpProxy? = null
               private val running = AtomicBoolean(false)
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   if (running.get()) return START_STICKY
+                  val proxy = try {
+                      KavachHttpProxy { socket -> protect(socket) }.also { it.start() }
+                  } catch (_: Exception) {
+                      null
+                  }
+                  httpProxy = proxy
                   val builder = Builder()
                   builder.setSession("KavachScan Session Capture")
                   builder.addAddress(VPN_ADDRESS, 32)
                   builder.addDnsServer(DNS_ADDRESS)
                   builder.addRoute(DNS_ADDRESS, 32)
+                  if (proxy != null) {
+                      try {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                              builder.setHttpProxy(
+                                  ProxyInfo.buildDirectProxy("127.0.0.1", proxy.port)
+                              )
+                          }
+                      } catch (_: Exception) {
+                      }
+                  }
                   try {
                       builder.addDisallowedApplication(packageName)
                   } catch (_: Exception) {
@@ -710,6 +1104,11 @@ jobs:
                       null
                   }
                   if (pfd == null) {
+                      try {
+                          proxy?.stop()
+                      } catch (_: Exception) {
+                      }
+                      httpProxy = null
                       stopSelf()
                       return START_NOT_STICKY
                   }
@@ -782,11 +1181,96 @@ jobs:
                   val payloadStart = ihl + dataOffset
                   if (payloadStart >= length) return
                   val payload = packet.copyOfRange(payloadStart, length)
-                  val host = if (dstPort == 443) parseTlsSni(payload) else parseHttpHost(payload)
+                  if (dstPort == 80) {
+                      // v6.4.0 - cleartext HTTP header + body token interceptor.
+                      val req = parseHttpRequest(payload)
+                      if (req != null) {
+                          val host = req["host"] ?: ""
+                          val path = req["path"] ?: "/"
+                          val method = req["method"] ?: "GET"
+                          if (host.isNotEmpty() && !NOISE.any { host.lowercase().contains(it) }) {
+                              val endpoint = "http://$host$path"
+                              KavachSnifferBridge.emit(
+                                  linkedMapOf<String, Any>(
+                                      "host" to host,
+                                      "sni" to host,
+                                      "url" to endpoint,
+                                      "method" to method,
+                                      "kind" to "api",
+                                      "port" to 80
+                                  )
+                              )
+                              val authToken = extractToken(req["authorization"] ?: "")
+                              if (authToken.isNotEmpty()) {
+                                  KavachSnifferBridge.emitToken(authToken, host, "http-authorization", endpoint)
+                              }
+                              val cookieToken = extractToken(req["cookie"] ?: "")
+                              if (cookieToken.isNotEmpty()) {
+                                  KavachSnifferBridge.emitToken(cookieToken, host, "http-cookie", endpoint)
+                              }
+                              val bodyToken = req["body_token"] ?: ""
+                              if (bodyToken.isNotEmpty()) {
+                                  KavachSnifferBridge.emitToken(bodyToken, host, "http-body", endpoint)
+                              }
+                          }
+                      }
+                      return
+                  }
+                  val host = parseTlsSni(payload)
                   if (!host.isNullOrEmpty()) {
                       val low = host.lowercase()
-                      if (!NOISE.any { low.contains(it) }) emitHost(host, if (dstPort == 443) "SNI" else "HTTP")
+                      if (!NOISE.any { low.contains(it) }) emitHost(host, "SNI")
                   }
+              }
+
+              private fun parseHttpRequest(payload: ByteArray): Map<String, String>? {
+                  try {
+                      val text = String(payload, Charsets.ISO_8859_1)
+                      val firstLine = text.lineSequence().firstOrNull() ?: return null
+                      val parts = firstLine.split(" ")
+                      if (parts.size < 2) return null
+                      val method = parts[0].uppercase()
+                      when (method) {
+                          "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS" -> {}
+                          else -> return null
+                      }
+                      val path = parts[1]
+                      val headers = linkedMapOf<String, String>()
+                      for (line in text.split("\\r\\n").drop(1)) {
+                          if (line.isEmpty()) break
+                          val idx = line.indexOf(':')
+                          if (idx <= 0) continue
+                          headers[line.substring(0, idx).trim().lowercase()] =
+                              line.substring(idx + 1).trim()
+                      }
+                      val bodyToken = Regex(
+                          "(?i)\\\"(?:access_token|auth_token|token|session)\\\"\\\\s*:\\\\s*\\\"([^\\\"]{12,400})\\\""
+                      ).find(text)?.groupValues?.get(1) ?: ""
+                      return mapOf(
+                          "host" to (headers["host"] ?: ""),
+                          "path" to path,
+                          "method" to method,
+                          "authorization" to (headers["authorization"] ?: ""),
+                          "cookie" to (headers["cookie"] ?: ""),
+                          "x-device-id" to (headers["x-device-id"] ?: ""),
+                          "sign" to (headers["sign"] ?: headers["x-sign"] ?: ""),
+                          "body_token" to bodyToken
+                      )
+                  } catch (_: Exception) {
+                  }
+                  return null
+              }
+
+              private fun extractToken(raw: String): String {
+                  val text = raw.trim()
+                  if (text.isEmpty()) return ""
+                  if (text.startsWith("Bearer ", ignoreCase = true)) {
+                      return text.substring(7).trim()
+                  }
+                  val match = Regex(
+                      "(?i)(?:token|session|sessionid|access_token|auth)=([^;,\\\\s]{12,400})"
+                  ).find(text)
+                  return match?.groupValues?.get(1) ?: ""
               }
 
               private fun emitHost(host: String, method: String) {
@@ -975,6 +1459,11 @@ jobs:
                   running.set(false)
                   KavachSnifferBridge.isRunning = false
                   try {
+                      httpProxy?.stop()
+                  } catch (_: Exception) {
+                  }
+                  httpProxy = null
+                  try {
                       output?.close()
                   } catch (_: Exception) {
                   }
@@ -989,6 +1478,23 @@ jobs:
           }
           '''
           with open(vpn_kt_path, 'w') as f: f.write(textwrap.dedent(vpn_kt_code).lstrip())
+
+          sniffer_v2_path = 'android/app/src/main/kotlin/com/kavachscan/client/kavachscan_client/KavachSnifferVpnService.kt'
+          sniffer_v2_code = '''
+          package com.kavachscan.client.kavachscan_client
+
+          /**
+           * v6.4.0 - named VPN service entry point for the in-app Token Hunter.
+           *
+           * Inherits the hardened KavachPacketSnifferVpn engine: DNS/SNI host
+           * capture, cleartext HTTP Authorization / Cookie / body token
+           * interception, and the pollCapturedTokens bridge used by Flutter.
+           * The tunnel remains non-destructive and never modifies traffic.
+           */
+          class KavachSnifferVpnService : KavachPacketSnifferVpn()
+          '''
+          with open(sniffer_v2_path, 'w') as f:
+              f.write(textwrap.dedent(sniffer_v2_code).lstrip())
           PYEOF
           flutter pub get
           for attempt in 1 2 3; do

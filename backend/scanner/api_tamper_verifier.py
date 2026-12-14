@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import httpx
+from scanner.local_apk_extractor import mine_apk_secrets
 from scanner.onion_privacy_router import create_stealthed_async_client
 
 from scanner.one_click_agent import AI_ENDPOINT, AI_MODELS, _extract_json_object
@@ -2023,6 +2024,27 @@ def _extract_apk_surface_raw(apk_bytes: bytes, filename: str = "") -> dict:
         if len(raw_tokens) >= 5:
             break
 
+    # v6.4.0 - deep secret / JWT / HMAC-salt miner (additive; masked output).
+    try:
+        secret_report = mine_apk_secrets(apk_bytes, filename)
+    except Exception as exc:
+        secret_report = {
+            "ok": False,
+            "miner": "deep-apk-secret-miner-v6.4.0",
+            "secrets": [],
+            "counts": {"total": 0},
+            "auto_test_token": "",
+            "staging_urls": [],
+            "mutation_endpoints": [],
+            "error": type(exc).__name__,
+        }
+    auto_secret_token = str(secret_report.get("auto_test_token") or "")
+    if auto_secret_token and auto_secret_token not in raw_tokens:
+        raw_tokens.insert(0, auto_secret_token)
+    for entry in secret_report.get("secrets") or []:
+        if entry.get("auto_fillable") and len(raw_tokens) >= 8:
+            break
+
     return {
         "filename": filename or "uploaded_target.apk",
         "sha256": hashlib.sha256(apk_bytes).hexdigest(),
@@ -2030,21 +2052,42 @@ def _extract_apk_surface_raw(apk_bytes: bytes, filename: str = "") -> dict:
         "origins": origins[:3],
         "routes": sanitize_discovered_endpoints(routes[:30]),
         "endpoints": endpoints,
-        "raw_tokens": raw_tokens[:5],
+        "raw_tokens": raw_tokens[:8],
         "client_exposure": _apk_client_exposure(text),
+        "apk_extracted_secrets": (secret_report.get("secrets") or [])[:40],
+        "apk_secret_counts": secret_report.get("counts") or {"total": 0},
+        "apk_secret_members_scanned": secret_report.get("members_scanned") or 0,
+        "staging_urls": (secret_report.get("staging_urls") or [])[:10],
+        "miner_mutation_endpoints": (secret_report.get("mutation_endpoints") or [])[:15],
+        "auto_test_token": auto_secret_token,
+        "apk_secret_miner": "deep-apk-secret-miner-v6.4.0",
     }
 
 
 def extract_apk_api_surface(apk_bytes: bytes, filename: str = "") -> dict:
-    """Client-safe APK surface preview - raw token material is never returned."""
+    """Client-safe APK surface preview - only one selectable token is exposed."""
     raw = _extract_apk_surface_raw(apk_bytes, filename)
     tokens = raw.pop("raw_tokens", [])
-    raw["tokens_masked"] = [mask_token(t) for t in tokens]
-    raw["auto_token_available"] = bool(tokens)
+    auto_token = str(raw.pop("auto_test_token", "") or "")
+    if not auto_token and tokens:
+        auto_token = tokens[0]
+    # v6.4.0 - deep miner: every secret stays masked; only the selected
+    # auto-fill token is returned so the authorized client UI can fill it.
+    secrets = raw.get("apk_extracted_secrets") or []
+    raw["tokens_masked"] = [mask_token(t) for t in tokens][:8]
+    raw["auto_token_available"] = bool(auto_token or tokens)
+    raw["auto_test_token"] = auto_token
+    raw["auto_test_token_masked"] = mask_token(auto_token)
+    raw["apk_extracted_secrets"] = secrets[:40]
+    raw["secret_count"] = int((raw.get("apk_secret_counts") or {}).get("total") or 0)
     raw["next_step"] = (
-        "Token APK se auto-detect hui hai; tamper run me token field blank chhodo to server use khud use karega."
-        if tokens
-        else "APK me token nahi mila; test ID ka bearer token manually paste karo."
+        "Deep APK miner ne token/secret nikaale hain; `auto_test_token` se test token 1 tap me auto-fill hota hai."
+        if auto_token
+        else (
+            "APK me masked secrets mile hain; full value select karne ke liye Token Miner dobara chalao."
+            if secrets
+            else "APK me hardcoded token nahi mila; test ID ka bearer token paste ya Live VPN se capture karo."
+        )
     )
     return raw
 

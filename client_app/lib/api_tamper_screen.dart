@@ -61,6 +61,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   bool running = false;
   bool pdfLoading = false;
   bool extracting = false;
+  bool parsingRequest = false;
   String? errorMsg;
   Map<String, dynamic>? result;
 
@@ -73,6 +74,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   String apkName = '';
   String apkPath = '';
   String? apkTokenHint;
+  // v6.4.0 - in-memory miner candidates (raw values never serialized).
+  List<LocalApkSecret> apkSecrets = [];
   String scenarioType = 'full_capability_matrix';
   bool panelLoading = false;
   bool webReconLoading = false;
@@ -428,7 +431,9 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     FocusScope.of(context).unfocus();
     if (!_guardAuthorized()) return;
     final endpointsPool = <String>{...extractedEndpoints, ...liveApiRoutes}
-        .where((e) => e.trim().isNotEmpty)
+        .where((e) =>
+            e.trim().isNotEmpty &&
+            _isCleanRoute(e, targetUrl: targetCtrl.text.trim()))
         .take(60)
         .toList();
     var target = targetCtrl.text.trim();
@@ -800,6 +805,164 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     } catch (_) {}
   }
 
+  // v6.4.0 - compact executive status bar (title + Onion + recording badge).
+  Widget _topStatusBar() {
+    final onion = onionStatus ?? const <String, dynamic>{};
+    final torReady = onion['tor_ready'] == true || onion['auto_mode'] == true;
+    final transport = (onion['transport'] ?? 'tor-socks5-remote-dns-3hop').toString();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: kGlassSurface.withOpacity(0.75),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: kCyberCyan.withOpacity(0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.shield_rounded, color: kCyberCyan, size: 19),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'KavachScan Pro Max',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 14),
+                ),
+              ),
+              _pocChip('📸 Recording Allowed', kElectricEmerald),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _pocChip(
+                torReady ? '🧅 Onion 3-Hop Active' : '🧅 Onion Connecting…',
+                torReady ? kElectricEmerald : kAlertOrange,
+              ),
+              _pocChip(
+                transport.contains('3hop') ? '🔒 Remote DNS' : transport,
+                kCyberCyan,
+              ),
+              _pocChip('🛡️ FLAG_SECURE OFF', kElectricEmerald),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // v6.4.0 - Token-Hunter quick bar: VPN sniff, APK miner, cURL/HTTP parser.
+  Widget _hunterChip({
+    required String label,
+    required IconData icon,
+    required Color color,
+    required VoidCallback? onTap,
+    bool busy = false,
+  }) {
+    return ActionChip(
+      avatar: busy
+          ? const SizedBox(
+              width: 13,
+              height: 13,
+              child: CircularProgressIndicator(strokeWidth: 2, color: kCyberCyan),
+            )
+          : Icon(icon, size: 14, color: color),
+      label: Text(
+        label,
+        style: TextStyle(
+            color: color, fontSize: 10.5, fontWeight: FontWeight.w900),
+      ),
+      backgroundColor: color.withOpacity(0.10),
+      side: BorderSide(color: color.withOpacity(0.55)),
+      onPressed: onTap,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+    );
+  }
+
+  Widget _tokenHunterBar() {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        _hunterChip(
+          label: snifferRunning ? '📡 Live VPN: ON' : '📡 Live VPN Sniff',
+          icon: Icons.podcasts_rounded,
+          color: snifferRunning ? kAlertCrimson : kElectricEmerald,
+          busy: snifferStarting,
+          onTap: snifferStarting ? null : _toggleSniffer,
+        ),
+        _hunterChip(
+          label: extracting ? '🔑 Mining APK…' : '🔑 APK Token Miner',
+          icon: Icons.key_rounded,
+          color: kCyberCyan,
+          busy: extracting,
+          onTap: extracting ? null : _runApkTokenMiner,
+        ),
+        _hunterChip(
+          label: parsingRequest ? '📋 Parsing…' : '📋 Paste cURL / HTTP',
+          icon: Icons.content_paste_rounded,
+          color: kAlertOrange,
+          busy: parsingRequest,
+          onTap: parsingRequest ? null : _pasteCapturedRequest,
+        ),
+      ],
+    );
+  }
+
+  // v6.4.0 - masked APK secrets stay visible; tap fills the raw token in memory.
+  Widget _apkSecretChips() {
+    final candidates = apkSecrets
+        .where((s) => s.autoFillable && s.rawValue.isNotEmpty)
+        .take(8)
+        .toList();
+    if (candidates.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _label(hi
+            ? '🔑 APK me mile tokens (tap to auto-fill)'
+            : '🔑 Tokens found in APK (tap to auto-fill)'),
+        const SizedBox(height: 5),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final secret in candidates)
+              ActionChip(
+                avatar: const Icon(Icons.key_rounded,
+                    size: 13, color: kElectricEmerald),
+                label: Text(
+                  '${secret.label} ${secret.masked}',
+                  style: const TextStyle(
+                      color: kElectricEmerald,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w800),
+                ),
+                backgroundColor: kElectricEmerald.withOpacity(0.08),
+                side: BorderSide(color: kElectricEmerald.withOpacity(0.5)),
+                onPressed: () {
+                  setState(() {
+                    tokenCtrl.text = secret.rawValue;
+                    apkTokenHint = secret.masked;
+                  });
+                  _snack(hi
+                      ? '🔑 ${secret.label} token auto-fill ho gaya.'
+                      : '🔑 ${secret.label} token auto-filled.');
+                },
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
   // v6.2.0 - clean primary workflow: one tap runs all four stages.
   Widget _masterHeroCard() {
     final masterRaw = masterAuditResult;
@@ -828,14 +991,14 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                       fontSize: 16.5),
                 ),
               ),
-              _pocChip('v6.3.0', kElectricEmerald),
+              _pocChip('v6.4.0', kElectricEmerald),
             ],
           ),
           const SizedBox(height: 4),
           Text(
             hi
-                ? 'Do hi buttons: poora audit (Recon → Session/Routes → Threat Matrix → Zero-Payment Rs.0→Rs.500 Proof → 16-Check PoC Lab) aur Unified PDF. Sab results auto-sync honge.'
-                : 'Only two buttons: the complete audit (Recon → Session/Routes → Threat Matrix → Zero-Payment Rs.0→Rs.500 Proof → 16-Check PoC Lab) and the Unified PDF. All results auto-sync.',
+                ? 'Do hi buttons: poora audit (Recon → Session/Routes → Threat Matrix → Zero-Payment Rs.0→Rs.500 Proof → 16-Check PoC Lab) aur Unified PDF. Upar Token-Hunter bar se Live VPN token, APK miner ya cURL/HTTP paste — sab 1 tap.'
+                : 'Only two buttons: the complete audit (Recon → Session/Routes → Threat Matrix → Zero-Payment Rs.0→Rs.500 Proof → 16-Check PoC Lab) and the Unified PDF. The Token-Hunter bar above captures live VPN tokens, mines APKs or parses cURL/HTTP in 1 tap.',
             style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
           ),
           const SizedBox(height: 12),
@@ -861,6 +1024,15 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
             const SizedBox(height: 5),
             _pocChip('📡 Captured $liveTokenHint', kElectricEmerald),
           ],
+          const SizedBox(height: 10),
+          _label(hi ? '🎯 Token Hunter (1-tap capture)' : '🎯 Token Hunter (1-tap capture)'),
+          const SizedBox(height: 6),
+          _tokenHunterBar(),
+          if (apkSecrets.any((s) => s.autoFillable && s.rawValue.isNotEmpty)) ...[
+            const SizedBox(height: 8),
+            _apkSecretChips(),
+          ],
+          const SizedBox(height: 6),
           CheckboxListTile(
             value: authorized,
             onChanged: (v) => setState(() => authorized = v ?? false),
@@ -938,44 +1110,48 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                   style: const TextStyle(
                       color: Colors.white70, fontSize: 11.5, height: 1.35)),
             ],
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton.icon(
-                onPressed: pdfLoading ? null : _downloadMasterPdf,
-                icon: pdfLoading
-                    ? const SizedBox(
-                        width: 17,
-                        height: 17,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: kObsidianBg),
-                      )
-                    : const Icon(Icons.picture_as_pdf_rounded, size: 19),
-                label: Text(
-                  pdfLoading
-                      ? (hi ? 'Master PDF ban raha…' : 'Building master PDF…')
-                      : (hi
-                          ? '📄 Download Complete Master PoC PDF'
-                          : '📄 Download Complete Master PoC PDF'),
-                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kAlertOrange,
-                  foregroundColor: kObsidianBg,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                ),
+          ],
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: ElevatedButton.icon(
+              onPressed: (hasResult && !pdfLoading) ? _downloadMasterPdf : null,
+              icon: pdfLoading
+                  ? const SizedBox(
+                      width: 17,
+                      height: 17,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: kObsidianBg),
+                    )
+                  : const Icon(Icons.picture_as_pdf_rounded, size: 19),
+              label: Text(
+                pdfLoading
+                    ? (hi ? 'Master PDF ban raha…' : 'Building master PDF…')
+                    : (hi
+                        ? '📄 Download Complete Master PoC PDF'
+                        : '📄 Download Complete Master PoC PDF'),
+                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: kAlertOrange,
+                foregroundColor: kObsidianBg,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
               ),
             ),
-            const SizedBox(height: 5),
-            Text(
-              hi
-                  ? 'Executive Summary + Tamper PoC + Client Audit Matrix + 16-Check Lab + OWASP Matrix + Remediation Code — sab ek PDF me.'
-                  : 'Executive Summary + Tamper PoC + Client Audit Matrix + 16-Check Lab + OWASP Matrix + Remediation Code — all in one PDF.',
-              style: const TextStyle(color: Colors.white38, fontSize: 9.5, height: 1.3),
-            ),
-          ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            hasResult
+                ? (hi
+                    ? 'Executive Summary + Tamper PoC + Client Audit Matrix + 16-Check Lab + OWASP Matrix + Remediation Code — sab ek PDF me.'
+                    : 'Executive Summary + Tamper PoC + Client Audit Matrix + 16-Check Lab + OWASP Matrix + Remediation Code — all in one PDF.')
+                : (hi
+                    ? 'PDF button audit complete hone ke baad enable hota hai.'
+                    : 'The PDF button enables after the audit completes.'),
+            style: const TextStyle(color: Colors.white38, fontSize: 9.5, height: 1.3),
+          ),
         ],
       ),
     );
@@ -1138,14 +1314,14 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
         collapsedIconColor: kCyberCyan,
         leading: const Icon(Icons.tune_rounded, color: kCyberCyan),
         title: const Text(
-          '⚙️ Advanced Manual Tools (Individual Checks & Copilot)',
+          '⚙️ Advanced Manual Tools & Settings',
           style: TextStyle(
               color: Colors.white,
               fontWeight: FontWeight.w900,
               fontSize: 13.5),
         ),
         subtitle: const Text(
-          'Direct API/OTP Login • Client Audit Console • 16-Check Lab • Kavach-Copilot • Auto-Onion Status',
+          'Token Hunter • Direct API/OTP Login • Client Audit Console • 16-Check Lab • Kavach-Copilot • Auto-Onion Status',
           style: TextStyle(color: Colors.white54, fontSize: 10.5),
         ),
         children: [
@@ -1162,6 +1338,25 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
               style: OutlinedButton.styleFrom(
                 foregroundColor: kAlertOrange,
                 side: const BorderSide(color: kAlertOrange),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            height: 44,
+            child: OutlinedButton.icon(
+              onPressed: _openCaInstallHelper,
+              icon: const Icon(Icons.security_rounded, size: 17),
+              label: const Text(
+                '🔐 User CA Install Helper (HTTPS Header Capture)',
+                style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11.5),
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: kElectricEmerald,
+                side: const BorderSide(color: kElectricEmerald),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12)),
               ),
@@ -2405,16 +2600,27 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     final rankedBalance = (ranked?['suggested_balance_url'] ?? '').toString();
     final target = rankedTarget.isNotEmpty ? rankedTarget : local.transactionUrl;
     final balance = rankedBalance.isNotEmpty ? rankedBalance : local.balanceUrl;
+    final filterTarget = local.origins.isNotEmpty ? local.origins.first : target;
+    final cleanEndpoints = [
+      ...local.loginEndpoints,
+      ...local.endpoints,
+    ].where((e) => _isCleanRoute(e, targetUrl: filterTarget)).toSet().toList();
+    final token = local.autoTestToken.trim();
     setState(() {
-      discoveredOrigins = local.origins.toSet().toList();
-      extractedEndpoints = [
-        ...local.loginEndpoints,
-        ...local.endpoints,
-      ].toSet().toList();
+      discoveredOrigins = {
+        ...local.origins,
+        ...local.stagingUrls,
+      }.toList();
+      extractedEndpoints = cleanEndpoints;
       localExtractMs = local.elapsedMs;
       detectedLoginUrl = local.loginUrl;
+      apkSecrets = local.secrets;
       if (target.isNotEmpty) targetCtrl.text = target;
       if (balance.isNotEmpty) balanceCtrl.text = balance;
+      if (token.isNotEmpty) {
+        if (tokenCtrl.text.trim().isEmpty) tokenCtrl.text = token;
+        apkTokenHint = LocalApkExtraction.maskToken(token);
+      }
     });
   }
 
@@ -2438,6 +2644,10 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     final origins = (decoded['origins'] as List?) ?? const [];
     final endpoints = (decoded['endpoints'] as List?) ?? const [];
     final tokens = (decoded['tokens_masked'] as List?) ?? const [];
+    final staging = (decoded['staging_urls'] as List?) ?? const [];
+    final miner = (decoded['miner_mutation_endpoints'] as List?) ?? const [];
+    final autoToken = (decoded['auto_test_token'] ?? '').toString().trim();
+    final secretCount = (decoded['secret_count'] as num?)?.toInt() ?? 0;
     String? target;
     String? balance;
     for (final raw in endpoints) {
@@ -2460,13 +2670,330 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
         : (origins.isNotEmpty ? origins.first.toString() : null);
     final chosenTarget = target;
     final chosenBalance = balance;
+    final originList = [
+      ...origins.map((e) => e.toString()),
+      ...staging.map((e) => e.toString()),
+    ].toSet().toList();
+    final endpointList = [
+      ...endpoints.map((e) => e.toString()),
+      ...miner.map((e) => e.toString()),
+    ].where((e) => _isCleanRoute(e, targetUrl: originList.isNotEmpty ? originList.first : (chosenTarget ?? ''))).toSet().toList();
     setState(() {
-      discoveredOrigins = origins.map((e) => e.toString()).toSet().toList();
-      extractedEndpoints = endpoints.map((e) => e.toString()).toSet().toList();
+      discoveredOrigins = originList;
+      extractedEndpoints = endpointList;
       if (chosenTarget != null) targetCtrl.text = chosenTarget;
       if (chosenBalance != null) balanceCtrl.text = chosenBalance;
-      apkTokenHint = tokens.isNotEmpty ? tokens.first.toString() : null;
+      if (autoToken.isNotEmpty) {
+        if (tokenCtrl.text.trim().isEmpty) tokenCtrl.text = autoToken;
+        apkTokenHint = LocalApkExtraction.maskToken(autoToken);
+      } else if (tokens.isNotEmpty) {
+        apkTokenHint = tokens.first.toString();
+      }
+      if (secretCount > 0) {
+        _snack(
+          hi
+              ? '🔑 APK miner: $secretCount masked secret mile — token auto-fill ready.'
+              : '🔑 APK miner: $secretCount masked secrets found — token auto-fill ready.',
+        );
+      }
     });
+  }
+
+  // ---------------------------------------------------------------------
+  // v6.4.0 - Autonomous Token Hunter: APK miner + cURL/HTTP parser.
+  // ---------------------------------------------------------------------
+  Future<void> _runApkTokenMiner() async {
+    FocusScope.of(context).unfocus();
+    if (apkBytes == null) {
+      _snack(
+        hi
+            ? '📦 Pehle Advanced Tools me APK select karo — phir Token Miner dabao.'
+            : 'Pick an APK in Advanced Tools first, then tap Token Miner.',
+      );
+      await _pickInstalledApp();
+      if (apkBytes == null) return;
+    }
+    setState(() => extracting = true);
+    try {
+      final local = await LocalApkExtractor.extract(apkBytes!, filename: apkName);
+      _applyLocalExtraction(local, null);
+      var token = local.autoTestToken.trim();
+      var secretCount = local.secrets.length;
+      if (token.isEmpty && apkBytes!.length <= 8 * 1024 * 1024) {
+        // Small-APK backend fallback adds the deep Python miner's HMAC-salt,
+        // staging URL and secret ledger on top of the on-device pass.
+        try {
+          await _extractSurfaceFallback();
+          token = tokenCtrl.text.trim();
+        } catch (_) {
+          // Offline is fine: the on-device miner already ran.
+        }
+      }
+      if (!mounted) return;
+      final hasToken = token.isNotEmpty || tokenCtrl.text.trim().isNotEmpty;
+      _snack(
+        hasToken
+            ? (hi
+                ? '🔑 APK Token Miner: token auto-fill ho gaya (${LocalApkExtraction.maskToken(tokenCtrl.text.trim())}).'
+                : '🔑 APK Token Miner: token auto-filled (${LocalApkExtraction.maskToken(tokenCtrl.text.trim())}).')
+            : (secretCount > 0
+                ? (hi
+                    ? '🔑 APK miner: $secretCount masked secrets mile, lekin auto-fill token nahi.'
+                    : '🔑 APK miner: $secretCount masked secrets found, but no auto-fill token.')
+                : (hi
+                    ? '🔑 APK miner: hardcoded token nahi mila — Live VPN se capture karo.'
+                    : '🔑 APK miner: no hardcoded token found — capture it with Live VPN.')),
+        isError: !hasToken,
+      );
+    } catch (e) {
+      if (mounted) {
+        _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => extracting = false);
+    }
+  }
+
+  Future<void> _pasteCapturedRequest() async {
+    FocusScope.of(context).unfocus();
+    final controller = TextEditingController();
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: kMidnightNavy,
+        title: const Text(
+          '📋 Paste cURL / Raw HTTP / HAR',
+          style: TextStyle(
+              color: kCyberCyan, fontWeight: FontWeight.w900, fontSize: 15),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'PCAPdroid / HTTP Toolkit / Burp se raw request, ya browser DevTools se "Copy as cURL" paste karo. Parser URL, method, Bearer token, Cookie, custom headers aur JSON body auto-fill karega — request replay nahi hoti.',
+                style: TextStyle(color: Colors.white70, fontSize: 11, height: 1.35),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: controller,
+                minLines: 5,
+                maxLines: 10,
+                style: const TextStyle(
+                    color: Colors.white, fontSize: 11, fontFamily: 'monospace'),
+                decoration: InputDecoration(
+                  hintText:
+                      "curl -X POST 'https://api.client.com/v2/wallet/credit' \\\n  -H 'Authorization: Bearer eyJ...' \\\n  -d '{\"amount\":500}'",
+                  hintStyle: const TextStyle(color: Colors.white24, fontSize: 10),
+                  filled: true,
+                  fillColor: kGlassSurface,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.of(ctx).pop(controller.text),
+            icon: const Icon(Icons.bolt_rounded, size: 16),
+            label: const Text('Parse & Auto-Fill'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: kAlertOrange,
+              foregroundColor: kObsidianBg,
+            ),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (raw == null || raw.trim().isEmpty) return;
+    await _parseCapturedRequest(raw);
+  }
+
+  Future<void> _parseCapturedRequest(String raw) async {
+    setState(() => parsingRequest = true);
+    try {
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/utils/parse-captured-request'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'raw': raw, 'source': 'client_paste'}),
+          )
+          .timeout(const Duration(seconds: 30));
+      Map<String, dynamic>? parsed;
+      try {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          parsed = decoded;
+        } else if (decoded is Map) {
+          parsed = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+      if (res.statusCode >= 400) {
+        throw Exception(parsed?['detail']?.toString() ?? 'Parser HTTP ${res.statusCode}');
+      }
+      if (parsed == null) throw Exception('Invalid parser response');
+      _applyParsedRequest(parsed);
+      if (!mounted) return;
+      _snack(
+        hi
+            ? '📋 ${parsed['format_detected'] ?? 'request'} parse hua — URL + token auto-fill.'
+            : '📋 ${parsed['format_detected'] ?? 'request'} parsed — URL + token auto-filled.',
+      );
+    } catch (e) {
+      final fallback = _fallbackParseCapturedRequest(raw);
+      if (fallback != null && mounted) {
+        _applyParsedRequest(fallback);
+        _snack(
+          hi
+              ? 'Backend parser offline tha — local cURL parser se auto-fill hua.'
+              : 'Backend parser was offline — local cURL parser auto-filled it.',
+        );
+      } else if (mounted) {
+        _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => parsingRequest = false);
+    }
+  }
+
+  void _applyParsedRequest(Map<String, dynamic> parsed) {
+    final endpoint = (parsed['endpoint_url'] ?? '').toString().trim();
+    final base = (parsed['target_base_url'] ?? '').toString().trim();
+    final token = (parsed['auth_token'] ?? '').toString().trim();
+    final methodRaw = (parsed['method'] ?? '').toString().toUpperCase();
+    final body = parsed['body'];
+    setState(() {
+      if (endpoint.isNotEmpty) {
+        targetCtrl.text = endpoint;
+      } else if (base.isNotEmpty) {
+        targetCtrl.text = base;
+      }
+      if (token.isNotEmpty) {
+        tokenCtrl.text = token;
+        apkTokenHint = LocalApkExtraction.maskToken(token);
+      }
+      if (const ['POST', 'PUT', 'PATCH'].contains(methodRaw)) {
+        method = methodRaw;
+      }
+      if (body is Map || body is List) {
+        try {
+          payloadCtrl.text = const JsonEncoder.withIndent('  ').convert(body);
+        } catch (_) {}
+      }
+      if (base.isNotEmpty) {
+        discoveredOrigins = {
+          base,
+          ...discoveredOrigins,
+        }.take(12).toList();
+      }
+      if (endpoint.isNotEmpty) {
+        extractedEndpoints = {
+          endpoint,
+          ...extractedEndpoints,
+        }
+            .where((e) => _isCleanRoute(e, targetUrl: base.isNotEmpty ? base : endpoint))
+            .take(80)
+            .toList();
+      }
+    });
+  }
+
+  Map<String, dynamic>? _fallbackParseCapturedRequest(String raw) {
+    final urlMatch = RegExp(r'''https?://[^\s'"]+''').firstMatch(raw);
+    final url = urlMatch?.group(0)?.trim() ?? '';
+    if (url.isEmpty) return null;
+    final bearer = RegExp(
+      r'''(?i)bearer\s+([A-Za-z0-9._\-]{16,})''',
+    ).firstMatch(raw);
+    final jwt = RegExp(
+      r'eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{6,}',
+    ).firstMatch(raw);
+    final token = (bearer?.group(1) ?? jwt?.group(0) ?? '').trim();
+    final methodMatch =
+        RegExp(r'''(?:-X|--request)\s+([A-Za-z]+)''').firstMatch(raw);
+    final method = (methodMatch?.group(1) ?? 'POST').toUpperCase();
+    final dataMatch = RegExp(
+      r'''(?:-d|--data(?:-raw|-binary)?|--data-urlencode)\s+['"](.+?)['"]''',
+      dotAll: true,
+    ).firstMatch(raw);
+    Map<String, dynamic>? body;
+    if (dataMatch != null) {
+      try {
+        final decoded = jsonDecode(dataMatch.group(1) ?? '');
+        if (decoded is Map) body = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+    final uri = Uri.tryParse(url);
+    final base = uri == null ? '' : '${uri.scheme}://${uri.host}';
+    return {
+      'ok': true,
+      'format_detected': 'local_fallback',
+      'endpoint_url': url,
+      'target_base_url': base,
+      'method': method,
+      'auth_token': token,
+      'body': body ?? const <String, dynamic>{},
+    };
+  }
+
+  Future<void> _openCaInstallHelper() async {
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: kMidnightNavy,
+        title: const Text(
+          '🔐 User CA Install Helper',
+          style: TextStyle(
+              color: kElectricEmerald,
+              fontWeight: FontWeight.w900,
+              fontSize: 15),
+        ),
+        content: const Text(
+          'HTTPS header capture ke liye Android me user CA certificate install karna padta hai (non-pinned test apps only).\n\n'
+          '1. Certificate file ko Downloads me rakho.\n'
+          '2. Security → Encryption & credentials → Install a certificate → CA certificate.\n'
+          '3. Sirf apne authorized test device/app par use karo.\n\n'
+          'Neeche button security settings khol dega.',
+          style: TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            icon: const Icon(Icons.settings_rounded, size: 16),
+            label: const Text('Open Security Settings'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: kElectricEmerald,
+              foregroundColor: kObsidianBg,
+            ),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true) return;
+    final res = await LiveTrafficSniffer.instance.openCaInstallHelper();
+    if (!mounted) return;
+    _snack(
+      res['ok'] == true
+          ? (hi
+              ? '🔐 Security settings khuli — CA certificate install karo.'
+              : '🔐 Security settings opened — install the CA certificate.')
+          : (hi
+              ? 'Settings open nahi hui — manually Security → Install certificate kholo.'
+              : 'Could not open settings — open Security → Install certificate manually.'),
+      isError: res['ok'] != true,
+    );
   }
 
   Future<void> _installSelectedApk() async {
@@ -2633,6 +3160,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
         children: [
+          _topStatusBar(),
           _introCard(),
           const SizedBox(height: 14),
           _masterHeroCard(),
@@ -4169,8 +4697,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           const SizedBox(height: 6),
           Text(
             hi
-                ? 'Ek tap me poora authorized audit: recon, session/routes, threat matrix aur 16-check PoC lab. Advanced Tools me APK extract, manual tamper (₹10 → ₹500) aur Copilot sab intact hain.'
-                : 'One tap runs the complete authorized audit: recon, session/routes, threat matrix and the 16-check PoC lab. APK extraction, manual tamper (₹10 → ₹500) and Copilot stay intact in Advanced Tools.',
+                ? 'Ek tap me poora authorized audit: recon, session/routes, threat matrix, zero-payment proof aur 16-check PoC lab. v6.4.0 Token Hunter: Live VPN header sniffer, deep APK secret miner aur cURL/HTTP parser. Manual tools + Copilot Advanced Tools me intact hain.'
+                : 'One tap runs the complete authorized audit: recon, session/routes, threat matrix, zero-payment proof and the 16-check PoC lab. v6.4.0 Token Hunter adds a live VPN header sniffer, deep APK secret miner and cURL/HTTP parser. Manual tools + Copilot stay intact in Advanced Tools.',
             style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.35),
           ),
         ],

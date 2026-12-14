@@ -82,6 +82,7 @@ from scanner.api_tamper_verifier import (
     run_zero_payment_tamper_proof,
     sanitize_discovered_endpoints,
 )
+from scanner.captured_request_parser import parse_captured_request
 from scanner.deep_web_recon import run_deep_web_recon
 from scanner.direct_api_authenticator import (
     PRACTICAL_CHECK_TYPES,
@@ -149,7 +150,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "6.3.0"
+APP_VERSION = "6.4.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -844,6 +845,14 @@ class TestAccountTamperPayload(BaseModel):
 class RankExtractedUrlsPayload(BaseModel):
     urls: list[str] = []
     text: str = ""
+
+
+class ParseCapturedRequestPayload(BaseModel):
+    """v6.4.0 - pasted cURL / raw HTTP / HAR / JSON request parser."""
+
+    raw: str = ""
+    text: str = ""
+    source: str = "client_paste"
 
 
 class DiscoverAppEndpointsPayload(BaseModel):
@@ -1904,6 +1913,11 @@ async def app_live_config(request: Request):
             "live_traffic_sniffer": True,
             "endpoint_discovery": True,
             "one_click_full_audit": True,
+            "vpn_header_token_sniffer_v2": True,
+            "deep_apk_secret_miner": True,
+            "raw_request_curl_har_parser": True,
+            "executive_two_button_dashboard": True,
+            "stable_java_route_filter": True,
         },
         "dynamic_modules": [
             {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "5.2.0", "enabled": True},
@@ -1946,6 +1960,10 @@ async def app_live_config(request: Request):
             {"id": "two_button_clean_screen", "name": "Ultra-Clean 2-Button Main Screen", "version": "6.3.0", "enabled": True},
             {"id": "real_pdf_export", "name": "Guaranteed Real PDF Export (never .json)", "version": "6.3.0", "enabled": True},
             {"id": "sdk_java_route_filter", "name": "Third-Party SDK & Java Bytecode Symbol Route Filter", "version": "6.3.0", "enabled": True},
+            {"id": "vpn_header_token_sniffer_v2", "name": "In-App Local VPN + HTTP Header & Bearer Token Sniffer", "version": "6.4.0", "enabled": True},
+            {"id": "deep_apk_secret_miner", "name": "Deep APK JWT / Token / HMAC-Salt & Staging-URL Miner", "version": "6.4.0", "enabled": True},
+            {"id": "raw_request_curl_har_parser", "name": "1-Click cURL / Raw HTTP / HAR Request Parser", "version": "6.4.0", "enabled": True},
+            {"id": "executive_two_button_dashboard", "name": "Executive 2-Button Dashboard + Token-Hunter Quick Bar", "version": "6.4.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -3076,6 +3094,47 @@ async def apk_extract_endpoint(file: UploadFile = File(...)):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"APK extraction failed: {exc}")
     return {"ok": True, "static_analysis_only": True, **surface}
+
+
+@app.post("/api/utils/parse-captured-request")
+async def parse_captured_request_endpoint(
+    payload: ParseCapturedRequestPayload, request: Request
+):
+    """v6.4.0 - static cURL / raw HTTP / HAR / JSON -> audit config.
+
+    Never replays the pasted request. The token is masked in the audit trail and
+    the parsed endpoint is returned for the authorized 1-tap audit.
+    """
+    check_not_locked_down()
+    raw = (payload.raw or payload.text or "").strip()
+    if not raw:
+        raise HTTPException(
+            status_code=400,
+            detail="Paste a cURL command, raw HTTP request, HAR or JSON snippet.",
+        )
+    parsed = parse_captured_request(raw)
+    if not parsed.get("ok"):
+        raise HTTPException(
+            status_code=400,
+            detail=parsed.get("error")
+            or "Could not parse the captured request. Include a full URL and headers.",
+        )
+    _record_audit_trail(
+        event_type="captured_request_parse",
+        run_id=uuid.uuid4().hex,
+        endpoint=str(parsed.get("endpoint_path") or "")[:400],
+        method=str(parsed.get("method") or "")[:12],
+        target_url=str(parsed.get("endpoint_url") or "")[:400],
+        token_masked=str(parsed.get("auth_token_masked") or ""),
+        detail=(
+            f"format={parsed.get('format_detected')} "
+            f"source={str(payload.source or 'client_paste')[:40]} "
+            f"token_source={parsed.get('auth_token_source') or 'none'} "
+            f"static_parse_only=True executed=False"
+        ),
+        source_ip=_client_ip(request),
+    )
+    return parsed
 
 
 @app.post("/api/scan/rank-extracted-urls")

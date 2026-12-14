@@ -21,6 +21,9 @@ class CapturedTrafficEvent {
   final int? port;
   final String? sni;
   final String? token;
+  // v6.4.0 - custom signing headers captured from the request.
+  final String? deviceId;
+  final String? sign;
   final DateTime capturedAt;
 
   const CapturedTrafficEvent({
@@ -31,6 +34,8 @@ class CapturedTrafficEvent {
     this.port,
     this.sni,
     this.token,
+    this.deviceId,
+    this.sign,
     required this.capturedAt,
   });
 
@@ -47,6 +52,8 @@ class CapturedTrafficEvent {
       port: port,
       sni: (map['sni'] ?? '').toString(),
       token: (map['token'] ?? '').toString(),
+      deviceId: (map['device_id'] ?? '').toString(),
+      sign: (map['sign'] ?? '').toString(),
       capturedAt: DateTime.now(),
     );
   }
@@ -58,6 +65,8 @@ class CapturedTrafficEvent {
         'kind': kind,
         'port': port,
         'sni': sni,
+        'device_id': deviceId,
+        'sign': sign,
         'captured_at': capturedAt.toIso8601String(),
       };
 }
@@ -87,7 +96,10 @@ class LiveTrafficSniffer {
 
   static final LiveTrafficSniffer instance = LiveTrafficSniffer._();
 
+  // v6.4.0 - primary channel; the v5 channel stays registered as a fallback.
   static const MethodChannel _channel =
+      MethodChannel('com.kavachscan/traffic_sniffer');
+  static const MethodChannel _legacyChannel =
       MethodChannel('com.kavachscan.pro/traffic_sniffer');
 
   final StreamController<CapturedTrafficEvent> _events =
@@ -98,6 +110,7 @@ class LiveTrafficSniffer {
   bool _handlerInstalled = false;
   bool _running = false;
   Timer? _clipTimer;
+  Timer? _pollTimer;
   String _lastClip = '';
   final Set<String> _emittedTokens = <String>{};
 
@@ -116,25 +129,40 @@ class LiveTrafficSniffer {
     caseSensitive: false,
   );
 
+  Future<dynamic> _handleNativeCall(MethodCall call) async {
+    if (call.method == 'onTrafficEvent' || call.method == 'onVpnTraffic') {
+      final raw = call.arguments;
+      if (raw is Map) {
+        final event = CapturedTrafficEvent.fromMap(raw);
+        if (event.host.isNotEmpty || event.url.isNotEmpty) {
+          _events.add(event);
+        }
+        final token = (event.token ?? '').trim();
+        if (token.isNotEmpty) {
+          _emitToken(token, 'traffic', event.url);
+        }
+      }
+    } else if (call.method == 'onSessionToken') {
+      final raw = call.arguments;
+      if (raw is Map) {
+        final token = (raw['token'] ?? '').toString().trim();
+        if (token.isNotEmpty) {
+          _emitToken(
+            token,
+            (raw['source'] ?? 'traffic').toString(),
+            (raw['endpoint'] ?? '').toString(),
+          );
+        }
+      }
+    }
+    return null;
+  }
+
   void _installHandler() {
     if (_handlerInstalled) return;
     _handlerInstalled = true;
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onTrafficEvent') {
-        final raw = call.arguments;
-        if (raw is Map) {
-          final event = CapturedTrafficEvent.fromMap(raw);
-          if (event.host.isNotEmpty || event.url.isNotEmpty) {
-            _events.add(event);
-          }
-          final token = (event.token ?? '').trim();
-          if (token.isNotEmpty) {
-            _emitToken(token, 'traffic', event.url);
-          }
-        }
-      }
-      return null;
-    });
+    _channel.setMethodCallHandler(_handleNativeCall);
+    _legacyChannel.setMethodCallHandler(_handleNativeCall);
   }
 
   Future<Map<String, dynamic>> start({bool watchClipboard = true}) async {
@@ -142,16 +170,39 @@ class LiveTrafficSniffer {
     if (!Platform.isAndroid) {
       return {'ok': false, 'error': 'Android-only feature'};
     }
+    final methods = <String>['startVpnSniffer', 'startSniffer'];
+    for (final method in methods) {
+      try {
+        final res = await _channel.invokeMethod<dynamic>(method);
+        final map = res is Map ? Map<dynamic, dynamic>.from(res) : const {};
+        final needsConsent = map['needsConsent'] == true;
+        _running = map['running'] == true;
+        if (_running || needsConsent) {
+          if (watchClipboard) startClipboardWatch();
+          startTokenPolling();
+        }
+        return {
+          'ok': _running || needsConsent,
+          'running': _running,
+          'needsConsent': needsConsent,
+          'result': map,
+        };
+      } on MissingPluginException {
+        continue;
+      } catch (e) {
+        return {'ok': false, 'error': e.toString().replaceAll('Exception: ', '')};
+      }
+    }
+    // v5 channel fallback for an older installed native build.
     try {
-      final res = await _channel.invokeMethod<dynamic>('startSniffer');
+      final res = await _legacyChannel.invokeMethod<dynamic>('startSniffer');
       final map = res is Map ? Map<dynamic, dynamic>.from(res) : const {};
       _running = map['running'] == true || map['ok'] == true;
-      if (watchClipboard) startClipboardWatch();
-      return {
-        'ok': _running,
-        'running': _running,
-        'result': map,
-      };
+      if (_running) {
+        if (watchClipboard) startClipboardWatch();
+        startTokenPolling();
+      }
+      return {'ok': _running, 'running': _running, 'result': map};
     } on MissingPluginException {
       return {'ok': false, 'error': 'Native traffic sniffer not available in this build'};
     } catch (e) {
@@ -161,21 +212,84 @@ class LiveTrafficSniffer {
 
   Future<Map<String, dynamic>> stop() async {
     stopClipboardWatch();
+    stopTokenPolling();
     if (!Platform.isAndroid) {
       _running = false;
       return {'ok': false, 'error': 'Android-only feature'};
     }
-    try {
-      await _channel.invokeMethod<dynamic>('stopSniffer');
-      _running = false;
-      return {'ok': true, 'running': false};
-    } on MissingPluginException {
-      _running = false;
-      return {'ok': false, 'error': 'Native traffic sniffer not available in this build'};
-    } catch (e) {
-      _running = false;
-      return {'ok': false, 'error': e.toString().replaceAll('Exception: ', '')};
+    for (final channel in const [_channel, _legacyChannel]) {
+      for (final method in const ['stopVpnSniffer', 'stopSniffer']) {
+        try {
+          await channel.invokeMethod<dynamic>(method);
+          _running = false;
+          return {'ok': true, 'running': false};
+        } on MissingPluginException {
+          continue;
+        } catch (e) {
+          _running = false;
+          return {'ok': false, 'error': e.toString().replaceAll('Exception: ', '')};
+        }
+      }
     }
+    _running = false;
+    return {'ok': false, 'error': 'Native traffic sniffer not available in this build'};
+  }
+
+  /// Polls the native bridge for header-derived tokens / events that were
+  /// captured while the Flutter engine was paused in the background.
+  Future<void> pollCapturedTokens() async {
+    if (!Platform.isAndroid) return;
+    for (final channel in const [_channel, _legacyChannel]) {
+      try {
+        final res = await channel.invokeMethod<dynamic>('pollCapturedTokens');
+        if (res is List) {
+          for (final raw in res) {
+            if (raw is! Map) continue;
+            final token = (raw['token'] ?? '').toString().trim();
+            if (token.isEmpty) continue;
+            _emitToken(
+              token,
+              (raw['source'] ?? 'vpn').toString(),
+              (raw['endpoint'] ?? '').toString(),
+            );
+          }
+          return;
+        }
+      } on MissingPluginException {
+        continue;
+      } catch (_) {
+        continue;
+      }
+    }
+  }
+
+  void startTokenPolling() {
+    _pollTimer ??= Timer.periodic(const Duration(seconds: 4), (_) {
+      pollCapturedTokens();
+    });
+  }
+
+  void stopTokenPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  Future<Map<String, dynamic>> openCaInstallHelper() async {
+    if (!Platform.isAndroid) {
+      return {'ok': false, 'error': 'Android-only feature'};
+    }
+    for (final channel in const [_channel, _legacyChannel]) {
+      try {
+        final res = await channel.invokeMethod<dynamic>('openCaInstallSettings');
+        final map = res is Map ? Map<dynamic, dynamic>.from(res) : const {};
+        return {'ok': map['ok'] == true || map['opened'] == true, 'result': map};
+      } on MissingPluginException {
+        continue;
+      } catch (e) {
+        return {'ok': false, 'error': e.toString().replaceAll('Exception: ', '')};
+      }
+    }
+    return {'ok': false, 'error': 'CA settings helper unavailable in this build'};
   }
 
   /// Polls the clipboard every 3 seconds for a copied session/bearer token.
@@ -256,6 +370,7 @@ class LiveTrafficSniffer {
 
   void dispose() {
     stopClipboardWatch();
+    stopTokenPolling();
     _running = false;
   }
 }

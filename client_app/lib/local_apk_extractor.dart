@@ -3,6 +3,40 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 
+/// v6.4.0 - one masked secret discovered inside an APK.
+class LocalApkSecret {
+  final String kind;
+  final String label;
+  final String masked;
+  final String source;
+  final String confidence;
+  final bool autoFillable;
+  final int length;
+  /// Raw value kept in memory only for 1-tap auto-fill; never serialized.
+  final String rawValue;
+
+  const LocalApkSecret({
+    required this.kind,
+    required this.label,
+    required this.masked,
+    required this.source,
+    this.confidence = 'high',
+    this.autoFillable = false,
+    required this.length,
+    this.rawValue = '',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'kind': kind,
+        'label': label,
+        'masked': masked,
+        'source': source,
+        'confidence': confidence,
+        'auto_fillable': autoFillable,
+        'length': length,
+      };
+}
+
 /// v4.9.4 - instant on-device APK / DEX / JS / assets URL extractor.
 ///
 /// Parses the APK ZIP locally (no 41 MB upload), pulls printable strings from
@@ -21,6 +55,11 @@ class LocalApkExtraction {
   final String loginUrl;
   final int elapsedMs;
   final int scannedEntries;
+  // v6.4.0 - deep secret / token miner results (all values masked).
+  final List<LocalApkSecret> secrets;
+  final String autoTestToken;
+  final List<String> stagingUrls;
+  final List<String> mutationPaths;
 
   const LocalApkExtraction({
     required this.urls,
@@ -35,9 +74,14 @@ class LocalApkExtraction {
     required this.loginUrl,
     required this.elapsedMs,
     required this.scannedEntries,
+    this.secrets = const [],
+    this.autoTestToken = '',
+    this.stagingUrls = const [],
+    this.mutationPaths = const [],
   });
 
   bool get hasUrls => urls.isNotEmpty || endpoints.isNotEmpty;
+  bool get hasSecrets => secrets.isNotEmpty || autoTestToken.isNotEmpty;
 
   static const empty = LocalApkExtraction(
     urls: [],
@@ -52,6 +96,10 @@ class LocalApkExtraction {
     loginUrl: '',
     elapsedMs: 0,
     scannedEntries: 0,
+    secrets: [],
+    autoTestToken: '',
+    stagingUrls: [],
+    mutationPaths: [],
   );
 
   Map<String, dynamic> toJson() => {
@@ -67,8 +115,22 @@ class LocalApkExtraction {
         'suggested_login_url': loginUrl,
         'elapsed_ms': elapsedMs,
         'scanned_entries': scannedEntries,
-        'extractor': 'on-device-dart',
+        'secrets': secrets.map((s) => s.toJson()).toList(),
+        'secret_count': secrets.length,
+        'auto_test_token_masked': maskToken(autoTestToken),
+        'staging_urls': stagingUrls,
+        'mutation_paths': mutationPaths,
+        'extractor': 'on-device-dart-v6.4.0',
       };
+
+  static String maskToken(String token) {
+    final value = token.trim();
+    if (value.isEmpty) return '';
+    if (value.length <= 12) {
+      return '${value.substring(0, 2)}••••';
+    }
+    return '${value.substring(0, 6)}••••••${value.substring(value.length - 4)}';
+  }
 }
 
 class LocalApkExtractor {
@@ -182,6 +244,90 @@ class LocalApkExtractor {
     r'''|(?:^|\n)(/[A-Za-z0-9][A-Za-z0-9._~/?=&%\-]{2,140})(?=\n|$)''',
     multiLine: true,
   );
+
+  // v6.4.0 - deep APK secret miner patterns (mirrors the backend miner).
+  static final _jwtRegex = RegExp(
+    r'eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{6,}',
+  );
+  static final _bearerRegex = RegExp(
+    r'\bBearer\s+([A-Za-z0-9._~+/\-]{16,400}=*)',
+    caseSensitive: false,
+  );
+  static final _secretAssignRegex = RegExp(
+    r'''(api[_-]?key|access[_-]?token|auth[_-]?token|id[_-]?token|refresh[_-]?token|bearer[_-]?token|token|client[_-]?secret|secret[_-]?key|hmac[_-]?salt|hmac[_-]?key|sign[_-]?key|signing[_-]?key|app[_-]?secret|private[_-]?key)\s*[:=]\s*["']([A-Za-z0-9+/=._~:\-]{12,400})["']''',
+    caseSensitive: false,
+  );
+  static final _stagingHostRegex = RegExp(
+    r'(?:^|[./\s"])((?:staging|stage|stg|dev|uat|qa|sandbox|preprod|test)[.-][A-Za-z0-9.-]{3,80})',
+    caseSensitive: false,
+  );
+
+  static const _secretPlaceholders = [
+    'your_', 'your-', 'example', 'placeholder', 'sample', 'dummy', 'xxxx',
+    'insert_', 'changeme', 'todo', 'test_token', 'null', 'true', 'false',
+    'firebase', 'googleapis', 'gstatic', 'androidx', 'kotlin', 'flutter',
+  ];
+
+  static bool _plausibleSecret(String raw) {
+    final value = raw.trim();
+    if (value.length < 12 || value.length > 400) return false;
+    final low = value.toLowerCase();
+    if (low.startsWith('http://') ||
+        low.startsWith('https://') ||
+        low.startsWith('bearer ')) {
+      return false;
+    }
+    if (_secretPlaceholders.any(low.contains)) return false;
+    if (_jwtRegex.hasMatch(value)) return true;
+    if (low.startsWith('rzp_live_') ||
+        low.startsWith('rzp_test_') ||
+        low.startsWith('sk_live_') ||
+        low.startsWith('aiza') ||
+        low.startsWith('ghp_') ||
+        low.startsWith('xoxb-')) {
+      return true;
+    }
+    final hasDigit = RegExp(r'\d').hasMatch(value);
+    final mixedCase = RegExp(r'[a-z]').hasMatch(value) &&
+        RegExp(r'[A-Z]').hasMatch(value);
+    return hasDigit &&
+        (mixedCase ||
+            value.contains('.') ||
+            value.contains('_') ||
+            value.contains('-'));
+  }
+
+  static String _secretLabel(String kind) {
+    const labels = <String, String>{
+      'jwt': 'JWT',
+      'bearer': 'Bearer token',
+      'access_token': 'Access token',
+      'auth_token': 'Auth token',
+      'id_token': 'ID token',
+      'refresh_token': 'Refresh token',
+      'token': 'API token',
+      'api_key': 'API key',
+      'hmac_salt': 'HMAC signing salt',
+      'hmac_key': 'HMAC signing key',
+      'sign_key': 'Request signing key',
+      'signing_key': 'Request signing key',
+      'client_secret': 'Client secret',
+      'secret_key': 'Secret key',
+      'app_secret': 'App secret',
+      'private_key': 'Private key',
+    };
+    return labels[kind] ?? kind.replaceAll('_', ' ');
+  }
+
+  static const _autoFillKinds = [
+    'jwt',
+    'bearer',
+    'access_token',
+    'auth_token',
+    'id_token',
+    'refresh_token',
+    'token',
+  ];
 
   static const _ignoreExtensions = [
     '.dtd', '.xsd', '.xsl', '.xslt', '.svg', '.ttf', '.otf', '.png', '.jpg',
@@ -305,6 +451,9 @@ class LocalApkExtractor {
     final watch = Stopwatch()..start();
     final found = <String>{};
     final routes = <String>{};
+    final secretMap = <String, LocalApkSecret>{};
+    final staging = <String>{};
+    final mutation = <String>{};
     var scanned = 0;
     var processedBytes = 0;
     const maxProcessedBytes = 44 * 1024 * 1024;
@@ -356,8 +505,91 @@ class LocalApkExtractor {
         routes.add(route);
         if (routes.length >= 140) break;
       }
+      // v6.4.0 - deep APK secret / JWT / HMAC-salt miner.
+      for (final match in _jwtRegex.allMatches(text)) {
+        final value = match.group(0) ?? '';
+        if (!_plausibleSecret(value)) continue;
+        secretMap.putIfAbsent(
+          'jwt:$value',
+          () => LocalApkSecret(
+            kind: 'jwt',
+            label: _secretLabel('jwt'),
+            masked: LocalApkExtraction.maskToken(value),
+            source: file.name,
+            length: value.length,
+            autoFillable: true,
+            rawValue: value,
+          ),
+        );
+      }
+      for (final match in _bearerRegex.allMatches(text)) {
+        final value = (match.group(1) ?? '').trim();
+        if (!_plausibleSecret(value)) continue;
+        secretMap.putIfAbsent(
+          'bearer:$value',
+          () => LocalApkSecret(
+            kind: 'bearer',
+            label: _secretLabel('bearer'),
+            masked: LocalApkExtraction.maskToken(value),
+            source: file.name,
+            length: value.length,
+            autoFillable: true,
+            rawValue: value,
+          ),
+        );
+      }
+      for (final match in _secretAssignRegex.allMatches(text)) {
+        final kindRaw = (match.group(1) ?? '').toLowerCase();
+        final value = (match.group(2) ?? '').trim();
+        if (!_plausibleSecret(value)) continue;
+        final kind = kindRaw.replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+        final autoFill = _autoFillKinds.contains(kind);
+        secretMap.putIfAbsent(
+          '$kind:$value',
+          () => LocalApkSecret(
+            kind: kind,
+            label: _secretLabel(kind),
+            masked: LocalApkExtraction.maskToken(value),
+            source: file.name,
+            length: value.length,
+            autoFillable: autoFill,
+            rawValue: value,
+          ),
+        );
+        if (secretMap.length >= 80) break;
+      }
+      for (final match in _stagingHostRegex.allMatches(text)) {
+        final host = (match.group(1) ?? '').trim();
+        if (host.length < 6) continue;
+        staging.add('https://$host');
+        if (staging.length >= 12) break;
+      }
+      for (final match in _routeRegex.allMatches(text)) {
+        final route = (match.group(1) ?? match.group(2) ?? '').trim();
+        if (route.isEmpty) continue;
+        final low = route.toLowerCase();
+        if (RegExp(r'wallet|withdraw|balance|deposit|claim|bonus|payment|payout|checkout|order|credit|topup|recharge')
+            .hasMatch(low)) {
+          mutation.add(route.split('?').first);
+          if (mutation.length >= 20) break;
+        }
+      }
       if (found.length >= 400) break;
     }
+
+    final secrets = secretMap.values.toList();
+    String autoTestToken = '';
+    for (final kind in _autoFillKinds) {
+      for (final entry in secretMap.entries) {
+        if (!entry.key.startsWith('$kind:')) continue;
+        autoTestToken = entry.key.substring(kind.length + 1);
+        break;
+      }
+      if (autoTestToken.isNotEmpty) break;
+    }
+
+    // v6.4.0 - merge deep-miner mutation routes into the callable pool.
+    routes.addAll(mutation);
 
     final urls = found.toList()
       ..sort((a, b) {
@@ -380,6 +612,14 @@ class LocalApkExtractor {
           '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
       if (!origins.contains(origin)) origins.add(origin);
       if (origins.length >= 12) break;
+    }
+    // v6.4.0 - staging / QA hosts found by the deep miner become selectable.
+    for (final stagingUrl in staging) {
+      final uri = Uri.tryParse(stagingUrl);
+      if (uri == null || uri.host.isEmpty) continue;
+      final origin =
+          '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
+      if (!origins.contains(origin) && origins.length < 12) origins.add(origin);
     }
 
     // Combine each discovered root origin with the relative routes found in
@@ -453,6 +693,10 @@ class LocalApkExtractor {
       loginUrl: loginUrl,
       elapsedMs: watch.elapsedMilliseconds,
       scannedEntries: scanned,
+      secrets: secrets,
+      autoTestToken: autoTestToken,
+      stagingUrls: staging.toList(),
+      mutationPaths: mutation.toList(),
     );
   }
 }
