@@ -95,6 +95,13 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   Map<String, dynamic>? practicalChains;
   bool practicalRunningAll = false;
 
+  // v5.8.0 - Client Audit & Threat-Model Console.
+  bool clientAuditRunning = false;
+  bool clientAuditPdfLoading = false;
+  String? clientAuditError;
+  Map<String, dynamic>? clientAuditResult;
+  final Set<String> clientAuditExpanded = <String>{};
+
   // v5.5.0 - Kavach-Copilot Hinglish AI + voice.
   final copilotCtrl = TextEditingController();
   final KavachVoiceService _voice = KavachVoiceService();
@@ -1683,6 +1690,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           const SizedBox(height: 14),
           _copilotCard(),
           const SizedBox(height: 14),
+          _clientAuditConsoleCard(),
+          const SizedBox(height: 14),
           _practicalLabCard(),
           const SizedBox(height: 14),
           SizedBox(
@@ -1896,6 +1905,516 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                   ),
                 ],
               ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  // v5.8.0 - Client Audit & Threat-Model Console (adversarial verification).
+  Map<String, dynamic> get _clientAuditMatrix {
+    final raw = clientAuditResult?['client_audit_console_matrix'];
+    return raw is Map<String, dynamic> ? raw : const <String, dynamic>{};
+  }
+
+  Future<void> _runClientAudit() async {
+    FocusScope.of(context).unfocus();
+    if (!_guardAuthorized()) return;
+    final target = targetCtrl.text.trim();
+    if (target.isEmpty) {
+      setState(() => clientAuditError =
+          hi ? 'Pehle Target URL dalein.' : 'Enter the Target URL first.');
+      return;
+    }
+    setState(() {
+      clientAuditRunning = true;
+      clientAuditError = null;
+    });
+    try {
+      final endpoints = <String>{
+        ...extractedEndpoints,
+        ...liveApiRoutes,
+      }.where((e) => e.trim().isNotEmpty).take(24).toList();
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/scan/access-control-audit'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'target_base_url': target,
+              'test_token': tokenCtrl.text.trim(),
+              'discovered_endpoints': endpoints,
+              'user_mobile': '9876543210',
+              'authorized_test_account': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 180));
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(_serverDetail(decoded, res.statusCode));
+      }
+      if (!mounted) return;
+      setState(() {
+        clientAuditResult =
+            decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => clientAuditError = e.toString().replaceAll('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => clientAuditRunning = false);
+    }
+  }
+
+  String _auditRemediationText(Map item) {
+    final rem = item['remediation'] is Map ? item['remediation'] as Map : const {};
+    final buffer = StringBuffer();
+    final title = (rem['title_en'] ?? '').toString();
+    if (title.isNotEmpty) buffer.writeln('# Fix: $title');
+    for (final lang in const ['python', 'node', 'java']) {
+      final code = (rem[lang] ?? '').toString();
+      if (code.isNotEmpty) {
+        buffer.writeln('\n# ---- ${lang.toUpperCase()} ----');
+        buffer.writeln(code);
+      }
+    }
+    return buffer.toString().trim();
+  }
+
+  void _copyRemediation(Map item) {
+    final text = _auditRemediationText(item);
+    if (text.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: text));
+    showKavachSnack(context, hi ? 'Remediation code copy ho gaya' : 'Remediation code copied');
+  }
+
+  Future<void> _downloadClientAuditPdf() async {
+    final result = clientAuditResult;
+    if (result == null) return;
+    final matrix = _clientAuditMatrix;
+    final items = ((matrix['items'] as List?) ?? const []);
+    final summary = (matrix['summary'] as Map?) ?? const {};
+    final scorecard = (result['executive_scorecard'] as Map?) ?? const {};
+    final findings = <Map<String, dynamic>>[];
+    for (final raw in items) {
+      if (raw is! Map || raw['status'] != 'NEEDS_REMEDIATION') continue;
+      final rem = raw['remediation'] is Map ? raw['remediation'] as Map : const {};
+      final checks = ((raw['checks'] as List?) ?? const [])
+          .where((c) => c is Map && c['status'] == 'NEEDS_REMEDIATION')
+          .map((c) => (c as Map)['title_en']?.toString() ?? '')
+          .where((e) => e.isNotEmpty)
+          .join(', ');
+      findings.add({
+        'title_en': '${raw['risk_category'] ?? 'Access Control'} · ${raw['method']} ${raw['path']}',
+        'title_hi': '${rem['title_hi'] ?? raw['risk_category'] ?? ''}',
+        'category': raw['risk_category'] ?? 'Access Control',
+        'severity': raw['risk_level'] ?? 'High',
+        'exact_location':
+            '${raw['method']} ${raw['endpoint']} (HTTP ${raw['http_status']})',
+        'description_en': 'Flagged checks: $checks',
+        'remediation_en': rem['explain_en'] ?? '',
+        'remediation_code': rem['python'] ?? '',
+        'fix_code': rem['python'] ?? '',
+      });
+    }
+    setState(() => clientAuditPdfLoading = true);
+    try {
+      final riskScore = (scorecard['risk_score'] as num?)?.toInt() ?? 0;
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/report/pdf-direct'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'target_name': targetCtrl.text.trim(),
+              'security_score': (100 - riskScore).clamp(0, 100),
+              'summary': {
+                'critical': findings.length,
+                'high': 0,
+                'medium': 0,
+                'pass': summary['protected'] ?? 0,
+                'info': summary['not_applicable'] ?? 0,
+              },
+              'findings': findings,
+              'ai_summary': {
+                'headline_en': scorecard['headline_en'] ?? '',
+                'headline_hi': scorecard['headline_hi'] ?? '',
+                'business_impact_en': scorecard['business_impact_en'] ?? '',
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 90));
+      if (res.statusCode != 200) {
+        throw Exception('PDF HTTP ${res.statusCode}');
+      }
+      final dir = await getTemporaryDirectory();
+      final path =
+          '${dir.path}/kavachscan-client-audit-${DateTime.now().millisecondsSinceEpoch}.pdf';
+      await File(path).writeAsBytes(res.bodyBytes);
+      await OpenFilex.open(path);
+    } catch (e) {
+      if (!mounted) return;
+      showKavachSnack(context, e.toString().replaceAll('Exception: ', ''), isError: true);
+    } finally {
+      if (mounted) setState(() => clientAuditPdfLoading = false);
+    }
+  }
+
+  Widget _clientAuditConsoleCard() {
+    final result = clientAuditResult;
+    final matrix = _clientAuditMatrix;
+    final items = ((matrix['items'] as List?) ?? const []);
+    final summary = (matrix['summary'] as Map?) ?? const {};
+    final scorecard = (result?['executive_scorecard'] as Map?) ?? const {};
+    final posture = (scorecard['posture'] ?? 'NOT RUN').toString();
+    final riskScore = (scorecard['risk_score'] as num?)?.toInt() ?? 0;
+    final postureColor = posture == 'STRONG'
+        ? kElectricEmerald
+        : (posture == 'MODERATE' ? kAlertOrange : kAlertCrimson);
+
+    return FrostedGlassCard(
+      borderColor: kElectricEmerald.withOpacity(0.6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  hi
+                      ? '🛡️ Client Audit & Threat-Model Console'
+                      : '🛡️ Client Audit & Threat-Model Console',
+                  style: const TextStyle(
+                      color: kElectricEmerald,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 14.5),
+                ),
+              ),
+              _pocChip(posture, postureColor),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            hi
+                ? 'Discovered endpoints ko live non-destructive probes se verify karo: schema, JWT/session, state machine, cache/proxy trust aur IDOR/privilege. Har NEEDS FIX row ke saath exact server-side fix copy karo.'
+                : 'Verify discovered endpoints with live non-destructive probes: schema, JWT/session, state machine, cache/proxy trust and IDOR/privilege. Copy the exact server-side fix for every NEEDS FIX row.',
+            style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: clientAuditRunning ? null : _runClientAudit,
+                  icon: clientAuditRunning
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: kObsidianBg),
+                        )
+                      : const Icon(Icons.play_circle_fill_rounded, size: 17),
+                  label: Text(
+                    clientAuditRunning
+                        ? (hi ? 'Verification chal rahi hai…' : 'Verifying…')
+                        : (hi ? '▶ Run Live Verification' : '▶ Run Live Verification'),
+                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kElectricEmerald,
+                    foregroundColor: kObsidianBg,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 40,
+                child: OutlinedButton.icon(
+                  onPressed: (clientAuditResult == null || clientAuditPdfLoading)
+                      ? null
+                      : _downloadClientAuditPdf,
+                  icon: clientAuditPdfLoading
+                      ? const SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: kElectricEmerald),
+                        )
+                      : const Icon(Icons.picture_as_pdf_rounded, size: 16),
+                  label: const Text('PoC PDF', style: TextStyle(fontSize: 11)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: kElectricEmerald,
+                    side: BorderSide(color: kElectricEmerald.withOpacity(0.6)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (clientAuditError != null) ...[
+            const SizedBox(height: 8),
+            Text(clientAuditError!,
+                style: const TextStyle(color: kAlertCrimson, fontSize: 11.5)),
+          ],
+          if (result != null) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                _pocChip('Endpoints ${summary['total_endpoints'] ?? 0}', kCyberCyan),
+                _pocChip('Protected ${summary['protected'] ?? 0}', kElectricEmerald),
+                _pocChip('Needs Fix ${summary['needs_remediation'] ?? 0}',
+                    kAlertCrimson),
+                _pocChip('Risk $riskScore/100', postureColor),
+              ],
+            ),
+            if ((scorecard['headline_en'] ?? '').toString().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                (hi ? (scorecard['headline_hi'] ?? scorecard['headline_en'])
+                        : (scorecard['headline_en'] ?? scorecard['headline_hi']))
+                    .toString(),
+                style: const TextStyle(
+                    color: Colors.white70, fontSize: 11, height: 1.35),
+              ),
+            ],
+            const SizedBox(height: 10),
+            if (items.isEmpty)
+              Text(
+                hi ? 'Matrix empty hai — dobara run karein.' : 'Matrix is empty — run again.',
+                style: const TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+            ...items.map((raw) {
+              if (raw is! Map) return const SizedBox.shrink();
+              final item = Map<String, dynamic>.from(raw);
+              final status = (item['status'] ?? 'NOT_APPLICABLE').toString();
+              final isFix = status == 'NEEDS_REMEDIATION';
+              final isNa = status == 'NOT_APPLICABLE';
+              final color = isFix
+                  ? kAlertCrimson
+                  : (isNa ? Colors.white38 : kElectricEmerald);
+              final key = '${item['method']} ${item['path']}';
+              final expanded = clientAuditExpanded.contains(key);
+              final checks = ((item['checks'] as List?) ?? const []);
+              final rem = item['remediation'] is Map
+                  ? item['remediation'] as Map
+                  : const {};
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: kObsidianBg.withOpacity(0.55),
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: color.withOpacity(isFix ? 0.5 : 0.28)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    InkWell(
+                      onTap: () {
+                        setState(() {
+                          if (expanded) {
+                            clientAuditExpanded.remove(key);
+                          } else {
+                            clientAuditExpanded.add(key);
+                          }
+                        });
+                      },
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              _pocChip(
+                                  isFix
+                                      ? 'NEEDS FIX'
+                                      : (isNa ? 'N/A' : 'PROTECTED'),
+                                  color),
+                              const SizedBox(width: 6),
+                              _pocChip((item['method'] ?? 'GET').toString(), kCyberCyan),
+                              const Spacer(),
+                              Text(
+                                'HTTP ${item['http_status'] ?? 0}',
+                                style: const TextStyle(
+                                    color: Colors.white54,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(
+                                expanded
+                                    ? Icons.keyboard_arrow_up_rounded
+                                    : Icons.keyboard_arrow_down_rounded,
+                                color: Colors.white38,
+                                size: 17,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            (item['path'] ?? item['endpoint'] ?? '').toString(),
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${item['risk_category'] ?? ''} · baseline HTTP ${item['baseline_http_status'] ?? 0} → verify HTTP ${item['http_status'] ?? 0}',
+                            style: const TextStyle(
+                                color: Colors.white54, fontSize: 9.5, height: 1.3),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (expanded) ...[
+                      const SizedBox(height: 7),
+                      ...checks.map((rawCheck) {
+                        if (rawCheck is! Map) return const SizedBox.shrink();
+                        final check = Map<String, dynamic>.from(rawCheck);
+                        final cStatus = (check['status'] ?? '').toString();
+                        final cColor = cStatus == 'NEEDS_REMEDIATION'
+                            ? kAlertCrimson
+                            : (cStatus == 'PROTECTED'
+                                ? kElectricEmerald
+                                : Colors.white38);
+                        final detail = (hi
+                                ? (check['detail_hi'] ?? check['detail_en'])
+                                : (check['detail_en'] ?? check['detail_hi']))
+                            .toString();
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 5),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.circle, size: 6, color: cColor),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${check['title_en'] ?? check['check'] ?? ''} · ${cStatus == 'NEEDS_REMEDIATION' ? 'NEEDS FIX' : cStatus}',
+                                      style: TextStyle(
+                                          color: cColor,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800),
+                                    ),
+                                    Text(detail,
+                                        style: const TextStyle(
+                                            color: Colors.white54,
+                                            fontSize: 9.5,
+                                            height: 1.3)),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                      if (isFix && rem.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: kAlertCrimson.withOpacity(0.08),
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(
+                                color: kAlertCrimson.withOpacity(0.32)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '📋 ${rem['title_en'] ?? 'Server-side fix'}',
+                                style: const TextStyle(
+                                    color: kAlertOrange,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 10.5),
+                              ),
+                              const SizedBox(height: 5),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(7),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacity(0.45),
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: SelectableText(
+                                  _auditRemediationText(item),
+                                  style: const TextStyle(
+                                      color: kElectricEmerald,
+                                      fontSize: 8.5,
+                                      height: 1.25,
+                                      fontFamily: 'monospace'),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton.icon(
+                                  onPressed: () => _copyRemediation(item),
+                                  icon: const Icon(Icons.copy_rounded, size: 14),
+                                  label: const Text('Copy Remediation Code',
+                                      style: TextStyle(fontSize: 10.5)),
+                                  style: TextButton.styleFrom(
+                                      foregroundColor: kElectricEmerald),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
+              );
+            }),
+            if (result['coverage_by_category'] is Map) ...[
+              const SizedBox(height: 6),
+              Text(
+                hi ? '📊 Live Coverage Telemetry' : '📊 Live Coverage Telemetry',
+                style: const TextStyle(
+                    color: kCyberCyan,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 11),
+              ),
+              const SizedBox(height: 3),
+              ...(result['coverage_by_category'] as Map).entries.map((entry) {
+                final bucket = entry.value is Map ? entry.value as Map : const {};
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Text(
+                    '• ${entry.key}: ${bucket['protected'] ?? 0} protected · ${bucket['needs_remediation'] ?? 0} needs fix',
+                    style: const TextStyle(
+                        color: Colors.white54, fontSize: 9.3, height: 1.3),
+                  ),
+                );
+              }),
+            ],
+            if (((matrix['priority_actions'] as List?) ?? const []).isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                hi ? '⚡ Priority Remediation' : '⚡ Priority Remediation',
+                style: const TextStyle(
+                    color: kAlertOrange,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 11),
+              ),
+              const SizedBox(height: 4),
+              ...((matrix['priority_actions'] as List?) ?? const []).take(4).map((raw) {
+                if (raw is! Map) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Text(
+                    '• ${raw['method']} ${raw['endpoint']} → ${raw['fix_title_en'] ?? raw['risk_category'] ?? ''}',
+                    style: const TextStyle(
+                        color: Colors.white60, fontSize: 9.5, height: 1.3),
+                  ),
+                );
+              }),
             ],
           ],
         ],

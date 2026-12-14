@@ -92,6 +92,7 @@ from scanner.direct_api_authenticator import (
     synthesize_attack_chains,
 )
 from scanner.app_capture_suite import discover_app_endpoints
+from scanner.access_control_auditor import run_access_control_audit
 from scanner.kavach_copilot import copilot_advise, quick_chips as copilot_quick_chips
 from scanner.ai_key_vault import (
     add_key as vault_add_key,
@@ -137,7 +138,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "5.5.0"
+APP_VERSION = "5.8.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -1024,6 +1025,16 @@ class ChatCopilotPayload(BaseModel):
     user_email: str = ""
 
 
+class AccessControlAuditPayload(BaseModel):
+    """v5.8.0 - non-destructive adversarial threat-modeling verification suite."""
+
+    target_base_url: str = ""
+    test_token: str = ""
+    discovered_endpoints: list = []
+    user_mobile: str = "9876543210"
+    authorized_test_account: bool = False
+
+
 class CopilotAdvisePayload(BaseModel):
     question: str = ""
     target_url: str = ""
@@ -1725,6 +1736,8 @@ async def app_live_config(request: Request):
             {"id": "advanced_1850_checks", "name": "1,850+ Structured Red-Team Check Catalog", "version": "5.5.0", "enabled": True},
             {"id": "kavach_copilot", "name": "Kavach-Copilot Hinglish AI + Voice Advisor", "version": "5.5.0", "enabled": True},
             {"id": "attack_chain_synth", "name": "Attack-Chain Synthesizer (Modules A-F)", "version": "5.5.0", "enabled": True},
+            {"id": "access_control_auditor", "name": "Adversarial Threat-Modeling & Client Audit Console", "version": "5.8.0", "enabled": True},
+            {"id": "client_audit_console_matrix", "name": "Client Audit Console Matrix + 1-Tap Remediation Drawer", "version": "5.8.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -4733,6 +4746,48 @@ async def ai_security_advisor(payload: AiAdvisorPayload):
         "advice": advice,
         "reply": res["reply"],
     }
+
+
+@app.post("/api/scan/access-control-audit")
+async def access_control_audit_endpoint(payload: AccessControlAuditPayload, request: Request):
+    """v5.8.0 - Client Audit & Threat-Model Console verification suite."""
+    check_not_locked_down()
+    if payload.authorized_test_account is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized_test_account=true confirmation is required",
+        )
+    if not (payload.target_base_url or "").strip():
+        raise HTTPException(status_code=400, detail="target_base_url is required")
+    check_and_increment_quota(payload.user_mobile)
+    try:
+        result = await run_access_control_audit(
+            target_base_url=(payload.target_base_url or "").strip(),
+            test_token=(payload.test_token or "").strip(),
+            discovered_endpoints=payload.discovered_endpoints or [],
+            authorized_test_account=True,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Access-control audit failed: {str(exc)[:240]}")
+    summary = result.get("summary") or {}
+    _record_audit_trail(
+        event_type="access_control_audit",
+        run_id=uuid.uuid4().hex,
+        endpoint=(payload.target_base_url or "")[:220],
+        method="POST",
+        target_url=(payload.target_base_url or "")[:220],
+        token_masked=mask_token(payload.test_token),
+        detail=(
+            f"endpoints={summary.get('total_endpoints')} "
+            f"needs_remediation={summary.get('needs_remediation')} "
+            f"protected={summary.get('protected')} "
+            f"posture={((result.get('executive_scorecard') or {}).get('posture'))}"
+        ),
+        source_ip=_client_ip(request),
+    )
+    return result
 
 
 @app.post("/api/ai/copilot-advise")
