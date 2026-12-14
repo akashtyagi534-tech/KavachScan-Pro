@@ -94,6 +94,14 @@ from scanner.direct_api_authenticator import (
 )
 from scanner.app_capture_suite import discover_app_endpoints
 from scanner.access_control_auditor import run_access_control_audit
+from scanner.onion_privacy_router import (
+    get_onion_status,
+    onion_health_snapshot,
+    rotate_now as rotate_onion_circuit,
+    set_onion_enabled,
+    start_onion_background_loop,
+    stop_onion_background_loop,
+)
 from scanner.kavach_copilot import copilot_advise, quick_chips as copilot_quick_chips
 from scanner.ai_key_vault import (
     add_key as vault_add_key,
@@ -139,7 +147,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "5.9.0"
+APP_VERSION = "6.0.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -1653,7 +1661,84 @@ def health():
         "version": APP_VERSION,
         "tools_available": len(TOOLS_CATALOG),
         "checks_available": get_total_checks(),
+        "onion": onion_health_snapshot(),
         "timestamp": datetime.utcnow().isoformat(),
+    }
+
+
+@app.get("/api/privacy/onion-status")
+def onion_status():
+    """Read-only live stealth status; all routing is automatic by default."""
+    return {"ok": True, **get_onion_status()}
+
+
+@app.post("/api/privacy/onion-rotate")
+async def onion_rotate(request: Request, pin: str = Query("")):
+    """Optional manual override: force an immediate NEWNYM rotation."""
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
+    result = await rotate_onion_circuit("manual")
+    _record_audit_trail(
+        event_type="onion_manual_rotate",
+        run_id=uuid.uuid4().hex,
+        endpoint="/api/privacy/onion-rotate",
+        method="POST",
+        detail=(
+            f"ok={result.get('ok')} rotation={result.get('rotation_count')} "
+            f"error={(result.get('error') or '')[:180]}"
+        ),
+        source_ip=_client_ip(request),
+    )
+    return {"ok": bool(result.get("ok")), **get_onion_status(), "rotation": result}
+
+
+@app.post("/api/privacy/onion-toggle")
+def onion_toggle(request: Request, enabled: bool = Query(True), pin: str = Query("")):
+    """Optional manual override; autonomous always-on mode remains the default."""
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
+    status = set_onion_enabled(enabled)
+    _record_audit_trail(
+        event_type="onion_manual_toggle",
+        run_id=uuid.uuid4().hex,
+        endpoint="/api/privacy/onion-toggle",
+        method="POST",
+        detail=f"enabled={bool(enabled)} auto_mode={status.get('auto_mode')}",
+        source_ip=_client_ip(request),
+    )
+    return {"ok": True, **status}
+
+
+@app.get("/api/admin/audit-trail")
+def admin_audit_trail(
+    request: Request,
+    pin: str = Query(""),
+    limit: int = Query(100, ge=1, le=500),
+):
+    """v6.0.0 - PIN-gated read-only view of the authorized-PoC audit trail.
+
+    Tokens are masked at write time, so this endpoint can verify logging
+    without ever exposing a live credential.
+    """
+    verify_admin_pin(_extract_admin_pin(request, pin), _client_ip(request))
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            """SELECT id, run_id, event_type, endpoint, method, target_url,
+                      token_masked, detail, source_ip, created_at
+               FROM audit_trail ORDER BY id DESC LIMIT ?""",
+            (int(limit),),
+        ).fetchall()
+        total = int(conn.execute("SELECT COUNT(*) FROM audit_trail").fetchone()[0])
+        by_type = conn.execute(
+            "SELECT event_type, COUNT(*) AS n FROM audit_trail GROUP BY event_type"
+        ).fetchall()
+    finally:
+        conn.close()
+    return {
+        "ok": True,
+        "count": total,
+        "event_types": {r["event_type"]: int(r["n"]) for r in by_type},
+        "events": [dict(r) for r in rows],
+        "tokens_masked": True,
     }
 
 
@@ -1757,6 +1842,11 @@ async def app_live_config(request: Request):
             {"id": "smart_otp_route_discovery", "name": "Smart OTP/Login Route Auto-Discovery (Extracted APK Routes First)", "version": "5.9.0", "enabled": True},
             {"id": "guest_device_session_grabber", "name": "Guest / Device-ID Session Token Grabber", "version": "5.9.0", "enabled": True},
             {"id": "auth_route_diagnostics", "name": "Per-Route HTTP + Signature Diagnostic Hints", "version": "5.9.0", "enabled": True},
+            {"id": "onion_stealth_router", "name": "100% Automatic Onion (Tor 3-Hop) Stealth Router", "version": "6.0.0", "enabled": True},
+            {"id": "auto_circuit_rotation", "name": "Autonomous 45s Circuit Rotation + 403/429 Trigger", "version": "6.0.0", "enabled": True},
+            {"id": "zero_trace_scrubber", "name": "Zero-Trace Header Scrubber & Browser UA Rotation", "version": "6.0.0", "enabled": True},
+            {"id": "app_self_armor", "name": "App Self-Armor (Anti-Hook / Signature Integrity / FLAG_SECURE)", "version": "6.0.0", "enabled": True},
+            {"id": "obfuscated_release_build", "name": "Obfuscated Release Build with Debug-Info Split", "version": "6.0.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -3980,6 +4070,17 @@ async def _stop_watchtower_loop():
     task = getattr(app.state, "watchtower_task", None)
     if task is not None:
         task.cancel()
+
+
+@app.on_event("startup")
+async def _start_onion_stealth_router():
+    """v6.0.0 - zero-touch Tor circuit rotation daemon; never blocks health."""
+    start_onion_background_loop()
+
+
+@app.on_event("shutdown")
+async def _stop_onion_stealth_router():
+    stop_onion_background_loop()
 
 
 @app.post("/api/watchtower/add")

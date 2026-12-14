@@ -90,6 +90,9 @@ def is_public_target(target_url: str) -> tuple[bool, str, str]:
             return False, "", "Invalid hostname"
         if host.lower() in ("localhost", "localhost.localdomain") or host.endswith(".internal"):
             return False, host, "Internal/localhost addresses are blocked for security"
+        # v6.0.0 - native Tor .onion targets are public only via the onion network.
+        if host.lower().endswith(".onion"):
+            return True, "onion-network", ""
         infos = socket.getaddrinfo(host, None)
         resolved_ip = infos[0][4][0] if infos else ""
         for info in infos:

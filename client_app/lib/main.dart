@@ -23,12 +23,24 @@ import 'hacker_eye_screens.dart';
 import 'in_app_updater.dart';
 import 'one_click_agent_screen.dart';
 import 'poc_recon_lab_screen.dart';
+import 'self_hardening_guard.dart';
 import 'theme.dart';
 import 'tools_catalog.dart';
 import 'ultra_widgets.dart';
 import 'voice_service.dart';
 
-void main() => runApp(const KavachScanClientApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // v6.0.0 - automatic self-armor: no user setup, never blocks launch.
+  try {
+    await SelfHardeningGuard.instance
+        .evaluate()
+        .timeout(const Duration(seconds: 3));
+  } catch (_) {}
+  SelfHardeningGuard.instance.startAutoMonitor();
+  unawaited(SelfHardeningGuard.instance.enableSecureScreen());
+  runApp(const KavachScanClientApp());
+}
 
 class KavachScanClientApp extends StatefulWidget {
   const KavachScanClientApp({super.key});

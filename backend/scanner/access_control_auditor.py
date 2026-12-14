@@ -21,6 +21,7 @@ import time
 from urllib.parse import urlparse
 
 import httpx
+from scanner.onion_privacy_router import create_stealthed_async_client
 
 from scanner.api_tamper_verifier import (
     MAX_PROBE_BODY,
@@ -1315,7 +1316,7 @@ async def run_access_control_audit(
     started = time.perf_counter()
     sem = asyncio.Semaphore(MAX_PROBE_CONCURRENCY)
     timeout = httpx.Timeout(PROBE_TIMEOUT, connect=6.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+    async with create_stealthed_async_client(timeout=timeout, follow_redirects=False) as client:
         results = await asyncio.gather(
             *(_audit_endpoint(client, endpoint, token, sem) for endpoint in endpoints)
         )

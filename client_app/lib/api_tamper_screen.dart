@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'test_id_session_grabber.dart';
 import 'local_apk_extractor.dart';
 import 'live_traffic_sniffer.dart';
+import 'self_hardening_guard.dart';
 import 'theme.dart';
 import 'voice_service.dart';
 
@@ -130,6 +131,11 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   StreamSubscription<CapturedTrafficEvent>? _trafficSub;
   StreamSubscription<CapturedSessionToken>? _tokenSub;
 
+  // v6.0.0 - fully automatic Onion stealth + self-armor status.
+  Map<String, dynamic>? onionStatus;
+  String? onionStatusError;
+  Timer? _onionTimer;
+
   bool get hi => widget.isHindi;
 
   @override
@@ -159,10 +165,24 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     _trafficSub = _sniffer.events.listen(_onTrafficEvent);
     _tokenSub = _sniffer.tokens.listen(_onCapturedToken);
     snifferRunning = _sniffer.isRunning;
+    // v6.0.0 - automatic self-armor + passive Onion status (zero user setup).
+    SelfHardeningGuard.instance.addListener(_onSelfArmorUpdate);
+    SelfHardeningGuard.instance.registerWipeCallback(_wipeSensitiveState);
+    unawaited(SelfHardeningGuard.instance.evaluate());
+    unawaited(SelfHardeningGuard.instance.enableSecureScreen());
+    _loadOnionStatus();
+    _onionTimer = Timer.periodic(
+      const Duration(seconds: 45),
+      (_) => _loadOnionStatus(),
+    );
   }
 
   @override
   void dispose() {
+    _onionTimer?.cancel();
+    _onionTimer = null;
+    SelfHardeningGuard.instance.removeListener(_onSelfArmorUpdate);
+    SelfHardeningGuard.instance.unregisterWipeCallback(_wipeSensitiveState);
     _trafficSub?.cancel();
     _tokenSub?.cancel();
     _sniffer.stop();
@@ -368,7 +388,153 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   // ---------------------------------------------------------------------
   // v5.2.0 - Direct In-App API / OTP Login (no external app needed)
   // ---------------------------------------------------------------------
+  // v6.0.0 - automatic Onion stealth status + self-armor reaction.
+  Future<void> _loadOnionStatus() async {
+    try {
+      final res = await http
+          .get(Uri.parse('${widget.apiBase}/api/privacy/onion-status'))
+          .timeout(const Duration(seconds: 20));
+      final decoded = jsonDecode(res.body);
+      if (!mounted) return;
+      if (res.statusCode >= 400) {
+        setState(() => onionStatusError = _serverDetail(decoded, res.statusCode));
+        return;
+      }
+      setState(() {
+        onionStatus = decoded is Map<String, dynamic> ? decoded : null;
+        onionStatusError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => onionStatusError = e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  void _onSelfArmorUpdate() {
+    if (!mounted) return;
+    if (SelfHardeningGuard.instance.isTampered) {
+      _wipeSensitiveState();
+    }
+    setState(() {});
+  }
+
+  void _wipeSensitiveState() {
+    try {
+      tokenCtrl.clear();
+      passwordCtrl.clear();
+      otpCtrl.clear();
+      deviceIdCtrl.clear();
+      directLoginResult = null;
+      clientAuditResult = null;
+      copilotResult = null;
+      webReconResult = null;
+      practicalChecks.clear();
+      liveTokenHint = null;
+      capturedEndpointHint = null;
+    } catch (_) {}
+  }
+
+  Widget _onionStealthCard() {
+    return AnimatedBuilder(
+      animation: SelfHardeningGuard.instance,
+      builder: (context, _) {
+        final armor = SelfHardeningGuard.instance.report;
+        final onion = onionStatus ?? const <String, dynamic>{};
+        final ready = onion['tor_ready'] == true;
+        final rotation = onion['auto_rotate_seconds'] ?? 45;
+        final countdown = onion['rotation_countdown_seconds'] ?? rotation;
+        final exitIp = (onion['exit_ip'] ?? '').toString();
+        final country = (onion['exit_country'] ?? '').toString();
+        final rotations = onion['rotation_count'] ?? 0;
+        final zeroTrace = onion['zero_trace_headers'] == true;
+        final activeColor = ready ? kElectricEmerald : kCyberCyan;
+        return FrostedGlassCard(
+          borderColor: activeColor.withOpacity(0.5),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                ready
+                    ? '🧅 Auto-Onion 3-Hop: ACTIVE (Rotating Every ${rotation}s)'
+                    : '🧅 Auto-Onion Stealth: ARMED (Direct Fallback While Tor Bootstraps)',
+                style: TextStyle(
+                    color: activeColor,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 13.5),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                hi
+                    ? 'Zero manual setup — har probe 3-hop Tor circuit, auto IP rotation aur zero-trace headers ke saath chalti hai.'
+                    : 'Zero manual setup — every probe uses the 3-hop Tor circuit, automatic IP rotation and zero-trace headers.',
+                style: const TextStyle(
+                    color: Colors.white70, fontSize: 11, height: 1.35),
+              ),
+              const SizedBox(height: 9),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _pocChip('Zero-Trace: ${zeroTrace ? 'ON' : 'OFF'}',
+                      zeroTrace ? kElectricEmerald : kAlertOrange),
+                  _pocChip(
+                      'Exit ${exitIp.isEmpty ? 'rotating…' : exitIp}${country.isEmpty ? '' : ' • $country'}',
+                      kCyberCyan),
+                  _pocChip('Rotations $rotations • Next ${countdown}s',
+                      Colors.white54),
+                  _pocChip('3-Hop • Remote DNS', Colors.white54),
+                  _pocChip(
+                      '🛡️ Self-Armor ${armor.verdict} ${armor.integrityScore}/100',
+                      armor.tampered ? kAlertCrimson : kElectricEmerald),
+                  _pocChip(
+                      'Obfuscated APK: ${armor.buildMode == 'release' ? 'VERIFIED' : 'DEBUG'}',
+                      armor.buildMode == 'release'
+                          ? kElectricEmerald
+                          : kAlertOrange),
+                  _pocChip(
+                      'FLAG_SECURE: ${armor.secureScreenEnabled ? 'ON' : 'AUTO'}',
+                      armor.secureScreenEnabled
+                          ? kElectricEmerald
+                          : kCyberCyan),
+                ],
+              ),
+              if (armor.details.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                ...armor.details.take(3).map((d) => Text(
+                      '• $d',
+                      style: TextStyle(
+                          color: armor.tampered ? kAlertCrimson : Colors.white54,
+                          fontSize: 9.5,
+                          height: 1.3),
+                    )),
+              ],
+              if (onionStatusError != null) ...[
+                const SizedBox(height: 5),
+                Text(
+                  hi
+                      ? 'Status sync fallback: ${onionStatusError!}'
+                      : 'Status sync fallback: ${onionStatusError!}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white38, fontSize: 9.5),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   bool _guardAuthorized() {
+    unawaited(SelfHardeningGuard.instance.evaluate());
+    if (SelfHardeningGuard.instance.isTampered) {
+      _wipeSensitiveState();
+      setState(() => errorMsg = hi
+          ? 'Self-Armor alert: tampering detect hui — tokens wipe kar diye gaye.'
+          : 'Self-Armor alert: tampering detected — tokens were wiped.');
+      return false;
+    }
     if (authorized) return true;
     setState(() => errorMsg = hi
         ? 'Pehle confirm karein ki yeh aapka authorized test ID hai.'
@@ -1711,6 +1877,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
         children: [
           _introCard(),
+          const SizedBox(height: 14),
+          _onionStealthCard(),
           const SizedBox(height: 14),
           _inputCard(),
           const SizedBox(height: 14),

@@ -258,7 +258,9 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.provider.OpenableColumns
+          import android.os.Debug
           import android.util.Base64
+          import android.view.WindowManager
           import androidx.core.content.FileProvider
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
@@ -267,12 +269,14 @@ jobs:
           import java.io.File
           import java.io.FileInputStream
           import java.io.FileOutputStream
+          import java.security.MessageDigest
 
           class MainActivity: FlutterActivity() {
               private val CHANNEL = "com.kavachscan/shared_file"
               private val INSTALLED_APPS_CHANNEL = "com.kavachscan/installed_apps"
               private val UPDATER_CHANNEL = "com.kavachscan/updater"
               private val TRAFFIC_CHANNEL = "com.kavachscan.pro/traffic_sniffer"
+              private val SELF_ARMOR_CHANNEL = "com.kavachscan/self_armor"
               private val VPN_CONSENT_REQUEST = 7109
               private var pendingPath: String? = null
               private var methodChannel: MethodChannel? = null
@@ -280,6 +284,8 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  // v6.0.0 - automatic screen-capture/recording protection.
+                  window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                   handleIncomingIntent(intent)
               }
 
@@ -394,6 +400,34 @@ jobs:
                           else -> result.notImplemented()
                       }
                   }
+
+                  // v6.0.0 - automatic anti-hook / signature / FLAG_SECURE armor.
+                  val armorChannel = MethodChannel(
+                      flutterEngine.dartExecutor.binaryMessenger,
+                      SELF_ARMOR_CHANNEL
+                  )
+                  armorChannel.setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "isDebuggerAttached" -> {
+                              val debuggable =
+                                  (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                              result.success(Debug.isDebuggerConnected() || debuggable)
+                          }
+                          "hasHookArtifacts" -> result.success(hasHookArtifacts())
+                          "getSignatureSha256" -> result.success(signatureSha256())
+                          "setSecureFlag" -> {
+                              runOnUiThread {
+                                  try {
+                                      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                                      result.success(true)
+                                  } catch (_: Exception) {
+                                      result.success(false)
+                                  }
+                              }
+                          }
+                          else -> result.notImplemented()
+                      }
+                  }
               }
 
               override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -409,6 +443,65 @@ jobs:
                   }
                   KavachSnifferBridge.isRunning = false
                   super.onDestroy()
+              }
+
+              private fun signatureSha256(): String {
+                  return try {
+                      val pm = packageManager
+                      val pkg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                          pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                      } else {
+                          @Suppress("DEPRECATION")
+                          pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+                      }
+                      val signature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                          pkg.signingInfo?.apkContentsSigners?.firstOrNull()
+                      } else {
+                          @Suppress("DEPRECATION")
+                          pkg.signatures?.firstOrNull()
+                      } ?: return ""
+                      val digest = MessageDigest.getInstance("SHA-256")
+                      digest.digest(signature.toByteArray()).joinToString("") {
+                          (it.toInt() and 0xFF).toString(16).padStart(2, '0').uppercase()
+                      }
+                  } catch (_: Exception) {
+                      ""
+                  }
+              }
+
+              private fun hasHookArtifacts(): Boolean {
+                  val paths = listOf(
+                      "/system/bin/frida-server",
+                      "/system/xbin/frida-server",
+                      "/data/local/tmp/frida-server",
+                      "/data/local/tmp/re.frida.server",
+                      "/sbin/magisk",
+                      "/system/xbin/magisk",
+                      "/system/bin/magisk",
+                      "/system/app/Superuser.apk",
+                      "/system/xbin/su",
+                      "/system/bin/su",
+                      "/su/bin/su"
+                  )
+                  for (path in paths) {
+                      try {
+                          if (File(path).exists()) return true
+                      } catch (_: Exception) {
+                      }
+                  }
+                  val markers = listOf(
+                      "frida", "xposed", "substrate", "magisk", "riru", "zygisk", "lsposed"
+                  )
+                  for (path in listOf(
+                      "/proc/self/maps", "/proc/self/status", "/proc/self/cmdline"
+                  )) {
+                      try {
+                          val text = File(path).readText().lowercase()
+                          if (markers.any { text.contains(it) }) return true
+                      } catch (_: Exception) {
+                      }
+                  }
+                  return false
               }
 
               private fun startKavachSniffer() {
@@ -899,7 +992,7 @@ jobs:
           flutter pub get
           for attempt in 1 2 3; do
             echo "Client APK build attempt $attempt..."
-            if flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons; then
+            if flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons --obfuscate --split-debug-info=build/debug-info; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -1141,7 +1234,7 @@ jobs:
           flutter pub get
           for attempt in 1 2 3; do
             echo "Admin APK build attempt $attempt..."
-            if flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons; then
+            if flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons --obfuscate --split-debug-info=build/debug-info; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then

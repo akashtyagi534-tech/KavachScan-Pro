@@ -25,6 +25,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 import httpx
+from scanner.onion_privacy_router import create_stealthed_async_client
 
 from scanner.auth_session_intel import (
     build_auth_playbook,
@@ -1222,7 +1223,7 @@ async def direct_api_send_otp(
     if len(_digits(phone)) < 6:
         raise ValueError("A valid authorized test phone number is required")
     timeout = httpx.Timeout(14.0, connect=6.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+    async with create_stealthed_async_client(timeout=timeout, follow_redirects=False) as client:
         return await _send_otp_core(
             client, target, phone, _clean_token(auth_token),
             extracted_routes=extracted_routes,
@@ -1506,7 +1507,7 @@ async def direct_api_login(
     if mode != "guest" and len(_digits(phone)) < 6:
         raise ValueError("A valid authorized test phone number is required")
     timeout = httpx.Timeout(18.0, connect=6.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+    async with create_stealthed_async_client(timeout=timeout, follow_redirects=False) as client:
         if mode == "guest":
             login = await _guest_login_core(
                 client,
@@ -2879,7 +2880,7 @@ async def run_practical_check(
         if len(_digits(test_phone)) < 6:
             raise ValueError("A valid authorized test phone number is required for OTP checks")
     timeout = httpx.Timeout(18.0, connect=6.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+    async with create_stealthed_async_client(timeout=timeout, follow_redirects=False) as client:
         if check == "wallet_amount_tamper":
             return await _wallet_check(
                 client, target, balance_check_url, token,
@@ -3157,7 +3158,7 @@ async def build_practical_lab_from_tamper(
         if target_ok:
             timeout = httpx.Timeout(14.0, connect=6.0)
             try:
-                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+                async with create_stealthed_async_client(timeout=timeout, follow_redirects=False) as client:
                     send = await _send_otp_core(client, target_url, test_phone, token)
                     checks.append(
                         _check_result(

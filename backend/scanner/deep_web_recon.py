@@ -20,6 +20,7 @@ import secrets
 from urllib.parse import quote, urljoin, urlparse
 
 import httpx
+from scanner.onion_privacy_router import create_stealthed_async_client
 
 from scanner.secrets_engine import mask_secret
 from scanner.unified_chain_audit import AUTO_EXTRACT_IGNORE_SUFFIXES
@@ -212,7 +213,7 @@ async def run_deep_web_recon(
     idor_engine: dict = {"tested": False, "vulnerable": False, "detail": "secondary_test_token not provided"}
 
     timeout = httpx.Timeout(8.0, connect=5.0)
-    async with httpx.AsyncClient(timeout=timeout, verify=True) as client:
+    async with create_stealthed_async_client(timeout=timeout, verify=True) as client:
         home = await _fetch(client, target, headers=auth_headers)
         html = home.text[:2_000_000] if home is not None and home.status_code == 200 else ""
 

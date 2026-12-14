@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import httpx
+from scanner.onion_privacy_router import create_stealthed_async_client
 
 from scanner.one_click_agent import AI_ENDPOINT, AI_MODELS, _extract_json_object
 from scanner.unified_chain_audit import (
@@ -564,7 +565,7 @@ async def ai_tamper_proof(
     for mdl in models:
         for key in keys[:2]:
             try:
-                async with httpx.AsyncClient(timeout=16.0) as client:
+                async with create_stealthed_async_client(timeout=16.0) as client:
                     resp = await client.post(
                         AI_ENDPOINT.format(model=mdl),
                         headers={"x-goog-api-key": key, "Content-Type": "application/json"},
@@ -710,7 +711,7 @@ async def run_authorized_amount_tamper_poc(
         amount_fields_changed = 1
 
     timeout = httpx.Timeout(28.0, connect=10.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+    async with create_stealthed_async_client(timeout=timeout, follow_redirects=False) as client:
         before_result, before_attempts = await _read_balance(
             client, target_url, balance_check_url, auth_token
         )
@@ -1827,7 +1828,7 @@ async def run_all_in_one_tamper_poc(
     skip_reason = "amount already credited; extra credit avoided"
     if auth_token:
         timeout = httpx.Timeout(20.0, connect=8.0)
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with create_stealthed_async_client(timeout=timeout, follow_redirects=False) as client:
             if token_check["jwt_present"]:
                 if guard:
                     token_check["alg_none"] = await _token_probe(
@@ -2139,7 +2140,7 @@ async def safe_tamper_precheck(
 
     out["checked"] = True
     timeout = httpx.Timeout(4.0, connect=3.0)
-    async with httpx.AsyncClient(
+    async with create_stealthed_async_client(
         timeout=timeout,
         follow_redirects=False,
         headers=_headers("", authorized=False),
@@ -2802,7 +2803,7 @@ async def build_dynamic_target_admin_panel(
     exposed: dict = {}
 
     timeout = httpx.Timeout(5.0, connect=3.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+    async with create_stealthed_async_client(timeout=timeout, follow_redirects=False) as client:
         balance_url = balance_check_url
         before_balance = None
         if auth_token or balance_url:
