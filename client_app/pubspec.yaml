@@ -1,6 +1,6 @@
 name: kavachscan_client
 description: KavachScan Pro Max - Cyber-Audit, Consultancy & Autonomous Defense Client App
-version: 5.0.0+34
+version: 5.0.1+35
 
 environment:
   sdk: ">=3.4.0 <4.0.0"

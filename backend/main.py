@@ -126,7 +126,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "5.0.0"
+APP_VERSION = "5.0.1"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -1636,18 +1636,18 @@ async def app_live_config(request: Request):
             "one_click_full_audit": True,
         },
         "dynamic_modules": [
-            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "5.0.0", "enabled": True},
-            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "5.0.0", "enabled": True},
-            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "5.0.0", "enabled": True},
-            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "5.0.0", "enabled": True},
-            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "5.0.0", "enabled": True},
-            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "5.0.0", "enabled": True},
-            {"id": "deep_web_recon", "name": "Deep Website Recon (JS / Maps / Paths / GraphQL)", "version": "5.0.0", "enabled": True},
-            {"id": "ai_key_vault", "name": "5-Provider AI Key Vault", "version": "5.0.0", "enabled": True},
-            {"id": "adaptive_swarm", "name": "Adaptive Multi-Agent War Room", "version": "5.0.0", "enabled": True},
-            {"id": "live_traffic_sniffer", "name": "Native Local Traffic & Session Host Sniffer", "version": "5.0.0", "enabled": True},
-            {"id": "endpoint_discovery", "name": "Smart API Route & H5 Login Discovery", "version": "5.0.0", "enabled": True},
-            {"id": "one_click_full_audit", "name": "1-Click Discover + Tamper + AI + PDF Audit", "version": "5.0.0", "enabled": True},
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "5.0.1", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "5.0.1", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "5.0.1", "enabled": True},
+            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "5.0.1", "enabled": True},
+            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "5.0.1", "enabled": True},
+            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "5.0.1", "enabled": True},
+            {"id": "deep_web_recon", "name": "Deep Website Recon (JS / Maps / Paths / GraphQL)", "version": "5.0.1", "enabled": True},
+            {"id": "ai_key_vault", "name": "5-Provider AI Key Vault", "version": "5.0.1", "enabled": True},
+            {"id": "adaptive_swarm", "name": "Adaptive Multi-Agent War Room", "version": "5.0.1", "enabled": True},
+            {"id": "live_traffic_sniffer", "name": "Native Local Traffic & Session Host Sniffer", "version": "5.0.1", "enabled": True},
+            {"id": "endpoint_discovery", "name": "Smart API Route & H5 Login Discovery", "version": "5.0.1", "enabled": True},
+            {"id": "one_click_full_audit", "name": "1-Click Discover + Tamper + AI + PDF Audit", "version": "5.0.1", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -2800,7 +2800,7 @@ async def rank_extracted_urls_endpoint(payload: RankExtractedUrlsPayload):
 async def discover_app_endpoints_endpoint(
     payload: DiscoverAppEndpointsPayload, request: Request
 ):
-    """v5.0.0 - safely discover live JSON APIs and H5 login entrypoints.
+    """v5.0.1 - safely discover live JSON APIs and H5 login entrypoints.
 
     Read-only OPTIONS/GET-style probing only. Static HTML-200 pages are ignored,
     SDK/CDN hosts are filtered, and no money action is ever sent here.
@@ -2847,7 +2847,7 @@ async def discover_app_endpoints_endpoint(
 
 @app.post("/api/scan/auto-full-audit")
 async def auto_full_audit_endpoint(payload: AutoFullAuditPayload, request: Request):
-    """v5.0.0 - one-tap chain: discover -> tamper -> admin panel -> AI -> PDF."""
+    """v5.0.1 - one-tap chain: discover -> tamper -> admin panel -> AI -> PDF."""
     check_not_locked_down()
     if payload.authorized_test_account is not True:
         raise HTTPException(

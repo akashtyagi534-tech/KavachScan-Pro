@@ -36,9 +36,24 @@ jobs:
             ${{ runner.os }}-gradle-
       - name: Initialize, Generate Icons, Patch Gradle/Manifest & Build Client APK
         working-directory: client_app
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           rm -f pubspec.lock
           flutter create --org com.kavachscan.client --project-name kavachscan_client --platforms=android .
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/kavach-release.p12
+            {
+              echo "storeFile=kavach-release.p12"
+              echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+              echo "keyAlias=$ANDROID_KEY_ALIAS"
+              echo "keyPassword=$ANDROID_KEY_PASSWORD"
+            } > android/key.properties
+            echo "Release signing keystore installed."
+          fi
           mkdir -p ~/.gradle
           cat << 'EOF' > ~/.gradle/init.gradle
           allprojects {
@@ -99,6 +114,26 @@ jobs:
               c = re.sub(r'minSdk\s+flutter\.minSdkVersion', 'minSdk 24', c)
               c = re.sub(r'minSdkVersion\s+\d+', 'minSdkVersion 24', c)
               c = re.sub(r'minSdk\s*=\s*\d+', 'minSdk = 24', c)
+              signing_block = '\n'.join([
+                  '    signingConfigs {',
+                  '        kavachRelease {',
+                  '            def kh = rootProject.file("key.properties")',
+                  '            if (kh.exists()) {',
+                  '                def kp = new Properties()',
+                  '                kh.withInputStream { kp.load(it) }',
+                  '                storeFile file(kp["storeFile"])',
+                  '                storePassword kp["storePassword"]',
+                  '                keyAlias kp["keyAlias"]',
+                  '                keyPassword kp["keyPassword"]',
+                  '            }',
+                  '        }',
+                  '    }',
+              ]) + '\n'
+              if 'kavachRelease' not in c and '\n    buildTypes {' in c:
+                  c = c.replace('\n    buildTypes {', '\n' + signing_block + '    buildTypes {', 1)
+              pick = 'rootProject.file("key.properties").exists() ? signingConfigs.kavachRelease : signingConfigs.debug'
+              c = c.replace('signingConfig = signingConfigs.debug', 'signingConfig = ' + pick)
+              c = c.replace('signingConfig signingConfigs.debug', 'signingConfig ' + pick)
               with open(p, 'w') as f: f.write(c)
           manifest_path = 'android/app/src/main/AndroidManifest.xml'
           with open(manifest_path, 'r') as f: m = f.read()
@@ -901,9 +936,24 @@ jobs:
             ${{ runner.os }}-gradle-
       - name: Initialize, Generate Icons, Patch Gradle/Manifest & Build Admin APK
         working-directory: admin_app
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           rm -f pubspec.lock
           flutter create --org com.kavachscan.admin --project-name kavachscan_admin --platforms=android .
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/kavach-release.p12
+            {
+              echo "storeFile=kavach-release.p12"
+              echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+              echo "keyAlias=$ANDROID_KEY_ALIAS"
+              echo "keyPassword=$ANDROID_KEY_PASSWORD"
+            } > android/key.properties
+            echo "Release signing keystore installed."
+          fi
           mkdir -p ~/.gradle
           cat << 'EOF' > ~/.gradle/init.gradle
           allprojects {
@@ -968,6 +1018,26 @@ jobs:
               c = re.sub(r'minSdk\s+flutter\.minSdkVersion', 'minSdk 24', c)
               c = re.sub(r'minSdkVersion\s+\d+', 'minSdkVersion 24', c)
               c = re.sub(r'minSdk\s*=\s*\d+', 'minSdk = 24', c)
+              signing_block = '\n'.join([
+                  '    signingConfigs {',
+                  '        kavachRelease {',
+                  '            def kh = rootProject.file("key.properties")',
+                  '            if (kh.exists()) {',
+                  '                def kp = new Properties()',
+                  '                kh.withInputStream { kp.load(it) }',
+                  '                storeFile file(kp["storeFile"])',
+                  '                storePassword kp["storePassword"]',
+                  '                keyAlias kp["keyAlias"]',
+                  '                keyPassword kp["keyPassword"]',
+                  '            }',
+                  '        }',
+                  '    }',
+              ]) + '\n'
+              if 'kavachRelease' not in c and '\n    buildTypes {' in c:
+                  c = c.replace('\n    buildTypes {', '\n' + signing_block + '    buildTypes {', 1)
+              pick = 'rootProject.file("key.properties").exists() ? signingConfigs.kavachRelease : signingConfigs.debug'
+              c = c.replace('signingConfig = signingConfigs.debug', 'signingConfig = ' + pick)
+              c = c.replace('signingConfig signingConfigs.debug', 'signingConfig ' + pick)
               with open(p, 'w') as f: f.write(c)
           manifest_path = 'android/app/src/main/AndroidManifest.xml'
           with open(manifest_path, 'r') as f: m = f.read()
