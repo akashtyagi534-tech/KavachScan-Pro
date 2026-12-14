@@ -29,14 +29,16 @@ from scanner.api_tamper_verifier import (
     _craft_alg_none,
     _craft_bad_signature,
     _headers,
+    _is_java_symbol_route,
     _is_noise_host,
     _is_static_html_without_mutation,
     _redact_text,
     mask_token,
+    sanitize_discovered_endpoints,
 )
 from scanner.web_auditor import is_public_target, normalize_url
 
-ENGINE = "kavach-client-audit-console-v5.8.0"
+ENGINE = "kavach-client-audit-console-v6.3.0"
 MAX_ENDPOINTS = 24
 MAX_PROBE_CONCURRENCY = 6
 PROBE_TIMEOUT = 12.0
@@ -419,6 +421,12 @@ def _normalize_endpoints(base: str, raw_endpoints) -> list[dict]:
             url = raw_path
         else:
             url = f"{base_url}/{raw_path.lstrip('/')}"
+        # v6.3.0 - SDK/telemetry hosts and Java bytecode symbols never enter
+        # the audit matrix or the unified PDF.
+        if not sanitize_discovered_endpoints([url], base_url):
+            continue
+        if _is_java_symbol_route(url):
+            continue
         key = (method, url.rstrip("/"))
         if key in seen:
             continue

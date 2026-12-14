@@ -513,6 +513,45 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     }
   }
 
+  // v6.3.0 - client-side mirror of the backend SDK / Java bytecode filter.
+  static const List<String> _sdkNoiseSuffixes = [
+    'psb.dev', 'aomedia.org', 'slf4j.org', 'mxpnl.com', 'mixpanel.com',
+    'google.com', 'googleapis.com', 'gstatic.com', 'firebaseio.com',
+    'crashlytics.com', 'razorpay.com', 'apache.org', 'w3.org',
+    'xmlpull.org', 'schemas.android.com',
+  ];
+  static final RegExp _javaMethodRe = RegExp(r'^[a-z][a-zA-Z0-9$]*[A-Z][a-zA-Z0-9$]*$');
+  static final RegExp _javaConstantRe = RegExp(r'^[A-Z][A-Z0-9_]{2,}$');
+
+  bool _isSdkNoiseHost(String url) {
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    if (host.isEmpty) return false;
+    return _sdkNoiseSuffixes.any((s) => host == s || host.endsWith('.$s'));
+  }
+
+  bool _isJavaSymbolRoute(String raw) {
+    var path = raw.trim();
+    if (path.startsWith('http')) path = Uri.tryParse(path)?.path ?? '';
+    final segments = path.split('/').where((e) => e.isNotEmpty).toList();
+    if (segments.length != 1) return false;
+    final seg = segments.first.split('?').first.split('#').first;
+    if (seg.isEmpty) return false;
+    const assets = ['.json', '.js', '.css', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.xml', '.html'];
+    if (assets.any((ext) => seg.toLowerCase().endsWith(ext))) return false;
+    return _javaMethodRe.hasMatch(seg) || _javaConstantRe.hasMatch(seg);
+  }
+
+  bool _isCleanRoute(String raw, {String targetUrl = ''}) {
+    final value = raw.trim();
+    if (value.isEmpty) return false;
+    if (value.startsWith('http')) {
+      final targetHost = Uri.tryParse(targetUrl.trim())?.host.toLowerCase() ?? '';
+      final host = Uri.tryParse(value)?.host.toLowerCase() ?? '';
+      if (host != targetHost && _isSdkNoiseHost(value)) return false;
+    }
+    return !_isJavaSymbolRoute(value);
+  }
+
   void _applyMasterResult(Map<String, dynamic> map) {
     final master = map['master_audit_result'] is Map
         ? Map<String, dynamic>.from(map['master_audit_result'] as Map)
@@ -528,20 +567,27 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     final pocLab =
         map['poc_lab'] is Map ? Map<String, dynamic>.from(map['poc_lab'] as Map) : null;
 
+    final targetForFilter = (map['target_base_url'] ?? targetCtrl.text).toString();
     final endpointSet = <String>{};
     for (final raw in (map['discovered_endpoints'] as List?) ?? const []) {
       final value = raw.toString().trim();
-      if (value.startsWith('http')) endpointSet.add(value);
+      if (value.startsWith('http') && _isCleanRoute(value, targetUrl: targetForFilter)) {
+        endpointSet.add(value);
+      }
     }
     for (final raw in (recon?['discovered_urls'] as List?) ?? const []) {
       final value = raw.toString().trim();
-      if (value.startsWith('http')) endpointSet.add(value);
+      if (value.startsWith('http') && _isCleanRoute(value, targetUrl: targetForFilter)) {
+        endpointSet.add(value);
+      }
     }
     for (final raw in ((threat?['client_audit_console_matrix'] as Map?)?['items'] as List?) ??
         const []) {
       if (raw is Map) {
         final value = (raw['endpoint'] ?? '').toString().trim();
-        if (value.startsWith('http')) endpointSet.add(value);
+        if (value.startsWith('http') && _isCleanRoute(value, targetUrl: targetForFilter)) {
+          endpointSet.add(value);
+        }
       }
     }
 
@@ -583,24 +629,126 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     });
   }
 
+  // v6.3.0 - REAL PDF export: every path validates %PDF magic bytes, writes a
+  // .pdf file and opens it as application/pdf. It never saves .json.
+  bool _isPdfBytes(List<int> bytes) {
+    return bytes.length >= 5 &&
+        bytes[0] == 0x25 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x44 &&
+        bytes[3] == 0x46;
+  }
+
+  Future<bool> _saveAndOpenPdf(List<int> bytes) async {
+    if (!_isPdfBytes(bytes)) return false;
+    final dir = await getTemporaryDirectory();
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final path = '${dir.path}/kavachscan-master-audit-$stamp.pdf';
+    await File(path).writeAsBytes(bytes);
+    await OpenFilex.open(path, type: 'application/pdf');
+    return true;
+  }
+
+  Future<bool> _downloadMasterPdfViaDirect() async {
+    final map = masterAuditResult ?? result;
+    if (map == null) return false;
+    final master = map['master_audit_result'] is Map
+        ? Map<String, dynamic>.from(map['master_audit_result'] as Map)
+        : Map<String, dynamic>.from(map);
+    final counts = (master['counts'] as Map?) ?? const {};
+    final exec = (master['executive_summary'] as Map?) ?? const {};
+    final ai = <String, dynamic>{
+      'engine': 'master-autopilot-unified-pdf',
+      'headline_en': exec['headline_en'] ?? '',
+      'headline_hi': exec['headline_hi'] ?? '',
+      'summary_en': exec['summary_en'] ?? '',
+      'summary_hi': exec['summary_hi'] ?? '',
+      'next_actions': exec['next_actions'] ?? const [],
+    };
+    final zp = map['zero_payment_proof'] ?? master['zero_payment_proof'];
+    if (zp is Map) ai['zero_payment_proof'] = Map<String, dynamic>.from(zp);
+    if (map['tamper'] is Map) {
+      ai['tamper_poc'] = {
+        ...Map<String, dynamic>.from(map['tamper'] as Map),
+        'practical_lab': map['poc_lab'] ?? {},
+      };
+    }
+    final threat = map['threat_matrix'];
+    if (threat is Map) {
+      final t = Map<String, dynamic>.from(threat);
+      ai['client_audit'] = {
+        'summary': t['summary'] ?? {},
+        'executive_scorecard': t['executive_scorecard'] ?? {},
+        'client_audit_console_matrix': t['client_audit_console_matrix'] ?? {},
+        'priority_actions': t['priority_actions'] ?? {},
+      };
+    }
+    final findings = <Map<String, dynamic>>[];
+    for (final raw in (master['findings'] as List?) ?? const []) {
+      if (raw is Map) findings.add(Map<String, dynamic>.from(raw));
+    }
+    final score = (master['security_score'] as num?)?.toInt() ?? 0;
+    final res = await http
+        .post(
+          Uri.parse('${widget.apiBase}/api/report/pdf-direct'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'target_name': targetCtrl.text.trim(),
+            'security_score': score,
+            'summary': {
+              'critical': counts['poc_vulnerable'] ?? 0,
+              'high': counts['audit_needs_remediation'] ?? 0,
+              'medium': 0,
+              'pass': counts['poc_protected'] ?? 0,
+              'info': 0,
+            },
+            'findings': findings,
+            'ai_summary': ai,
+          }),
+        )
+        .timeout(const Duration(seconds: 180));
+    if (res.statusCode != 200 || !_isPdfBytes(res.bodyBytes)) return false;
+    return _saveAndOpenPdf(res.bodyBytes);
+  }
+
   Future<void> _downloadMasterPdf() async {
     final scanId = masterAuditResult?['scan_id'] ?? result?['scan_id'];
-    if (scanId != null) {
-      // v6.2.0 - single unified PDF: Executive Summary + Tamper PoC + Client
-      // Audit Matrix + 16-Check Lab + OWASP Matrix + Remediation Code.
-      await _downloadPdf();
+    if (scanId == null && masterAuditResult == null) {
+      _snack(
+        hi
+            ? 'Pehle 🚀 RUN COMPLETE 1-TAP AUDIT chalao — phir unified PDF milega.'
+            : 'Run the 🚀 1-Tap Complete Audit first to get the unified PDF.',
+        isError: true,
+      );
       return;
     }
-    if (clientAuditResult != null) {
-      await _downloadClientAuditPdf();
-      return;
+    setState(() => pdfLoading = true);
+    try {
+      var opened = false;
+      if (scanId != null) {
+        final res = await http
+            .get(Uri.parse('${widget.apiBase}/api/report/pdf/$scanId'))
+            .timeout(const Duration(seconds: 180));
+        if (res.statusCode == 200 && _isPdfBytes(res.bodyBytes)) {
+          opened = await _saveAndOpenPdf(res.bodyBytes);
+        }
+      }
+      if (!opened) {
+        opened = await _downloadMasterPdfViaDirect();
+      }
+      if (!opened) {
+        throw Exception(
+          hi
+              ? 'Server ne valid PDF (%PDF) nahi bheja — dobara try karo.'
+              : 'Server did not return a valid PDF (%PDF) — please retry.',
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _snack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    } finally {
+      if (mounted) setState(() => pdfLoading = false);
     }
-    _snack(
-      hi
-          ? 'Pehle 🚀 RUN COMPLETE 1-TAP AUDIT chalao — phir unified PDF milega.'
-          : 'Run the 🚀 1-Tap Complete Audit first to get the unified PDF.',
-      isError: true,
-    );
   }
 
   // ---------------------------------------------------------------------
@@ -680,14 +828,14 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                       fontSize: 16.5),
                 ),
               ),
-              _pocChip('v6.2.0', kElectricEmerald),
+              _pocChip('v6.3.0', kElectricEmerald),
             ],
           ),
           const SizedBox(height: 4),
           Text(
             hi
-                ? 'Ek hi button: Recon → Session/Routes → Threat Matrix → 16-Check PoC Lab → Unified PDF. Sab results apne aap auto-sync honge.'
-                : 'One button: Recon → Session/Routes → Threat Matrix → 16-Check PoC Lab → Unified PDF. All results auto-sync automatically.',
+                ? 'Do hi buttons: poora audit (Recon → Session/Routes → Threat Matrix → Zero-Payment Rs.0→Rs.500 Proof → 16-Check PoC Lab) aur Unified PDF. Sab results auto-sync honge.'
+                : 'Only two buttons: the complete audit (Recon → Session/Routes → Threat Matrix → Zero-Payment Rs.0→Rs.500 Proof → 16-Check PoC Lab) and the Unified PDF. All results auto-sync.',
             style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
           ),
           const SizedBox(height: 12),
@@ -833,6 +981,105 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     );
   }
 
+  // v6.3.0 - unmistakable client proof card: Before -> Tampered (Rs.0 paid) -> After.
+  Widget _zeroPaymentProofCard() {
+    final raw = masterAuditResult;
+    if (raw == null) return const SizedBox.shrink();
+    final master = raw['master_audit_result'] is Map
+        ? Map<String, dynamic>.from(raw['master_audit_result'] as Map)
+        : raw;
+    final zpRaw = master['zero_payment_proof'] ?? raw['zero_payment_proof'];
+    if (zpRaw is! Map) return const SizedBox.shrink();
+    final zp = Map<String, dynamic>.from(zpRaw);
+    if (zp.isEmpty) return const SizedBox.shrink();
+    final verdict = (zp['verdict'] ?? 'NOT_RUN').toString();
+    final vulnerable = verdict == 'VULNERABLE_ZERO_PAYMENT_CREDIT';
+    final protected = verdict == 'PROTECTED';
+    final color = vulnerable
+        ? kAlertCrimson
+        : (protected ? kElectricEmerald : kAlertOrange);
+    final headline =
+        (hi ? zp['headline_hi'] : zp['headline_en'])?.toString() ?? '';
+    final summary =
+        (hi ? zp['proof_summary_hi'] : zp['proof_summary_en'])?.toString() ?? '';
+    final before = zp['before_balance'];
+    final after = zp['after_balance'];
+    final diff = zp['diff_balance'] ?? zp['balance_diff'];
+    final tampered = zp['tampered_amount'] ?? 500;
+    Widget cell(String label, String value, Color c) => Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Text(label,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white54, fontSize: 9.5)),
+              const SizedBox(height: 3),
+              Text(value,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      color: c, fontWeight: FontWeight.w900, fontSize: 14)),
+            ],
+          ),
+        );
+    return FrostedGlassCard(
+      borderColor: color.withOpacity(0.85),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '💸 Zero-Payment Tamper Proof (Rs.0 → Rs.500)',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 13.5),
+                ),
+              ),
+              _pocChip(verdict, color),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: color.withOpacity(0.55)),
+            ),
+            child: Row(
+              children: [
+                cell('BEFORE', _money(before), kCyberCyan),
+                const Icon(Icons.arrow_forward_rounded,
+                    color: Colors.white38, size: 18),
+                cell('TAMPERED\n(Rs.0 paid)', _money(tampered), kAlertOrange),
+                const Icon(Icons.arrow_forward_rounded,
+                    color: Colors.white38, size: 18),
+                cell('AFTER', _money(after), color),
+                const Icon(Icons.arrow_forward_rounded,
+                    color: Colors.white38, size: 18),
+                cell('DIFF', _money(diff), color),
+              ],
+            ),
+          ),
+          if (headline.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(headline,
+                style: TextStyle(
+                    color: color, fontWeight: FontWeight.w800, fontSize: 11)),
+          ],
+          if (summary.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(summary,
+                style: const TextStyle(
+                    color: Colors.white70, fontSize: 10.5, height: 1.35)),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _masterProgressBar() {
     const labels = [
       '1. Recon',
@@ -881,6 +1128,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     return Theme(
       data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
       child: ExpansionTile(
+        initiallyExpanded: false,
+        maintainState: true,
         tilePadding: const EdgeInsets.symmetric(horizontal: 6),
         childrenPadding: const EdgeInsets.only(top: 8),
         collapsedBackgroundColor: kGlassSurface.withOpacity(0.35),
@@ -900,6 +1149,25 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           style: TextStyle(color: Colors.white54, fontSize: 10.5),
         ),
         children: [
+          SizedBox(
+            width: double.infinity,
+            height: 44,
+            child: OutlinedButton.icon(
+              onPressed: _captureSessionBubble,
+              icon: const Icon(Icons.my_location_rounded, size: 17),
+              label: const Text(
+                '🎯 Capture Session (Advanced)',
+                style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: kAlertOrange,
+                side: const BorderSide(color: kAlertOrange),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
           _onionStealthCard(),
           const SizedBox(height: 14),
           _inputCard(),
@@ -2330,26 +2598,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   }
 
   Future<void> _downloadPdf() async {
-    final scanId = result?['scan_id'];
-    if (scanId == null) return;
-    setState(() => pdfLoading = true);
-    try {
-      final res = await http
-          .get(Uri.parse('${widget.apiBase}/api/report/pdf/$scanId'))
-          .timeout(const Duration(seconds: 90));
-      if (res.statusCode != 200) {
-        throw Exception('PDF HTTP ${res.statusCode}');
-      }
-      final dir = await getTemporaryDirectory();
-      final path = '${dir.path}/kavachscan-tamper-proof-$scanId.pdf';
-      await File(path).writeAsBytes(res.bodyBytes);
-      await OpenFilex.open(path);
-    } catch (e) {
-      if (!mounted) return;
-      showKavachSnack(context, e.toString().replaceAll('Exception: ', ''), isError: true);
-    } finally {
-      if (mounted) setState(() => pdfLoading = false);
-    }
+    // v6.3.0 - single validated PDF path (never saves a .json response).
+    await _downloadMasterPdf();
   }
 
   void _copy(String label, String? value) {
@@ -2380,22 +2630,14 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _captureSessionBubble,
-        backgroundColor: kAlertOrange,
-        foregroundColor: kObsidianBg,
-        icon: const Icon(Icons.my_location_rounded, size: 18),
-        label: const Text(
-          '🎯 Capture Session',
-          style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
-        ),
-      ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
         children: [
           _introCard(),
           const SizedBox(height: 14),
           _masterHeroCard(),
+          const SizedBox(height: 14),
+          _zeroPaymentProofCard(),
           const SizedBox(height: 14),
           _advancedToolsSection(),
         ],
@@ -3015,14 +3257,14 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
             }),
           )
           .timeout(const Duration(seconds: 90));
-      if (res.statusCode != 200) {
-        throw Exception('PDF HTTP ${res.statusCode}');
+      if (res.statusCode != 200 || !_isPdfBytes(res.bodyBytes)) {
+        throw Exception('PDF HTTP ${res.statusCode} (not %PDF)');
       }
       final dir = await getTemporaryDirectory();
       final path =
           '${dir.path}/kavachscan-client-audit-${DateTime.now().millisecondsSinceEpoch}.pdf';
       await File(path).writeAsBytes(res.bodyBytes);
-      await OpenFilex.open(path);
+      await OpenFilex.open(path, type: 'application/pdf');
     } catch (e) {
       if (!mounted) return;
       showKavachSnack(context, e.toString().replaceAll('Exception: ', ''), isError: true);
@@ -4503,7 +4745,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
             onPressed: result?['scan_id'] == null ? null : _downloadPocBundle,
             icon: const Icon(Icons.download_rounded, size: 16),
             label: const Text(
-              '📄 Download PoC Bundle (JSON)',
+              '🧾 Download Raw PoC Bundle (.json — not a PDF)',
               style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
             ),
             style: OutlinedButton.styleFrom(

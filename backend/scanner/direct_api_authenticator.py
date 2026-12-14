@@ -62,7 +62,7 @@ from scanner.web_auditor import is_public_target, normalize_url
 # ---------------------------------------------------------------------------
 # Candidate routes / fields
 # ---------------------------------------------------------------------------
-_APP_CLIENT_VERSION = "6.2.0"
+_APP_CLIENT_VERSION = "6.3.0"
 
 SMS_OTP_PATHS = (
     "/api/send-otp",

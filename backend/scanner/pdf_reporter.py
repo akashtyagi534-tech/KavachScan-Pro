@@ -175,6 +175,70 @@ def generate_executive_pdf(
         w.c.drawCentredString(x + (col_w - 6) / 2, w.y - 29, sev)
     w.y -= 44
 
+    # ---- v6.3.0 Zero-Payment (Rs.0 -> Rs.500) Tamper Proof (top block) -----
+    zp = ai.get("zero_payment_proof") or {}
+    if isinstance(zp, dict) and zp:
+        zp_verdict = str(zp.get("verdict") or "NOT_RUN")
+        zp_color = (
+            CRIMSON
+            if zp_verdict == "VULNERABLE_ZERO_PAYMENT_CREDIT"
+            else (
+                ORANGE
+                if zp_verdict in ("SERVER_PROTECTED_CLIENT_EXPOSED", "PARTIAL_OR_UNVALIDATED_2XX")
+                else EMERALD
+            )
+        )
+        before = zp.get("before_balance")
+        after = zp.get("after_balance")
+        diff = zp.get("diff_balance")
+        tampered = zp.get("tampered_amount")
+        w.heading("Zero-Payment Tamper Proof (Rs.0 -> Rs.500) — Authorized Test ID", zp_color)
+        w.line(
+            "Before Balance: {}  ->  Tampered Request: Rs.{} (Rs.0 Paid)  ->  "
+            "After Balance: {}  ->  Exact Diff: {}".format(
+                _safe(before if before is not None else "--", 20),
+                _safe(tampered if tampered is not None else 500, 20),
+                _safe(after if after is not None else "--", 20),
+                _safe(diff if diff is not None else "--", 20),
+            ),
+            "Helvetica-Bold",
+            10,
+            zp_color,
+        )
+        w.line(
+            "Verdict: " + _safe(zp.get("verdict_label_en") or zp_verdict, 220),
+            "Helvetica-Bold",
+            8.6,
+            zp_color,
+        )
+        if zp.get("headline_en"):
+            w.line(_safe(zp.get("headline_en"), 320), "Helvetica-Bold", 8.6, colors.black)
+        if zp.get("proof_summary_en"):
+            w.line(_safe(zp.get("proof_summary_en"), 1000), size=8.2)
+        if zp.get("headline_hi"):
+            w.line("HI: " + _safe(zp.get("headline_hi"), 320), size=8.0, color=SLATE)
+        if zp.get("proof_summary_hi"):
+            w.line("HI: " + _safe(zp.get("proof_summary_hi"), 1000), size=8.0, color=SLATE)
+        for variant in (zp.get("variants") or [])[:3]:
+            if not isinstance(variant, dict):
+                continue
+            v_color = EMERALD if variant.get("accepted") else SLATE
+            w.line(
+                "  [{}] {} -> HTTP {} | credited={} | balance_after={} | diff={}".format(
+                    _safe(variant.get("variant"), 40),
+                    _safe(variant.get("label"), 120),
+                    _safe(variant.get("status"), 8),
+                    bool(variant.get("credited")),
+                    _safe(variant.get("balance_after"), 20),
+                    _safe(variant.get("balance_diff"), 20),
+                ),
+                size=7.6,
+                color=v_color,
+            )
+        for action in (zp.get("next_actions") or [])[:5]:
+            w.line("Fix: " + _safe(action, 240), size=7.8, color=CYAN)
+        w.y -= 4
+
     # ---- AI executive summary ----------------------------------------------
     w.heading("AI Brain Executive Summary")
     w.line(_safe(ai.get("headline_en") or ai.get("headline_hi") or "Executive audit summary", 260),

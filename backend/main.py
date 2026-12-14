@@ -79,6 +79,8 @@ from scanner.api_tamper_verifier import (
     extract_apk_api_surface,
     mask_token,
     run_all_in_one_tamper_poc,
+    run_zero_payment_tamper_proof,
+    sanitize_discovered_endpoints,
 )
 from scanner.deep_web_recon import run_deep_web_recon
 from scanner.direct_api_authenticator import (
@@ -147,7 +149,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "6.2.0"
+APP_VERSION = "6.3.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -1940,6 +1942,10 @@ async def app_live_config(request: Request):
             {"id": "master_audit_autopilot", "name": "1-Tap Master Audit Autopilot (4-Stage Single Call)", "version": "6.2.0", "enabled": True},
             {"id": "unified_master_pdf", "name": "Unified Single Master PoC PDF Export", "version": "6.2.0", "enabled": True},
             {"id": "simplified_clean_ui", "name": "Clean 1-Button UI with Collapsible Advanced Tools", "version": "6.2.0", "enabled": True},
+            {"id": "zero_payment_tamper_proof", "name": "Zero-Payment Rs.0 -> Rs.500 Wallet/Order Tamper Proof", "version": "6.3.0", "enabled": True},
+            {"id": "two_button_clean_screen", "name": "Ultra-Clean 2-Button Main Screen", "version": "6.3.0", "enabled": True},
+            {"id": "real_pdf_export", "name": "Guaranteed Real PDF Export (never .json)", "version": "6.3.0", "enabled": True},
+            {"id": "sdk_java_route_filter", "name": "Third-Party SDK & Java Bytecode Symbol Route Filter", "version": "6.3.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -3368,6 +3374,7 @@ async def auto_full_audit_endpoint(payload: AutoFullAuditPayload, request: Reque
             )
         ),
         "tamper_poc": tamper_poc,
+        "zero_payment_verdict": zero_payment.get("verdict"),
     }
     target_name = urlparse(target).netloc or target
     report = evaluate_and_record(
@@ -5192,20 +5199,22 @@ async def master_autopilot_endpoint(payload: MasterAutopilotPayload, request: Re
         )
     )
 
-    recon_urls = [
-        str(u).strip()
-        for u in ((recon or {}).get("discovered_urls") or [])
-        if str(u).strip().lower().startswith(("http://", "https://"))
-    ]
-    endpoint_pool = list(
-        dict.fromkeys(
-            [
-                str(e).strip()
-                for e in (payload.discovered_endpoints or [])
-                if str(e).strip().lower().startswith(("http://", "https://"))
-            ]
-            + recon_urls
-        )
+    recon_urls = sanitize_discovered_endpoints(
+        [
+            str(u).strip()
+            for u in ((recon or {}).get("discovered_urls") or [])
+            if str(u).strip().lower().startswith(("http://", "https://"))
+        ],
+        target,
+    )
+    endpoint_pool = sanitize_discovered_endpoints(
+        [
+            str(e).strip()
+            for e in (payload.discovered_endpoints or [])
+            if str(e).strip().lower().startswith(("http://", "https://"))
+        ]
+        + recon_urls,
+        target,
     )[:60]
     if recon is not None:
         stages[-1]["summary"] = {
@@ -5324,11 +5333,12 @@ async def master_autopilot_endpoint(payload: MasterAutopilotPayload, request: Re
     stage4 = await _stage_result(_run_stage(
         4,
         "poc_lab",
-        "Practical 16-Check PoC Lab & Tamper Proof + Bilingual AI Summary",
+        "Practical 16-Check PoC Lab + Zero-Payment Rs.0->Rs.500 Tamper Proof + Bilingual AI Summary",
         _stage4,
     )) or {}
     tamper = stage4.get("tamper") or {}
     practical = stage4.get("practical") or {}
+    zero_payment = tamper.get("zero_payment_proof") or {}
     if stage4:
         p_summary = practical.get("summary") or {}
         stages[-1]["summary"] = {
@@ -5336,6 +5346,10 @@ async def master_autopilot_endpoint(payload: MasterAutopilotPayload, request: Re
             "vulnerable": p_summary.get("vulnerable_count"),
             "protected": p_summary.get("protected_count"),
             "verdict": tamper.get("verdict"),
+            "zero_payment_verdict": zero_payment.get("verdict"),
+            "before_balance": zero_payment.get("before_balance"),
+            "after_balance": zero_payment.get("after_balance"),
+            "balance_diff": zero_payment.get("diff_balance"),
         }
 
     # ---------------- Merge findings / matrices / remediation ----------------
@@ -5404,7 +5418,8 @@ async def master_autopilot_endpoint(payload: MasterAutopilotPayload, request: Re
         "admin_panel": tamper.get("admin_panel") if isinstance(tamper, dict) else {},
     }
     ai_summary = {
-        "engine": "master-autopilot (recon + session + access-control + practical-lab)",
+        "engine": "master-autopilot (recon + session + access-control + practical-lab + zero-payment)",
+        "zero_payment_proof": zero_payment,
         "headline_en": headline_en,
         "headline_hi": headline_hi,
         "summary_en": (
@@ -5484,6 +5499,8 @@ async def master_autopilot_endpoint(payload: MasterAutopilotPayload, request: Re
             + f" audit_needs_fix={needs_fix}"
             + f" poc_vuln={poc_vuln}/{poc_total}"
             + f" verdict={tamper.get('verdict')}"
+            + f" zero_payment={zero_payment.get('verdict')}"
+            + f" balance={zero_payment.get('before_balance')}->{zero_payment.get('after_balance')}"
             + f" scan_id={report.get('scan_id')}"
         ),
         source_ip=_client_ip(request),
@@ -5511,6 +5528,8 @@ async def master_autopilot_endpoint(payload: MasterAutopilotPayload, request: Re
         "threat_matrix": threat_matrix or {},
         "poc_lab": practical,
         "tamper": tamper,
+        "zero_payment_proof": zero_payment,
+        "zero_payment_verdict": zero_payment.get("verdict"),
         "owasp_api_top10": practical.get("owasp_api_top10") or {},
         "attack_chains": practical.get("attack_chains")
         or synthesize_attack_chains(practical.get("checks") or []),
@@ -5532,6 +5551,10 @@ async def master_autopilot_endpoint(payload: MasterAutopilotPayload, request: Re
             "poc_vulnerable": poc_vuln,
             "poc_protected": int(p_summary.get("protected_count") or 0),
             "findings_total": len(findings),
+            "zero_payment_verdict": zero_payment.get("verdict"),
+            "zero_payment_before": zero_payment.get("before_balance"),
+            "zero_payment_after": zero_payment.get("after_balance"),
+            "zero_payment_diff": zero_payment.get("diff_balance"),
         },
         "verdict": tamper.get("verdict"),
         "verdict_label_en": tamper.get("verdict_label_en"),
@@ -5579,6 +5602,8 @@ async def master_autopilot_endpoint(payload: MasterAutopilotPayload, request: Re
         "practical_results": practical.get("checks") or [],
         "practical_summary": p_summary,
         "tamper": tamper,
+        "zero_payment_proof": zero_payment,
+        "zero_payment_verdict": zero_payment.get("verdict"),
         "owasp_api_top10": practical.get("owasp_api_top10") or {},
         "attack_chains": master_audit_result["attack_chains"],
         "scan_id": report.get("scan_id"),
