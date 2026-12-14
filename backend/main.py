@@ -147,7 +147,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "6.0.0"
+APP_VERSION = "6.1.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -881,11 +881,14 @@ class AutoFullAuditPayload(BaseModel):
 
 
 class DirectApiSendOtpPayload(BaseModel):
-    """v5.9.0 - in-app OTP send with APK-extracted route priority."""
+    """v6.1.0 - in-app OTP send with geo-fenced SMS fallback + route priority."""
 
     target_url: str = ""
     phone: str = ""
     auth_token: str = ""
+    device_id: str = ""
+    app_id: str = ""
+    channel: str = ""
     extracted_routes: list = []
     user_mobile: str = "9876543210"
     authorized_test_account: bool = False
@@ -903,6 +906,8 @@ class DirectApiLoginPayload(BaseModel):
     balance_check_url: str = ""
     auth_token: str = ""
     device_id: str = ""
+    app_id: str = ""
+    channel: str = ""
     extracted_routes: list = []
     user_mobile: str = "9876543210"
     authorized_test_account: bool = False
@@ -915,6 +920,8 @@ class DirectApiGuestLoginPayload(BaseModel):
     device_id: str = ""
     auth_token: str = ""
     balance_check_url: str = ""
+    app_id: str = ""
+    channel: str = ""
     extracted_routes: list = []
     user_mobile: str = "9876543210"
     authorized_test_account: bool = False
@@ -1847,6 +1854,11 @@ async def app_live_config(request: Request):
             {"id": "zero_trace_scrubber", "name": "Zero-Trace Header Scrubber & Browser UA Rotation", "version": "6.0.0", "enabled": True},
             {"id": "app_self_armor", "name": "App Self-Armor (Anti-Hook / Signature Integrity / FLAG_SECURE)", "version": "6.0.0", "enabled": True},
             {"id": "obfuscated_release_build", "name": "Obfuscated Release Build with Debug-Info Split", "version": "6.0.0", "enabled": True},
+            {"id": "screen_recording_allowed", "name": "Screen Recording & Screenshots Permanently Allowed", "version": "6.1.0", "enabled": True},
+            {"id": "sms_gateway_direct_fallback", "name": "Geo-Fenced SMS Gateway Direct-Transport Fallback", "version": "6.1.0", "enabled": True},
+            {"id": "mobile_fingerprint_headers", "name": "Mobile Device-Fingerprint & App-Metadata Header Synthesis", "version": "6.1.0", "enabled": True},
+            {"id": "live_token_capture_button", "name": "1-Tap Capture Token Live from Open App", "version": "6.1.0", "enabled": True},
+            {"id": "form_encoded_auth_variants", "name": "URL-Encoded Auth Payload Variants", "version": "6.1.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -3371,6 +3383,9 @@ async def direct_api_send_otp_endpoint(payload: DirectApiSendOtpPayload, request
             phone=(payload.phone or "").strip(),
             auth_token=(payload.auth_token or "").strip(),
             extracted_routes=payload.extracted_routes or [],
+            device_id=(payload.device_id or "").strip(),
+            app_id=(payload.app_id or "").strip(),
+            channel=(payload.channel or "").strip(),
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -3387,6 +3402,7 @@ async def direct_api_send_otp_endpoint(payload: DirectApiSendOtpPayload, request
             f"status={result.get('http_status')} "
             f"leaked={result.get('otp_leaked_in_response')} "
             f"probes={result.get('probed_count')} "
+            f"transport={result.get('transport_used')} "
             f"static_html_filtered={result.get('static_html_filtered')}"
         ),
         source_ip=_client_ip(request),
@@ -3397,6 +3413,12 @@ async def direct_api_send_otp_endpoint(payload: DirectApiSendOtpPayload, request
         "phone_masked": result.get("phone_masked"),
         "endpoint_used": result.get("endpoint_used"),
         "http_status": result.get("http_status"),
+        "transport_used": result.get("transport_used"),
+        "transport_fallback_reason": result.get("transport_fallback_reason"),
+        "transport_fallback_available": result.get("transport_fallback_available"),
+        "onion_attempt_summary": result.get("onion_attempt_summary"),
+        "headers_synthesized": result.get("headers_synthesized"),
+        "request_encodings_tested": result.get("request_encodings_tested"),
         "otp_leaked_in_response": result.get("otp_leaked_in_response"),
         "leaked_otp_field": result.get("leaked_otp_field"),
         "leaked_otp_value": result.get("leaked_otp_value"),
@@ -3446,6 +3468,8 @@ async def direct_api_login_endpoint(payload: DirectApiLoginPayload, request: Req
             balance_check_url=(payload.balance_check_url or "").strip(),
             auth_token=(payload.auth_token or "").strip(),
             device_id=(payload.device_id or "").strip(),
+            app_id=(payload.app_id or "").strip(),
+            channel=(payload.channel or "").strip(),
             extracted_routes=payload.extracted_routes or [],
         )
     except ValueError as ve:
@@ -3461,7 +3485,7 @@ async def direct_api_login_endpoint(payload: DirectApiLoginPayload, request: Req
         token_masked=result.get("auth_token_masked") or "",
         detail=(
             f"mode={result.get('login_mode')} status={result.get('http_status')} "
-            f"success={result.get('login_success')} "
+            f"success={result.get('login_success')} transport={result.get('transport_used')} "
             f"balance_url={result.get('balance_url')} "
             f"balance={result.get('before_balance')}"
         ),
@@ -3471,6 +3495,12 @@ async def direct_api_login_endpoint(payload: DirectApiLoginPayload, request: Req
         "ok": True,
         "authorized_test_account": True,
         "login_mode": result.get("login_mode"),
+        "transport_used": result.get("transport_used"),
+        "transport_fallback_reason": result.get("transport_fallback_reason"),
+        "transport_fallback_available": result.get("transport_fallback_available"),
+        "onion_attempt_summary": result.get("onion_attempt_summary"),
+        "headers_synthesized": result.get("headers_synthesized"),
+        "request_encodings_tested": result.get("request_encodings_tested"),
         "phone_masked": result.get("phone_masked"),
         "endpoint_used": result.get("endpoint_used"),
         "http_status": result.get("http_status"),
@@ -3521,6 +3551,8 @@ async def direct_api_guest_login_endpoint(payload: DirectApiGuestLoginPayload, r
             device_id=(payload.device_id or "").strip(),
             auth_token=(payload.auth_token or "").strip(),
             balance_check_url=(payload.balance_check_url or "").strip(),
+            app_id=(payload.app_id or "").strip(),
+            channel=(payload.channel or "").strip(),
             extracted_routes=payload.extracted_routes or [],
         )
     except ValueError as ve:
@@ -3536,7 +3568,7 @@ async def direct_api_guest_login_endpoint(payload: DirectApiGuestLoginPayload, r
         token_masked=result.get("auth_token_masked") or "",
         detail=(
             f"mode=guest status={result.get('http_status')} "
-            f"success={result.get('login_success')} "
+            f"success={result.get('login_success')} transport={result.get('transport_used')} "
             f"balance={result.get('before_balance')} "
             f"routes={len(result.get('probed_routes_summary') or [])}"
         ),
@@ -3546,6 +3578,12 @@ async def direct_api_guest_login_endpoint(payload: DirectApiGuestLoginPayload, r
         "ok": True,
         "authorized_test_account": True,
         "login_mode": "guest",
+        "transport_used": result.get("transport_used"),
+        "transport_fallback_reason": result.get("transport_fallback_reason"),
+        "transport_fallback_available": result.get("transport_fallback_available"),
+        "onion_attempt_summary": result.get("onion_attempt_summary"),
+        "headers_synthesized": result.get("headers_synthesized"),
+        "request_encodings_tested": result.get("request_encodings_tested"),
         "device_id_masked": result.get("device_id_masked"),
         "endpoint_used": result.get("endpoint_used"),
         "http_status": result.get("http_status"),

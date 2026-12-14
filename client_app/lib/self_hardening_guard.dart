@@ -1,8 +1,12 @@
-// KavachScan-Pro v6.0.0 - 100% automatic runtime self-armor.
+// KavachScan-Pro v6.1.0 - automatic runtime self-armor.
 //
 // Additive, zero-setup guard used by main.dart and sensitive screens.
 // Native checks are provided by the CI-generated MainActivity self-armor
 // channel; pure-Dart fallbacks keep the guard functional everywhere.
+//
+// v6.1.0: FLAG_SECURE is permanently cleared, so screen recording and
+// screenshots are allowed app-wide while anti-hook / debugger / signature
+// protections stay active.
 import 'dart:async';
 import 'dart:io';
 
@@ -290,27 +294,35 @@ class SelfHardeningGuard extends ChangeNotifier {
     return wiped;
   }
 
-  /// Automatically protects credential/token views from screenshots.
+  /// v6.1.0 - screen recording and screenshots are intentionally ALLOWED.
+  /// Compatibility shim: older callers still call this name, but it now
+  /// guarantees FLAG_SECURE stays cleared instead of enabling it.
   Future<void> enableSecureScreen() async {
+    await disableSecureScreen();
+  }
+
+  /// v6.1.0 - permanently clears FLAG_SECURE (native + state) so screen
+  /// recording and screenshots work across the whole app with no black frames.
+  Future<void> disableSecureScreen() async {
     try {
-      final ok = await _channel.invokeMethod<bool>('setSecureFlag');
-      if (ok == true && !_report.secureScreenEnabled) {
-        _report = SelfArmorReport(
-          debuggerAttached: _report.debuggerAttached,
-          hookFrameworkDetected: _report.hookFrameworkDetected,
-          signatureTampered: _report.signatureTampered,
-          signatureVerified: _report.signatureVerified,
-          secureScreenEnabled: true,
-          tokensWiped: _report.tokensWiped,
-          integrityScore: _report.integrityScore,
-          verdict: _report.verdict,
-          buildMode: _report.buildMode,
-          details: _report.details,
-          checkedAt: _report.checkedAt ?? DateTime.now(),
-        );
-        notifyListeners();
-      }
+      await _channel.invokeMethod<bool>('clearSecureFlag');
     } catch (_) {}
+    if (_report.secureScreenEnabled) {
+      _report = SelfArmorReport(
+        debuggerAttached: _report.debuggerAttached,
+        hookFrameworkDetected: _report.hookFrameworkDetected,
+        signatureTampered: _report.signatureTampered,
+        signatureVerified: _report.signatureVerified,
+        secureScreenEnabled: false,
+        tokensWiped: _report.tokensWiped,
+        integrityScore: _report.integrityScore,
+        verdict: _report.verdict,
+        buildMode: _report.buildMode,
+        details: _report.details,
+        checkedAt: _report.checkedAt ?? DateTime.now(),
+      );
+      notifyListeners();
+    }
   }
 
   /// Keeps the armor live without any user action.
@@ -318,7 +330,8 @@ class SelfHardeningGuard extends ChangeNotifier {
     _monitorTimer?.cancel();
     _monitorTimer = Timer.periodic(interval, (_) {
       unawaited(evaluate());
-      unawaited(enableSecureScreen());
+      // v6.1.0 - keep recording/screenshots permitted on every tick.
+      unawaited(disableSecureScreen());
     });
   }
 

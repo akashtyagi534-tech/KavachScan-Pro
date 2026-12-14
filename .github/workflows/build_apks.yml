@@ -284,8 +284,8 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  // v6.0.0 - automatic screen-capture/recording protection.
-                  window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                  // v6.1.0 - screen recording & screenshots permanently allowed.
+                  window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                   handleIncomingIntent(intent)
               }
 
@@ -401,7 +401,7 @@ jobs:
                       }
                   }
 
-                  // v6.0.0 - automatic anti-hook / signature / FLAG_SECURE armor.
+                  // v6.1.0 - anti-hook / signature armor; FLAG_SECURE stays cleared.
                   val armorChannel = MethodChannel(
                       flutterEngine.dartExecutor.binaryMessenger,
                       SELF_ARMOR_CHANNEL
@@ -415,10 +415,11 @@ jobs:
                           }
                           "hasHookArtifacts" -> result.success(hasHookArtifacts())
                           "getSignatureSha256" -> result.success(signatureSha256())
-                          "setSecureFlag" -> {
+                          // v6.1.0 - always clear, never set, FLAG_SECURE.
+                          "setSecureFlag", "clearSecureFlag" -> {
                               runOnUiThread {
                                   try {
-                                      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                                      window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                                       result.success(true)
                                   } catch (_: Exception) {
                                       result.success(false)

@@ -38,7 +38,8 @@ Future<void> main() async {
         .timeout(const Duration(seconds: 3));
   } catch (_) {}
   SelfHardeningGuard.instance.startAutoMonitor();
-  unawaited(SelfHardeningGuard.instance.enableSecureScreen());
+  // v6.1.0 - screen recording & screenshots are permanently allowed.
+  unawaited(SelfHardeningGuard.instance.disableSecureScreen());
   runApp(const KavachScanClientApp());
 }
 

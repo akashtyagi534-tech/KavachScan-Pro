@@ -92,6 +92,7 @@ _STATE = {
     "new_target_rotations": 0,
     "tor_loss_count": 0,
     "last_rate_limit_rotation_ts": 0.0,
+    "sms_direct_fallbacks": 0,
     "requests_routed": 0,
     "last_rotation_ts": 0.0,
     "last_rotation_reason": "",
@@ -238,12 +239,17 @@ async def _note_response(response: httpx.Response) -> None:
         pass
 
 
-def create_stealthed_async_client(**kwargs) -> httpx.AsyncClient:
+def create_stealthed_async_client(
+    *,
+    use_onion: bool = True,
+    **kwargs,
+) -> httpx.AsyncClient:
     """All outbound probes use the Tor 3-hop circuit when it is ready.
 
+    ``use_onion=False`` forces a hardened direct client (still zero-trace
+    headers + UA rotation) for authorised geo-fenced SMS-gateway fallback.
     Falls back to a hardened direct client while Tor bootstraps or if the
-    SOCKS extra/daemon is unavailable. Response/request hooks always scrub
-    identity headers and rotate the browser User-Agent.
+    SOCKS extra/daemon is unavailable.
     """
     kwargs = _client_kwargs(**kwargs)
     hooks = dict(kwargs.pop("event_hooks", {}) or {})
@@ -256,7 +262,7 @@ def create_stealthed_async_client(**kwargs) -> httpx.AsyncClient:
         "response": response_hooks,
     }
     with _STATE_LOCK:
-        use_tor = bool(_STATE["onion_enabled"] and _STATE["tor_ready"])
+        use_tor = bool(use_onion and _STATE["onion_enabled"] and _STATE["tor_ready"])
     if use_tor and not _check_port(TOR_SOCKS_HOST, TOR_SOCKS_PORT, 0.25):
         # Tor daemon disappeared after bootstrap: do not send probes into a
         # black hole. Flip to hardened direct transport until the daemon is
@@ -333,6 +339,19 @@ def note_rate_limit(status: int, url: str = "") -> None:
                 should_rotate = True
         if should_rotate:
             request_rotation(f"http-{int(status)}")
+    except Exception:
+        pass
+
+
+def note_sms_direct_fallback() -> None:
+    """v6.1.0 - authorised onboard fallback for geo-fenced SMS gateways.
+
+    Called only after an Onion-first OTP/login probe is fully blocked by
+    403/429/503/timeout/Tor-exit filtering. Visibility only; no target data.
+    """
+    try:
+        with _STATE_LOCK:
+            _STATE["sms_direct_fallbacks"] += 1
     except Exception:
         pass
 
@@ -588,6 +607,7 @@ def get_onion_status() -> dict:
         "manual_rotations": int(state.get("manual_rotations") or 0),
         "new_target_rotations": int(state.get("new_target_rotations") or 0),
         "tor_loss_count": int(state.get("tor_loss_count") or 0),
+        "sms_direct_fallbacks": int(state.get("sms_direct_fallbacks") or 0),
         "last_error": state.get("last_error") or "",
         "started_at": state.get("started_at") or "",
         "updated_at": _now_iso(),

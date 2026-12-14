@@ -169,7 +169,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
     SelfHardeningGuard.instance.addListener(_onSelfArmorUpdate);
     SelfHardeningGuard.instance.registerWipeCallback(_wipeSensitiveState);
     unawaited(SelfHardeningGuard.instance.evaluate());
-    unawaited(SelfHardeningGuard.instance.enableSecureScreen());
+    // v6.1.0 - keep FLAG_SECURE cleared so recordings/screenshots work.
+    unawaited(SelfHardeningGuard.instance.disableSecureScreen());
     _loadOnionStatus();
     _onionTimer = Timer.periodic(
       const Duration(seconds: 45),
@@ -274,6 +275,22 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
 
   Future<void> _captureSessionBubble() async {
     if (!snifferRunning) await _toggleSniffer();
+    await _openSessionGrabber();
+  }
+
+  // v6.1.0 - prominent 1-tap token capture from the already-open target app.
+  Future<void> _captureTokenLiveFromApp() async {
+    FocusScope.of(context).unfocus();
+    if (!_guardAuthorized()) return;
+    if (!snifferRunning) {
+      await _toggleSniffer();
+    }
+    if (!mounted) return;
+    _snack(
+      hi
+          ? '📡 Live capture ON — target app kholo aur Wallet/Profile screen par jao. Active Bearer token + /v2 endpoints auto-fill honge.'
+          : '📡 Live capture ON — open the target app and its Wallet/Profile screen. The active Bearer token + /v2 endpoints auto-fill.',
+    );
     await _openSessionGrabber();
   }
 
@@ -491,11 +508,7 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                       armor.buildMode == 'release'
                           ? kElectricEmerald
                           : kAlertOrange),
-                  _pocChip(
-                      'FLAG_SECURE: ${armor.secureScreenEnabled ? 'ON' : 'AUTO'}',
-                      armor.secureScreenEnabled
-                          ? kElectricEmerald
-                          : kCyberCyan),
+                  _pocChip('📸 Screen Recording: ALLOWED', kElectricEmerald),
                 ],
               ),
               if (armor.details.isNotEmpty) ...[
@@ -2312,6 +2325,32 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
               ),
             ),
           ],
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: snifferStarting ? null : _captureTokenLiveFromApp,
+              icon: const Icon(Icons.podcasts_rounded, size: 17),
+              label: Text(
+                hi
+                    ? '📡 Capture Token Live from Open App'
+                    : '📡 Capture Token Live from Open App',
+                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: kCyberCyan,
+                foregroundColor: kObsidianBg,
+                padding: const EdgeInsets.symmetric(vertical: 12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            hi
+                ? 'Server native APK HMAC signing maang raha hai (401/403/428)? Yeh button live capture ON karta hai — target app ka Wallet/Profile kholo, active Bearer token + /v2 endpoint auto-fill ho jayega.'
+                : "Server requires native APK HMAC signing (401/403/428)? This turns on live capture — open the target app's Wallet/Profile so its active Bearer token + /v2 endpoint auto-fill.",
+            style: const TextStyle(color: Colors.white54, fontSize: 10, height: 1.3),
+          ),
           if (data.isNotEmpty) _authRouteDiagnostics(data),
           if (data.isNotEmpty) _authReadinessBox(data),
           if (directLoginMsg != null) ...[
@@ -2336,12 +2375,28 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                   data['login_success'] == true ? 'TOKEN CAPTURED' : 'NO TOKEN',
                   success ? kElectricEmerald : kAlertOrange,
                 ),
+                _pocChip(
+                  (data['transport_used'] ?? '').toString() == 'direct-sms-fallback'
+                      ? '📡 Direct SMS Fallback'
+                      : '🛰️ Onion Transport',
+                  (data['transport_used'] ?? '').toString() == 'direct-sms-fallback'
+                      ? kAlertOrange
+                      : kElectricEmerald,
+                ),
                 if ((data['auth_token_masked'] ?? '').toString().isNotEmpty)
                   _pocChip('token ${data['auth_token_masked']}', Colors.white54),
                 if (data['before_balance'] != null)
                   _pocChip('balance ${_money(data['before_balance'])}', kElectricEmerald),
               ],
             ),
+            if ((data['transport_fallback_reason'] ?? '').toString().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                (data['transport_fallback_reason'] ?? '').toString(),
+                style: const TextStyle(
+                    color: kAlertOrange, fontSize: 10, height: 1.3),
+              ),
+            ],
             if ((data['raw_request_curl'] ?? '').toString().isNotEmpty) ...[
               const SizedBox(height: 8),
               Row(

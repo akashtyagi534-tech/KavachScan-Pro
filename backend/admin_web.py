@@ -3,7 +3,7 @@
 import html
 
 
-def render_control_panel_html(csp_nonce: str, app_version: str = "6.0.0") -> str:
+def render_control_panel_html(csp_nonce: str, app_version: str = "6.1.0") -> str:
     safe_nonce = html.escape(csp_nonce, quote=True)
     safe_ver = html.escape(app_version, quote=True)
     template = """<!doctype html>
