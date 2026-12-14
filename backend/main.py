@@ -1317,6 +1317,40 @@ def calculate_score(findings: list[dict]) -> tuple[int, dict]:
     return calculate_calibrated_score(findings)
 
 
+def _action_text(action) -> str:
+    """Normalise priority/remediation actions (str or dict) into display text."""
+    if not action:
+        return ""
+    if isinstance(action, str):
+        return action.strip()
+    if isinstance(action, dict):
+        endpoint = str(action.get("endpoint") or "").strip()
+        method = str(action.get("method") or "").strip()
+        title = str(
+            action.get("fix_title_en")
+            or action.get("title_en")
+            or action.get("title")
+            or action.get("risk_category")
+            or ""
+        ).strip()
+        prefix = f"{method} {endpoint}".strip()
+        text = f"{title} -> {prefix}" if prefix else title
+        return text.strip()
+    return str(action).strip()
+
+
+def _dedupe_actions(actions: list) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for action in actions or []:
+        text = _action_text(action)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+    return out
+
+
 def _clean_token_local(raw: str) -> str:
     return re.sub(r"(?i)^bearer\s+", "", (raw or "").strip()).strip()
 
@@ -5383,12 +5417,10 @@ async def master_autopilot_endpoint(payload: MasterAutopilotPayload, request: Re
             or (recon or {}).get("server_fix_hi")
             or headline_hi
         ),
-        "next_actions": list(
-            dict.fromkeys(
-                [a for a in (tamper.get("next_actions") or []) if a]
-                + [p for p in ((threat_matrix or {}).get("priority_actions") or []) if p]
-                + [(recon or {}).get("server_fix_en") or ""]
-            )
+        "next_actions": _dedupe_actions(
+            [a for a in (tamper.get("next_actions") or []) if a]
+            + list((threat_matrix or {}).get("priority_actions") or [])
+            + [(recon or {}).get("server_fix_en") or ""]
         )[:8],
         "tamper_poc": tamper_poc,
         "client_audit": {

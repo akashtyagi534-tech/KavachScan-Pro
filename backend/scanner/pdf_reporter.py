@@ -576,7 +576,15 @@ def generate_executive_pdf(
                     w.line("  " + code_line, size=6.8, color=colors.HexColor("#1E293B"))
         priority = client_audit.get("priority_actions") or ca_matrix.get("priority_actions") or []
         for action in priority[:6]:
-            w.line("Priority: " + _safe(action, 240), size=7.6, color=ORANGE)
+            if isinstance(action, dict):
+                label = "{} {} - {}".format(
+                    _safe(action.get("method") or "", 8),
+                    _safe(action.get("endpoint") or "", 110),
+                    _safe(action.get("fix_title_en") or action.get("risk_category") or "", 120),
+                )
+            else:
+                label = _safe(action, 240)
+            w.line("Priority: " + label, size=7.6, color=ORANGE)
 
     # ---- Exposed secrets ----------------------------------------------------
     w.heading("Exposed Secrets & Key Rotation Action Plan", CRIMSON)
