@@ -105,6 +105,13 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   Map<String, dynamic>? clientAuditResult;
   final Set<String> clientAuditExpanded = <String>{};
 
+  // v6.2.0 - 1-Tap Master Audit Autopilot + unified single PDF.
+  bool masterAuditLoading = false;
+  int masterStage = 0;
+  String? masterAuditError;
+  Map<String, dynamic>? masterAuditResult;
+  Timer? _masterProgressTimer;
+
   // v5.5.0 - Kavach-Copilot Hinglish AI + voice.
   final copilotCtrl = TextEditingController();
   final KavachVoiceService _voice = KavachVoiceService();
@@ -180,6 +187,8 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
 
   @override
   void dispose() {
+    _masterProgressTimer?.cancel();
+    _masterProgressTimer = null;
     _onionTimer?.cancel();
     _onionTimer = null;
     SelfHardeningGuard.instance.removeListener(_onSelfArmorUpdate);
@@ -403,6 +412,198 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
   }
 
   // ---------------------------------------------------------------------
+  // v6.2.0 - 1-Tap Master Audit Autopilot (Recon -> Session -> Matrix -> PoC)
+  // ---------------------------------------------------------------------
+  String _firstHttpUrl(Iterable<dynamic> values) {
+    for (final raw in values) {
+      final value = raw.toString().trim();
+      if (value.startsWith('http://') || value.startsWith('https://')) {
+        return value;
+      }
+    }
+    return '';
+  }
+
+  Future<void> _runMasterAutopilot() async {
+    FocusScope.of(context).unfocus();
+    if (!_guardAuthorized()) return;
+    final endpointsPool = <String>{...extractedEndpoints, ...liveApiRoutes}
+        .where((e) => e.trim().isNotEmpty)
+        .take(60)
+        .toList();
+    var target = targetCtrl.text.trim();
+    if (target.isEmpty) {
+      target = _firstHttpUrl(endpointsPool);
+      if (target.isNotEmpty) targetCtrl.text = target;
+    }
+    if (target.isEmpty) {
+      setState(() => masterAuditError = hi
+          ? 'Target URL do, ya Advanced Tools me APK / live traffic se endpoints capture karo.'
+          : 'Enter a target URL, or capture endpoints from the APK / live traffic in Advanced Tools.');
+      return;
+    }
+    Map<String, dynamic>? samplePayload;
+    final rawPayload = payloadCtrl.text.trim();
+    if (rawPayload.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawPayload);
+        if (decoded is Map<String, dynamic>) samplePayload = decoded;
+      } catch (_) {}
+    }
+    final original = double.tryParse(originalCtrl.text.trim()) ?? 10;
+    final tampered = double.tryParse(tamperedCtrl.text.trim()) ?? 500;
+    setState(() {
+      masterAuditLoading = true;
+      masterAuditError = null;
+      masterAuditResult = null;
+      masterStage = 1;
+    });
+    _masterProgressTimer?.cancel();
+    // Live 4-step progress: advances while the single server call is running.
+    _masterProgressTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (!mounted || !masterAuditLoading) return;
+      setState(() {
+        if (masterStage < 3) masterStage += 1;
+      });
+    });
+    try {
+      final res = await http
+          .post(
+            Uri.parse('${widget.apiBase}/api/scan/master-autopilot'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'target_base_url': target,
+              'test_token': tokenCtrl.text.trim(),
+              'discovered_endpoints': endpointsPool,
+              'user_mobile': '9876543210',
+              'authorized_test_account': true,
+              'user_name': 'Kavach Auditor',
+              'user_email': 'user@kavachscan.pro',
+              'original_amount': original,
+              'tampered_amount': tampered,
+              'scenario_type': 'master_autopilot',
+              'method': method,
+              'sample_payload': samplePayload,
+            }),
+          )
+          .timeout(const Duration(seconds: 540));
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 400) {
+        throw Exception(decoded is Map
+            ? (decoded['detail'] ?? 'HTTP ${res.statusCode}')
+            : 'HTTP ${res.statusCode}');
+      }
+      if (!mounted) return;
+      _applyMasterResult(
+          decoded is Map<String, dynamic> ? decoded : <String, dynamic>{});
+      setState(() => masterStage = 4);
+      _snack(
+        hi
+            ? '🚀 1-Tap Master Audit complete — sab results auto-sync ho gaye.'
+            : '🚀 1-Tap Master Audit complete — all results auto-synced.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() =>
+          masterAuditError = e.toString().replaceAll('Exception: ', ''));
+    } finally {
+      _masterProgressTimer?.cancel();
+      _masterProgressTimer = null;
+      if (mounted) setState(() => masterAuditLoading = false);
+    }
+  }
+
+  void _applyMasterResult(Map<String, dynamic> map) {
+    final master = map['master_audit_result'] is Map
+        ? Map<String, dynamic>.from(map['master_audit_result'] as Map)
+        : map;
+    final recon =
+        map['recon'] is Map ? Map<String, dynamic>.from(map['recon'] as Map) : null;
+    final session = map['session'] is Map
+        ? Map<String, dynamic>.from(map['session'] as Map)
+        : null;
+    final threat = map['threat_matrix'] is Map
+        ? Map<String, dynamic>.from(map['threat_matrix'] as Map)
+        : null;
+    final pocLab =
+        map['poc_lab'] is Map ? Map<String, dynamic>.from(map['poc_lab'] as Map) : null;
+
+    final endpointSet = <String>{};
+    for (final raw in (map['discovered_endpoints'] as List?) ?? const []) {
+      final value = raw.toString().trim();
+      if (value.startsWith('http')) endpointSet.add(value);
+    }
+    for (final raw in (recon?['discovered_urls'] as List?) ?? const []) {
+      final value = raw.toString().trim();
+      if (value.startsWith('http')) endpointSet.add(value);
+    }
+    for (final raw in ((threat?['client_audit_console_matrix'] as Map?)?['items'] as List?) ??
+        const []) {
+      if (raw is Map) {
+        final value = (raw['endpoint'] ?? '').toString().trim();
+        if (value.startsWith('http')) endpointSet.add(value);
+      }
+    }
+
+    final checks = (pocLab?['checks'] as List?) ?? const [];
+    final capturedToken = (map['captured_token'] ?? '').toString().trim();
+
+    setState(() {
+      masterAuditResult = map;
+      result = map;
+      masterAuditError = null;
+      webReconResult = recon;
+      clientAuditResult = threat;
+      directLoginResult = session;
+      practicalSummary = pocLab?['summary'] is Map
+          ? Map<String, dynamic>.from(pocLab!['summary'] as Map)
+          : null;
+      practicalMatrix = pocLab?['owasp_api_top10'] is Map
+          ? Map<String, dynamic>.from(pocLab!['owasp_api_top10'] as Map)
+          : null;
+      practicalChains = pocLab?['attack_chains'] is Map
+          ? Map<String, dynamic>.from(pocLab!['attack_chains'] as Map)
+          : null;
+      practicalChecks.clear();
+      for (final raw in checks) {
+        if (raw is Map && (raw['check_type'] ?? '').toString().isNotEmpty) {
+          practicalChecks[raw['check_type'].toString()] =
+              Map<String, dynamic>.from(raw);
+        }
+      }
+      extractedEndpoints = endpointSet.toList();
+      liveApiRoutes = endpointSet.take(30).toList();
+      if (capturedToken.isNotEmpty) tokenCtrl.text = capturedToken;
+      final wallet = (map['wallet_endpoint'] ?? session?['balance_url'] ?? '')
+          .toString()
+          .trim();
+      if (wallet.isNotEmpty && balanceCtrl.text.trim().isEmpty) {
+        balanceCtrl.text = wallet;
+      }
+    });
+  }
+
+  Future<void> _downloadMasterPdf() async {
+    final scanId = masterAuditResult?['scan_id'] ?? result?['scan_id'];
+    if (scanId != null) {
+      // v6.2.0 - single unified PDF: Executive Summary + Tamper PoC + Client
+      // Audit Matrix + 16-Check Lab + OWASP Matrix + Remediation Code.
+      await _downloadPdf();
+      return;
+    }
+    if (clientAuditResult != null) {
+      await _downloadClientAuditPdf();
+      return;
+    }
+    _snack(
+      hi
+          ? 'Pehle 🚀 RUN COMPLETE 1-TAP AUDIT chalao — phir unified PDF milega.'
+          : 'Run the 🚀 1-Tap Complete Audit first to get the unified PDF.',
+      isError: true,
+    );
+  }
+
+  // ---------------------------------------------------------------------
   // v5.2.0 - Direct In-App API / OTP Login (no external app needed)
   // ---------------------------------------------------------------------
   // v6.0.0 - automatic Onion stealth status + self-armor reaction.
@@ -449,6 +650,309 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
       liveTokenHint = null;
       capturedEndpointHint = null;
     } catch (_) {}
+  }
+
+  // v6.2.0 - clean primary workflow: one tap runs all four stages.
+  Widget _masterHeroCard() {
+    final masterRaw = masterAuditResult;
+    final master = masterRaw?['master_audit_result'] is Map
+        ? Map<String, dynamic>.from(masterRaw!['master_audit_result'] as Map)
+        : masterRaw;
+    final counts = (master?['counts'] as Map?) ?? const {};
+    final exec = (master?['executive_summary'] as Map?) ?? const {};
+    final headline = (hi ? exec['headline_hi'] : exec['headline_en'])?.toString() ?? '';
+    final score = master?['security_score'];
+    final tokenCaptured = master?['token_captured'] == true;
+    final hasResult = masterRaw != null;
+    return FrostedGlassCard(
+      borderColor: kCyberCyan.withOpacity(0.75),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '🚀 1-Tap Complete Security Audit',
+                  style: TextStyle(
+                      color: kCyberCyan,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 16.5),
+                ),
+              ),
+              _pocChip('v6.2.0', kElectricEmerald),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            hi
+                ? 'Ek hi button: Recon → Session/Routes → Threat Matrix → 16-Check PoC Lab → Unified PDF. Sab results apne aap auto-sync honge.'
+                : 'One button: Recon → Session/Routes → Threat Matrix → 16-Check PoC Lab → Unified PDF. All results auto-sync automatically.',
+            style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
+          ),
+          const SizedBox(height: 12),
+          _label(hi ? 'Target URL / APK API Base' : 'Target URL / APK API Base'),
+          _field(targetCtrl, 'https://api.client.com'),
+          if (apkName.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                _pocChip('📦 $apkName', kCyberCyan),
+                if (apkTokenHint != null) _pocChip('token $apkTokenHint', kAlertOrange),
+              ],
+            ),
+          ],
+          const SizedBox(height: 10),
+          _label(hi
+              ? 'Test Bearer Token (optional — auto-captured)'
+              : 'Test Bearer Token (optional — auto-captured)'),
+          _field(tokenCtrl, 'eyJhbGci...  (optional)', obscure: true),
+          if (liveTokenHint != null) ...[
+            const SizedBox(height: 5),
+            _pocChip('📡 Captured $liveTokenHint', kElectricEmerald),
+          ],
+          CheckboxListTile(
+            value: authorized,
+            onChanged: (v) => setState(() => authorized = v ?? false),
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            activeColor: kElectricEmerald,
+            checkColor: kObsidianBg,
+            title: Text(
+              hi
+                  ? 'Main confirm karta hoon ki yeh mera authorized test account hai.'
+                  : 'I confirm this is my authorized test account.',
+              style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+            ),
+          ),
+          const SizedBox(height: 4),
+          SizedBox(
+            width: double.infinity,
+            height: 54,
+            child: ElevatedButton.icon(
+              onPressed: masterAuditLoading ? null : _runMasterAutopilot,
+              icon: masterAuditLoading
+                  ? const SizedBox(
+                      width: 19,
+                      height: 19,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2.2, color: kObsidianBg),
+                    )
+                  : const Icon(Icons.rocket_launch_rounded, size: 21),
+              label: Text(
+                masterAuditLoading
+                    ? (hi ? 'MASTER AUDIT CHAL RAHI HAI…' : 'MASTER AUDIT RUNNING…')
+                    : (hi
+                        ? '🚀 RUN COMPLETE 1-TAP AUDIT'
+                        : '🚀 RUN COMPLETE 1-TAP AUDIT'),
+                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14.5),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: kElectricEmerald,
+                foregroundColor: kObsidianBg,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          _masterProgressBar(),
+          if (masterAuditError != null) ...[
+            const SizedBox(height: 8),
+            Text(masterAuditError!,
+                style: const TextStyle(color: kAlertCrimson, fontSize: 11.5)),
+          ],
+          if (hasResult) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                _pocChip('Score ${score ?? '--'}/100',
+                    ((score is num && score >= 80) ? kElectricEmerald : kAlertOrange)),
+                _pocChip(
+                    'PoC ${counts['poc_vulnerable'] ?? 0}/${counts['poc_total'] ?? 16}',
+                    ((counts['poc_vulnerable'] ?? 0) > 0) ? kAlertCrimson : kElectricEmerald),
+                _pocChip('Routes to fix ${counts['audit_needs_remediation'] ?? 0}',
+                    ((counts['audit_needs_remediation'] ?? 0) > 0)
+                        ? kAlertOrange
+                        : kElectricEmerald),
+                _pocChip('Recon ${counts['discovered_urls'] ?? 0} URLs', kCyberCyan),
+                if (tokenCaptured)
+                  _pocChip('🔑 Token captured', kElectricEmerald),
+              ],
+            ),
+            if (headline.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(headline,
+                  style: const TextStyle(
+                      color: Colors.white70, fontSize: 11.5, height: 1.35)),
+            ],
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton.icon(
+                onPressed: pdfLoading ? null : _downloadMasterPdf,
+                icon: pdfLoading
+                    ? const SizedBox(
+                        width: 17,
+                        height: 17,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: kObsidianBg),
+                      )
+                    : const Icon(Icons.picture_as_pdf_rounded, size: 19),
+                label: Text(
+                  pdfLoading
+                      ? (hi ? 'Master PDF ban raha…' : 'Building master PDF…')
+                      : (hi
+                          ? '📄 Download Complete Master PoC PDF'
+                          : '📄 Download Complete Master PoC PDF'),
+                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kAlertOrange,
+                  foregroundColor: kObsidianBg,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              hi
+                  ? 'Executive Summary + Tamper PoC + Client Audit Matrix + 16-Check Lab + OWASP Matrix + Remediation Code — sab ek PDF me.'
+                  : 'Executive Summary + Tamper PoC + Client Audit Matrix + 16-Check Lab + OWASP Matrix + Remediation Code — all in one PDF.',
+              style: const TextStyle(color: Colors.white38, fontSize: 9.5, height: 1.3),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _masterProgressBar() {
+    const labels = [
+      '1. Recon',
+      '2. Session/Routes',
+      '3. Threat Matrix',
+      '4. 16-Check PoC Lab',
+    ];
+    final done = masterAuditResult != null;
+    final active = done ? 4 : masterStage;
+    final progress = masterAuditLoading
+        ? (active.clamp(1, 4) / 4).toDouble()
+        : (done ? 1.0 : 0.0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: LinearProgressIndicator(
+            value: progress,
+            minHeight: 6,
+            backgroundColor: kGlassSurface,
+            color: done ? kElectricEmerald : kCyberCyan,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 5,
+          runSpacing: 5,
+          children: List.generate(labels.length, (i) {
+            final stepDone = done || active > i;
+            final stepActive = !done && masterAuditLoading && active == i + 1;
+            return _pocChip(
+              labels[i],
+              stepDone
+                  ? kElectricEmerald
+                  : (stepActive ? kCyberCyan : Colors.white30),
+            );
+          }),
+        ),
+      ],
+    );
+  }
+
+  // v6.2.0 - every existing manual card stays intact inside one clean drawer.
+  Widget _advancedToolsSection() {
+    return Theme(
+      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 6),
+        childrenPadding: const EdgeInsets.only(top: 8),
+        collapsedBackgroundColor: kGlassSurface.withOpacity(0.35),
+        backgroundColor: kGlassSurface.withOpacity(0.35),
+        iconColor: kCyberCyan,
+        collapsedIconColor: kCyberCyan,
+        leading: const Icon(Icons.tune_rounded, color: kCyberCyan),
+        title: const Text(
+          '⚙️ Advanced Manual Tools (Individual Checks & Copilot)',
+          style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w900,
+              fontSize: 13.5),
+        ),
+        subtitle: const Text(
+          'Direct API/OTP Login • Client Audit Console • 16-Check Lab • Kavach-Copilot • Auto-Onion Status',
+          style: TextStyle(color: Colors.white54, fontSize: 10.5),
+        ),
+        children: [
+          _onionStealthCard(),
+          const SizedBox(height: 14),
+          _inputCard(),
+          const SizedBox(height: 14),
+          _directApiLoginCard(),
+          const SizedBox(height: 14),
+          _copilotCard(),
+          const SizedBox(height: 14),
+          _clientAuditConsoleCard(),
+          const SizedBox(height: 14),
+          _practicalLabCard(),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: ElevatedButton.icon(
+              onPressed: running ? null : _run,
+              icon: running
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: kObsidianBg),
+                    )
+                  : const Icon(Icons.bolt_rounded),
+              label: Text(
+                running
+                    ? (hi ? 'Live verification chal rahi hai...' : 'Running live verification...')
+                    : (hi
+                        ? '⚡ Run Token Tampering & ₹10 → ₹500 Check'
+                        : '⚡ Run Token Tampering & ₹10 → ₹500 Check'),
+                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: kAlertOrange,
+                foregroundColor: kObsidianBg,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+              ),
+            ),
+          ),
+          if (errorMsg != null) ...[
+            const SizedBox(height: 12),
+            Text(errorMsg!,
+                style: const TextStyle(color: kAlertCrimson, fontSize: 12.5)),
+          ],
+          if (result != null) ...[
+            const SizedBox(height: 18),
+            _resultCard(),
+          ],
+        ],
+      ),
+    );
   }
 
   Widget _onionStealthCard() {
@@ -1891,53 +2395,9 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
         children: [
           _introCard(),
           const SizedBox(height: 14),
-          _onionStealthCard(),
+          _masterHeroCard(),
           const SizedBox(height: 14),
-          _inputCard(),
-          const SizedBox(height: 14),
-          _directApiLoginCard(),
-          const SizedBox(height: 14),
-          _copilotCard(),
-          const SizedBox(height: 14),
-          _clientAuditConsoleCard(),
-          const SizedBox(height: 14),
-          _practicalLabCard(),
-          const SizedBox(height: 14),
-          SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: ElevatedButton.icon(
-              onPressed: running ? null : _run,
-              icon: running
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: kObsidianBg),
-                    )
-                  : const Icon(Icons.bolt_rounded),
-              label: Text(
-                running
-                    ? (hi ? 'Live verification chal rahi hai...' : 'Running live verification...')
-                    : (hi
-                        ? '⚡ Run Token Tampering & ₹10 → ₹500 Check'
-                        : '⚡ Run Token Tampering & ₹10 → ₹500 Check'),
-                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: kAlertOrange,
-                foregroundColor: kObsidianBg,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              ),
-            ),
-          ),
-          if (errorMsg != null) ...[
-            const SizedBox(height: 12),
-            Text(errorMsg!, style: const TextStyle(color: kAlertCrimson, fontSize: 12.5)),
-          ],
-          if (result != null) ...[
-            const SizedBox(height: 18),
-            _resultCard(),
-          ],
+          _advancedToolsSection(),
         ],
       ),
     );
@@ -2639,28 +3099,6 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              SizedBox(
-                height: 40,
-                child: OutlinedButton.icon(
-                  onPressed: (clientAuditResult == null || clientAuditPdfLoading)
-                      ? null
-                      : _downloadClientAuditPdf,
-                  icon: clientAuditPdfLoading
-                      ? const SizedBox(
-                          width: 13,
-                          height: 13,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: kElectricEmerald),
-                        )
-                      : const Icon(Icons.picture_as_pdf_rounded, size: 16),
-                  label: const Text('PoC PDF', style: TextStyle(fontSize: 11)),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: kElectricEmerald,
-                    side: BorderSide(color: kElectricEmerald.withOpacity(0.6)),
-                  ),
-                ),
-              ),
             ],
           ),
           if (clientAuditError != null) ...[
@@ -3340,37 +3778,6 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
               }).toList(),
             ),
           ],
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: (result?['scan_id'] == null || pdfLoading) ? null : _downloadPdf,
-                  icon: pdfLoading
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.picture_as_pdf_rounded, size: 16),
-                  label: Text(hi ? 'Synced PDF Download' : 'Synced PDF Download',
-                      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: kAlertOrange,
-                    side: BorderSide(color: kAlertOrange.withOpacity(0.6)),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (result?['scan_id'] == null)
-            const Padding(
-              padding: EdgeInsets.only(top: 6),
-              child: Text(
-                'Run the 1-click full audit below to attach these results to a PDF.',
-                style: TextStyle(color: Colors.white38, fontSize: 10),
-              ),
-            ),
         ],
       ),
     );
@@ -4074,40 +4481,20 @@ class _ApiTamperScreenState extends State<ApiTamperScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: ElevatedButton.icon(
-                onPressed: pdfLoading ? null : _downloadPdf,
-                icon: const Icon(Icons.picture_as_pdf_rounded, size: 17),
-                label: Text(
-                  pdfLoading
-                      ? (hi ? 'PDF ban raha...' : 'Building PDF...')
-                      : (hi ? 'Download PoC PDF Report' : 'Download PoC PDF Report'),
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kElectricEmerald,
-                  foregroundColor: kObsidianBg,
-                ),
-              ),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: () => _copy('Server fix', data['server_fix']?.toString()),
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            label: Text(
+              hi ? 'Copy Server Fix' : 'Copy Server Fix',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: () => _copy('Server fix', data['server_fix']?.toString()),
-                icon: const Icon(Icons.copy_rounded, size: 16),
-                label: Text(
-                  hi ? 'Copy Server Fix' : 'Copy Server Fix',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-                ),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: kCyberCyan,
-                  side: const BorderSide(color: kCyberCyan),
-                ),
-              ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: kCyberCyan,
+              side: const BorderSide(color: kCyberCyan),
             ),
-          ],
+          ),
         ),
         const SizedBox(height: 8),
         SizedBox(

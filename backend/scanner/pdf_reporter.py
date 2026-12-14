@@ -522,6 +522,62 @@ def generate_executive_pdf(
         if deep.get("server_fix_hi"):
             w.line("Recon fix (HI): " + _safe(deep.get("server_fix_hi"), 400), size=7.6, color=SLATE)
 
+    # ---- v6.2.0 Client Audit & Threat-Model Matrix (unified master PDF) -----
+    client_audit = ai.get("client_audit") or {}
+    ca_matrix = client_audit.get("client_audit_console_matrix") or {}
+    ca_items = ca_matrix.get("items") or []
+    if ca_items:
+        ca_summary = client_audit.get("summary") or ca_matrix.get("summary") or {}
+        ca_scorecard = client_audit.get("executive_scorecard") or {}
+        posture = str(ca_scorecard.get("posture") or "NOT RUN")
+        posture_color = EMERALD if posture == "STRONG" else (ORANGE if posture == "MODERATE" else CRIMSON)
+        w.heading("Client Audit & Threat-Model Matrix (Unified Master PDF)", posture_color)
+        w.line(
+            "Endpoints: {}  |  Needs remediation: {}  |  Protected: {}  |  Posture: {}  |  Risk score: {}".format(
+                _safe(ca_summary.get("total_endpoints", len(ca_items)), 8),
+                _safe(ca_summary.get("needs_remediation"), 8),
+                _safe(ca_summary.get("protected"), 8),
+                posture,
+                _safe(ca_scorecard.get("risk_score"), 8),
+            ),
+            "Helvetica-Bold",
+            9,
+            posture_color,
+        )
+        for item in ca_items[:18]:
+            status = str(item.get("status") or "PROTECTED")
+            row_color = CRIMSON if status == "NEEDS_REMEDIATION" else EMERALD
+            w.ensure(42)
+            w.line(
+                "{} {}  ->  {} (HTTP {})".format(
+                    _safe(item.get("method") or "GET", 8),
+                    _safe(item.get("path") or item.get("endpoint") or "-", 120),
+                    status,
+                    _safe(item.get("http_status"), 8),
+                ),
+                "Helvetica-Bold",
+                8.2,
+                row_color,
+            )
+            flagged = [
+                str(c.get("title_en") or "")
+                for c in (item.get("checks") or [])
+                if isinstance(c, dict) and c.get("status") == "NEEDS_REMEDIATION"
+            ]
+            if flagged:
+                w.line("Flagged: " + _safe(", ".join(flagged[:4]), 260), size=7.6, color=row_color)
+            rem = item.get("remediation") if isinstance(item.get("remediation"), dict) else {}
+            if rem.get("explain_en"):
+                w.line("Fix (EN): " + _safe(rem.get("explain_en"), 300), size=7.5, color=SLATE)
+            code = rem.get("python") or rem.get("node") or rem.get("java") or ""
+            if code:
+                w.line("Remediation snippet:", "Helvetica-Bold", 7.4, CYAN)
+                for code_line in _safe(code, 500).splitlines()[:5]:
+                    w.line("  " + code_line, size=6.8, color=colors.HexColor("#1E293B"))
+        priority = client_audit.get("priority_actions") or ca_matrix.get("priority_actions") or []
+        for action in priority[:6]:
+            w.line("Priority: " + _safe(action, 240), size=7.6, color=ORANGE)
+
     # ---- Exposed secrets ----------------------------------------------------
     w.heading("Exposed Secrets & Key Rotation Action Plan", CRIMSON)
     if not exposed_keys:

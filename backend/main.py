@@ -147,7 +147,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "6.1.0"
+APP_VERSION = "6.2.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -1066,6 +1066,23 @@ class AccessControlAuditPayload(BaseModel):
     authorized_test_account: bool = False
 
 
+class MasterAutopilotPayload(BaseModel):
+    """v6.2.0 - single-call 4-stage 1-Tap Master Audit Autopilot."""
+
+    target_base_url: str = ""
+    test_token: str = ""
+    discovered_endpoints: list = []
+    user_mobile: str = "9876543210"
+    authorized_test_account: bool = False
+    user_name: str = "Kavach Auditor"
+    user_email: str = "user@kavachscan.pro"
+    original_amount: float = 10
+    tampered_amount: float = 500
+    scenario_type: str = "full_capability_matrix"
+    method: str = "POST"
+    sample_payload: dict | None = None
+
+
 class CopilotAdvisePayload(BaseModel):
     question: str = ""
     target_url: str = ""
@@ -1298,6 +1315,33 @@ def check_and_increment_quota(mobile: str):
 
 def calculate_score(findings: list[dict]) -> tuple[int, dict]:
     return calculate_calibrated_score(findings)
+
+
+def _clean_token_local(raw: str) -> str:
+    return re.sub(r"(?i)^bearer\s+", "", (raw or "").strip()).strip()
+
+
+def _master_wallet_endpoint(endpoints: list[str], session: dict) -> str:
+    """Best wallet/balance/profile endpoint discovered by recon or session."""
+    for key in ("balance_url", "suggested_balance_url"):
+        value = str((session or {}).get(key) or "").strip()
+        if value:
+            return value
+    auto = (session or {}).get("auto_fill_tamper_config") or {}
+    value = str(auto.get("suggested_balance_url") or "").strip()
+    if value:
+        return value
+    for hint in ("wallet", "balance", "profile", "account", "user"):
+        for url in endpoints or []:
+            low = str(url).lower()
+            if hint in low and low.startswith(("http://", "https://")):
+                return str(url)
+    return str((endpoints or [""])[0] or "")
+
+
+async def _stage_result(stage_coro):
+    value, _entry = await stage_coro
+    return value
 
 
 def evaluate_and_record(
@@ -1859,6 +1903,9 @@ async def app_live_config(request: Request):
             {"id": "mobile_fingerprint_headers", "name": "Mobile Device-Fingerprint & App-Metadata Header Synthesis", "version": "6.1.0", "enabled": True},
             {"id": "live_token_capture_button", "name": "1-Tap Capture Token Live from Open App", "version": "6.1.0", "enabled": True},
             {"id": "form_encoded_auth_variants", "name": "URL-Encoded Auth Payload Variants", "version": "6.1.0", "enabled": True},
+            {"id": "master_audit_autopilot", "name": "1-Tap Master Audit Autopilot (4-Stage Single Call)", "version": "6.2.0", "enabled": True},
+            {"id": "unified_master_pdf", "name": "Unified Single Master PoC PDF Export", "version": "6.2.0", "enabled": True},
+            {"id": "simplified_clean_ui", "name": "Clean 1-Button UI with Collapsible Advanced Tools", "version": "6.2.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -5047,6 +5094,470 @@ async def access_control_audit_endpoint(payload: AccessControlAuditPayload, requ
         source_ip=_client_ip(request),
     )
     return result
+
+
+@app.post("/api/scan/master-autopilot")
+async def master_autopilot_endpoint(payload: MasterAutopilotPayload, request: Request):
+    """v6.2.0 - ONE call runs Recon -> Session -> Threat Matrix -> 16-Check PoC.
+
+    Additive orchestration of the existing authorized engines. Every stage is
+    non-destructive, static-HTML-200 filtered, SSRF-guarded and audit-logged.
+    """
+    check_not_locked_down()
+    if payload.authorized_test_account is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized_test_account=true confirmation is required",
+        )
+    target = (payload.target_base_url or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="target_base_url is required")
+    check_and_increment_quota(payload.user_mobile)
+    run_id = uuid.uuid4().hex
+    started_all = time.perf_counter()
+    token = _clean_token_local(payload.test_token)
+    stages: list[dict] = []
+
+    async def _run_stage(stage_no: int, stage_id: str, name_en: str, runner):
+        stage_started = time.perf_counter()
+        try:
+            value = await runner()
+            entry = {
+                "stage": stage_no,
+                "id": stage_id,
+                "name_en": name_en,
+                "ok": True,
+                "duration_ms": int((time.perf_counter() - stage_started) * 1000),
+            }
+            stages.append(entry)
+            return value, entry
+        except Exception as exc:
+            entry = {
+                "stage": stage_no,
+                "id": stage_id,
+                "name_en": name_en,
+                "ok": False,
+                "duration_ms": int((time.perf_counter() - stage_started) * 1000),
+                "error": str(exc)[:240],
+            }
+            stages.append(entry)
+            return None, entry
+
+    # ---------------- Stage 1 - Deep Web & Endpoint Recon ----------------
+    recon = await _stage_result(
+        _run_stage(
+            1,
+            "recon",
+            "Deep Web & Endpoint Recon (JS bundles, hidden /v2 routes, admin clues)",
+            lambda: run_deep_web_recon(
+                target,
+                auth_token=token,
+                secondary_test_token="",
+                authorized=True,
+            ),
+        )
+    )
+
+    recon_urls = [
+        str(u).strip()
+        for u in ((recon or {}).get("discovered_urls") or [])
+        if str(u).strip().lower().startswith(("http://", "https://"))
+    ]
+    endpoint_pool = list(
+        dict.fromkeys(
+            [
+                str(e).strip()
+                for e in (payload.discovered_endpoints or [])
+                if str(e).strip().lower().startswith(("http://", "https://"))
+            ]
+            + recon_urls
+        )
+    )[:60]
+    if recon is not None:
+        stages[-1]["summary"] = {
+            "discovered_urls": len(recon_urls),
+            "findings": len(recon.get("findings") or []),
+            "hidden_api_routes": len(
+                ((recon.get("engines") or {}).get("js_bundles") or {}).get("hidden_api_routes")
+                or []
+            ),
+            "paths_probed": ((recon.get("engines") or {}).get("path_prober") or {}).get("probed"),
+        }
+
+    # ---------------- Stage 2 - Auto Session / Guest Probe ----------------
+    session: dict = {}
+    if not token:
+        session, session_stage = await _run_stage(
+            2,
+            "session",
+            "Auto-Fill & Session/Guest Probe (device token + wallet endpoint)",
+            lambda: direct_api_guest_login(
+                target_url=target,
+                device_id=f"kavach-{run_id[:12]}",
+                balance_check_url="",
+                extracted_routes=endpoint_pool,
+            ),
+        )
+        session = session or {}
+        captured = _clean_token_local(session.get("auth_token") or "")
+        if captured:
+            token = captured
+        if session_stage.get("ok"):
+            wallet_guess = _master_wallet_endpoint(endpoint_pool, session)
+            session_stage["summary"] = {
+                "token_captured": bool(token),
+                "transport_used": session.get("transport_used"),
+                "wallet_endpoint": wallet_guess,
+                "routes_probed": len(session.get("probed_routes_summary") or []),
+            }
+    else:
+        stages.append(
+            {
+                "stage": 2,
+                "id": "session",
+                "name_en": "Auto-Fill & Session/Guest Probe (token supplied)",
+                "ok": True,
+                "duration_ms": 0,
+                "summary": {
+                    "token_captured": True,
+                    "transport_used": "supplied-test-token",
+                    "wallet_endpoint": _master_wallet_endpoint(endpoint_pool, {}),
+                },
+            }
+        )
+
+    wallet_endpoint = _master_wallet_endpoint(endpoint_pool, session)
+
+    # ---------------- Stage 3 - Client Audit / Threat-Model Matrix ----------------
+    threat_matrix = await _stage_result(
+        _run_stage(
+            3,
+            "threat_matrix",
+            "Client Audit & Threat-Model Matrix (schema, JWT, state, cache, IDOR/RBAC)",
+            lambda: run_access_control_audit(
+                target_base_url=target,
+                test_token=token,
+                discovered_endpoints=endpoint_pool,
+                authorized_test_account=True,
+            ),
+        )
+    )
+    if threat_matrix is not None:
+        matrix = threat_matrix.get("client_audit_console_matrix") or {}
+        summary = threat_matrix.get("summary") or matrix.get("summary") or {}
+        scorecard = threat_matrix.get("executive_scorecard") or {}
+        stages[-1]["summary"] = {
+            "endpoints": summary.get("total_endpoints"),
+            "needs_remediation": summary.get("needs_remediation"),
+            "protected": summary.get("protected"),
+            "posture": scorecard.get("posture"),
+            "risk_score": scorecard.get("risk_score"),
+        }
+
+    # ---------------- Stage 4 - Practical 16-Check PoC Lab + Tamper Proof ----------------
+    async def _stage4():
+        tamper = await run_all_in_one_tamper_poc(
+            target_url=target,
+            balance_check_url=wallet_endpoint,
+            auth_token=token,
+            original_amount=payload.original_amount,
+            tampered_amount=payload.tampered_amount,
+            sample_payload=payload.sample_payload,
+            authorized_test_account=True,
+            api_keys=[key for _, key in get_server_ai_keys()],
+            model="",
+            method=payload.method or "POST",
+            scenario_type=payload.scenario_type or "full_capability_matrix",
+            discovered_endpoints=endpoint_pool,
+        )
+        practical = await build_practical_lab_from_tamper(
+            tamper=tamper if isinstance(tamper, dict) else {},
+            target_url=target,
+            balance_check_url=wallet_endpoint,
+            auth_token=token,
+            test_phone="",
+            test_otp="",
+            login_url="",
+            original_amount=payload.original_amount,
+            tampered_amount=payload.tampered_amount,
+            sample_payload=payload.sample_payload,
+            method=payload.method or "POST",
+            discovery=recon or {},
+            run_otp_checks=False,
+        )
+        return {"tamper": tamper, "practical": practical}
+
+    stage4 = await _stage_result(_run_stage(
+        4,
+        "poc_lab",
+        "Practical 16-Check PoC Lab & Tamper Proof + Bilingual AI Summary",
+        _stage4,
+    )) or {}
+    tamper = stage4.get("tamper") or {}
+    practical = stage4.get("practical") or {}
+    if stage4:
+        p_summary = practical.get("summary") or {}
+        stages[-1]["summary"] = {
+            "total_checks": p_summary.get("total_checks"),
+            "vulnerable": p_summary.get("vulnerable_count"),
+            "protected": p_summary.get("protected_count"),
+            "verdict": tamper.get("verdict"),
+        }
+
+    # ---------------- Merge findings / matrices / remediation ----------------
+    findings: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add_finding(item: dict):
+        if not isinstance(item, dict):
+            return
+        key = (
+            str(item.get("title_en") or item.get("title") or ""),
+            str(item.get("endpoint") or item.get("exact_location") or ""),
+        )
+        if key in seen:
+            return
+        seen.add(key)
+        findings.append(item)
+
+    for item in (tamper.get("findings") or []):
+        _add_finding(item)
+    for item in ((recon or {}).get("findings") or []):
+        _add_finding(item)
+    matrix = (threat_matrix or {}).get("client_audit_console_matrix") or {}
+    for item in (matrix.get("items") or []):
+        if not isinstance(item, dict) or item.get("status") != "NEEDS_REMEDIATION":
+            continue
+        rem = item.get("remediation") if isinstance(item.get("remediation"), dict) else {}
+        flagged = ", ".join(
+            str(c.get("title_en") or "")
+            for c in (item.get("checks") or [])
+            if isinstance(c, dict) and c.get("status") == "NEEDS_REMEDIATION"
+        )
+        _add_finding(
+            {
+                "title_en": f"{item.get('risk_category') or 'Access Control'} · {item.get('method')} {item.get('path')}",
+                "title_hi": rem.get("title_hi") or item.get("risk_category") or "Access Control",
+                "category": item.get("risk_category") or "Access Control",
+                "severity": item.get("risk_level") or "High",
+                "exact_location": f"{item.get('method')} {item.get('endpoint')} (HTTP {item.get('http_status')})",
+                "description_en": f"Flagged checks: {flagged}",
+                "remediation_en": rem.get("explain_en") or "",
+                "remediation_code": rem.get("python") or "",
+                "fix_code": rem.get("python") or "",
+                "endpoint": item.get("endpoint"),
+            }
+        )
+
+    p_summary = practical.get("summary") or {}
+    audit_summary = (threat_matrix or {}).get("summary") or {}
+    scorecard = (threat_matrix or {}).get("executive_scorecard") or {}
+    poc_vuln = int(p_summary.get("vulnerable_count") or 0)
+    poc_total = int(p_summary.get("total_checks") or len(practical.get("checks") or []))
+    needs_fix = int(audit_summary.get("needs_remediation") or 0)
+    protected_count = int(audit_summary.get("protected") or 0)
+    headline_en = (
+        f"1-Tap Master Audit complete: {poc_vuln}/{poc_total or 16} live PoC checks vulnerable, "
+        f"{needs_fix} route(s) need remediation, {protected_count} route(s) protected."
+    )
+    headline_hi = (
+        f"1-Tap Master Audit complete: {poc_vuln}/{poc_total or 16} live PoC checks vulnerable, "
+        f"{needs_fix} route(s) me fix chahiye, {protected_count} route(s) protected hain."
+    )
+    tamper_poc = {
+        **(tamper if isinstance(tamper, dict) else {}),
+        "practical_lab": practical,
+        "admin_panel": tamper.get("admin_panel") if isinstance(tamper, dict) else {},
+    }
+    ai_summary = {
+        "engine": "master-autopilot (recon + session + access-control + practical-lab)",
+        "headline_en": headline_en,
+        "headline_hi": headline_hi,
+        "summary_en": (
+            (tamper.get("proof_summary_en") if isinstance(tamper, dict) else "")
+            or (recon or {}).get("server_fix_en")
+            or headline_en
+        ),
+        "summary_hi": (
+            (tamper.get("proof_summary_hi") if isinstance(tamper, dict) else "")
+            or (recon or {}).get("server_fix_hi")
+            or headline_hi
+        ),
+        "next_actions": list(
+            dict.fromkeys(
+                [a for a in (tamper.get("next_actions") or []) if a]
+                + [p for p in ((threat_matrix or {}).get("priority_actions") or []) if p]
+                + [(recon or {}).get("server_fix_en") or ""]
+            )
+        )[:8],
+        "tamper_poc": tamper_poc,
+        "client_audit": {
+            "summary": audit_summary,
+            "executive_scorecard": scorecard,
+            "client_audit_console_matrix": matrix,
+            "priority_actions": (threat_matrix or {}).get("priority_actions") or [],
+            "coverage_by_category": (threat_matrix or {}).get("coverage_by_category") or {},
+        },
+        "recon": {
+            "origin": (recon or {}).get("origin"),
+            "discovered_urls": recon_urls[:40],
+            "findings": (recon or {}).get("findings") or [],
+            "server_fix_en": (recon or {}).get("server_fix_en"),
+            "server_fix_hi": (recon or {}).get("server_fix_hi"),
+        },
+        # Existing PDF reporter renders this section unchanged.
+        "deep_web_recon": recon or {},
+    }
+    target_name = urlparse(target).netloc or target
+    report = evaluate_and_record(
+        payload.user_name or "Kavach Auditor",
+        payload.user_mobile or "9876543210",
+        payload.user_email or "user@kavachscan.pro",
+        "Master 1-Tap Autopilot",
+        target_name,
+        findings,
+        xray_modules={
+            "master_autopilot": {
+                "run_id": run_id,
+                "stages": stages,
+                "recon": ai_summary["recon"],
+                "session": {
+                    k: v
+                    for k, v in (session or {}).items()
+                    if k not in ("auth_token", "probes", "raw_request_curl")
+                },
+                "threat_matrix": {
+                    "summary": audit_summary,
+                    "executive_scorecard": scorecard,
+                    "priority_actions": (threat_matrix or {}).get("priority_actions") or [],
+                },
+                "practical_summary": p_summary,
+                "verdict": tamper.get("verdict"),
+            }
+        },
+        ai_summary=ai_summary,
+    )
+
+    _record_audit_trail(
+        event_type="master_autopilot_audit",
+        run_id=run_id,
+        endpoint=target,
+        method="POST",
+        target_url=target,
+        token_masked=mask_token(token),
+        detail=(
+            "stages="
+            + ",".join(f"{s.get('stage')}:{s.get('ok')}" for s in stages)
+            + f" recon_urls={len(recon_urls)}"
+            + f" audit_needs_fix={needs_fix}"
+            + f" poc_vuln={poc_vuln}/{poc_total}"
+            + f" verdict={tamper.get('verdict')}"
+            + f" scan_id={report.get('scan_id')}"
+        ),
+        source_ip=_client_ip(request),
+    )
+    _record_telemetry(
+        user_mobile=payload.user_mobile,
+        event_type="master_autopilot_audit",
+        target_name=target_name,
+        ai_reply_summary=headline_en[:180],
+        threat_score=int(report.get("security_score") or 100),
+    )
+
+    master_audit_result = {
+        "run_id": run_id,
+        "audit_mode": "1_tap_master_autopilot",
+        "authorized_test_account": True,
+        "target_base_url": target,
+        "target_name": target_name,
+        "wallet_endpoint": wallet_endpoint,
+        "token_masked": mask_token(token),
+        "token_captured": bool(token),
+        "stages": stages,
+        "recon": recon or {},
+        "session": session or {},
+        "threat_matrix": threat_matrix or {},
+        "poc_lab": practical,
+        "tamper": tamper,
+        "owasp_api_top10": practical.get("owasp_api_top10") or {},
+        "attack_chains": practical.get("attack_chains")
+        or synthesize_attack_chains(practical.get("checks") or []),
+        "remediation": (threat_matrix or {}).get("priority_actions") or [],
+        "findings": findings,
+        "executive_summary": {
+            "headline_en": headline_en,
+            "headline_hi": headline_hi,
+            "summary_en": ai_summary["summary_en"],
+            "summary_hi": ai_summary["summary_hi"],
+            "next_actions": ai_summary["next_actions"],
+        },
+        "counts": {
+            "recon_findings": len((recon or {}).get("findings") or []),
+            "discovered_urls": len(recon_urls),
+            "audit_needs_remediation": needs_fix,
+            "audit_protected": protected_count,
+            "poc_total": poc_total,
+            "poc_vulnerable": poc_vuln,
+            "poc_protected": int(p_summary.get("protected_count") or 0),
+            "findings_total": len(findings),
+        },
+        "verdict": tamper.get("verdict"),
+        "verdict_label_en": tamper.get("verdict_label_en"),
+        "verdict_label_hi": tamper.get("verdict_label_hi"),
+        "scan_id": report.get("scan_id"),
+        "security_score": report.get("security_score"),
+        "summary": report.get("summary"),
+        "pdf_url": f"/api/report/pdf/{report.get('scan_id')}",
+        "master_pdf_url": f"/api/report/pdf/{report.get('scan_id')}",
+        "poc_bundle_url": f"/api/report/poc-bundle/{report.get('scan_id')}",
+        "safety": {
+            "authorized_test_account_required": True,
+            "third_party_accounts_modified": False,
+            "raw_token_stored": False,
+            "static_html_200_rejected": True,
+            "ssrf_guard": True,
+            "non_destructive_probes": True,
+        },
+    }
+
+    return {
+        "ok": True,
+        "version": APP_VERSION,
+        "audit_mode": "1_tap_master_autopilot",
+        "authorized_test_account": True,
+        "run_id": run_id,
+        "target_base_url": target,
+        "token_masked": mask_token(token),
+        "captured_token": token,
+        "token_captured": bool(token),
+        "wallet_endpoint": wallet_endpoint,
+        "discovered_endpoints": endpoint_pool,
+        "progress": {
+            "current_stage": 4,
+            "total_stages": 4,
+            "percent": 100,
+            "stage_ids": ["recon", "session", "threat_matrix", "poc_lab"],
+            "elapsed_ms": int((time.perf_counter() - started_all) * 1000),
+        },
+        "stages": stages,
+        "recon": recon or {},
+        "session": session or {},
+        "threat_matrix": threat_matrix or {},
+        "poc_lab": practical,
+        "practical_results": practical.get("checks") or [],
+        "practical_summary": p_summary,
+        "tamper": tamper,
+        "owasp_api_top10": practical.get("owasp_api_top10") or {},
+        "attack_chains": master_audit_result["attack_chains"],
+        "scan_id": report.get("scan_id"),
+        "security_score": report.get("security_score"),
+        "summary": report.get("summary"),
+        "pdf_url": master_audit_result["pdf_url"],
+        "master_pdf_url": master_audit_result["master_pdf_url"],
+        "poc_bundle_url": master_audit_result["poc_bundle_url"],
+        "master_audit_result": master_audit_result,
+        "safety": master_audit_result["safety"],
+    }
 
 
 @app.post("/api/ai/copilot-advise")
