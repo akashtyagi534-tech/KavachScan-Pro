@@ -16,6 +16,7 @@ Every active probe is:
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import json
 import re
@@ -360,8 +361,25 @@ def _extract_token(obj, depth: int = 0):
             if found:
                 return found
     elif isinstance(obj, str) and obj.count(".") == 2 and len(obj) > 30:
-        return obj
+        # v5.9.0 - only accept a genuine JWT shape, never a URL / domain string.
+        if _looks_like_jwt(obj):
+            return obj
     return ""
+
+
+def _looks_like_jwt(value: str) -> bool:
+    parts = (value or "").split(".")
+    if len(parts) != 3:
+        return False
+    header = parts[0]
+    if not header.startswith("eyJ"):
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(header + "=" * (-len(header) % 4))
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return False
+    return isinstance(data, dict) and bool(data.get("alg"))
 
 
 def _token_from_response(resp: httpx.Response, body) -> tuple[str, str]:
@@ -1014,12 +1032,15 @@ def _route_diagnostics(attempts: list[dict]) -> dict:
         seen.add(url)
         status = int(attempt.get("status") or 0)
         content_type = (attempt.get("content_type") or "").lower()
+        is_html = bool(attempt.get("static_html")) or "text/html" in content_type
         if status == 0:
             category = "network_error"
-        elif attempt.get("static_html") or "text/html" in content_type:
-            category = "static_html_200_filtered"
         elif status == 404:
             category = "not_found"
+        elif is_html and 200 <= status < 300:
+            category = "static_html_200_filtered"
+        elif is_html:
+            category = "html_error_page"
         elif status in (400, 401, 403, 409, 422, 429):
             category = "rejected"
         elif 200 <= status < 300:

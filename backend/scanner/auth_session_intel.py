@@ -236,8 +236,26 @@ def build_auth_readiness(result: dict, mode: str = "") -> dict:
         if result.get("before_balance") is not None:
             score += 5
     blockers = _blockers(result)
+    body = result.get("json_response")
+    acked = False
+    if isinstance(body, dict):
+        for key in ("success", "sent", "ok", "is_success"):
+            if body.get(key) is True:
+                acked = True
+                break
+        if not acked:
+            for key in ("message", "msg", "status", "code"):
+                value = body.get(key)
+                if isinstance(value, str) and any(
+                    word in value.lower() for word in ("sent", "success", "ok", "otp")
+                ):
+                    acked = True
+                    break
+                if key == "code" and value in (0, "0", 200, "200"):
+                    acked = True
+                    break
     otp_ready = bool(result.get("otp_leaked_in_response")) or (
-        200 <= int(result.get("http_status") or 0) < 300
+        200 <= int(result.get("http_status") or 0) < 300 and acked
     )
     if mode == "otp_send" and otp_ready:
         score += 20
