@@ -200,8 +200,12 @@ def _client_kwargs(**kwargs) -> dict:
     return kwargs
 
 
-def _scrub_request(request: httpx.Request) -> None:
-    """Automatic zero-trace scrub + browser UA rotation for every outbound probe."""
+async def _scrub_request(request: httpx.Request) -> None:
+    """Automatic zero-trace scrub + browser UA rotation for every outbound probe.
+
+    Must be ``async``: httpx awaits every request event hook, so a sync hook
+    would raise ``TypeError: 'NoneType' object can't be awaited``.
+    """
     try:
         for name in list(request.headers.keys()):
             low = name.lower()
@@ -221,7 +225,7 @@ def _scrub_request(request: httpx.Request) -> None:
         pass
 
 
-def _note_response(response: httpx.Response) -> None:
+async def _note_response(response: httpx.Response) -> None:
     try:
         if int(response.status_code or 0) in (403, 429):
             note_rate_limit(int(response.status_code), str(response.url))
@@ -328,17 +332,52 @@ async def _refresh_exit_identity() -> None:
     proxy = TOR_PROXY_URL
     exit_ip = ""
     verified = False
+    error = ""
     try:
         async with httpx.AsyncClient(
-            proxy=proxy, timeout=httpx.Timeout(10.0, connect=6.0)
+            proxy=proxy, timeout=httpx.Timeout(12.0, connect=8.0)
         ) as client:
-            response = await client.get("https://check.torproject.org/api/ip")
-            data = response.json() if response.status_code < 400 else {}
-            exit_ip = str(data.get("IP") or "").strip()
-            verified = bool(data.get("IsTor"))
+            try:
+                response = await client.get("https://check.torproject.org/api/ip")
+                if response.status_code < 400:
+                    try:
+                        data = response.json()
+                    except ValueError:
+                        data = {}
+                    if isinstance(data, dict):
+                        exit_ip = str(data.get("IP") or "").strip()
+                        verified = bool(data.get("IsTor"))
+            except Exception as exc:
+                error = f"tor-exit-api: {type(exc).__name__}"
+            if not exit_ip:
+                # Some exit nodes get an HTML challenge from check.torproject.
+                for probe in (
+                    "https://api.ipify.org?format=json",
+                    "https://icanhazip.com",
+                ):
+                    try:
+                        response = await client.get(probe)
+                        if response.status_code >= 400:
+                            continue
+                        text = ""
+                        if probe.endswith("json"):
+                            try:
+                                payload = response.json()
+                                text = str(payload.get("ip") or "").strip()
+                            except ValueError:
+                                text = ""
+                        else:
+                            text = response.text.strip()
+                        if text and len(text) <= 64:
+                            exit_ip = text
+                            break
+                    except Exception:
+                        continue
     except Exception as exc:
+        error = f"tor-exit-check: {type(exc).__name__}"
+    if not exit_ip:
         with _STATE_LOCK:
-            _STATE["last_error"] = f"exit-check-via-tor: {type(exc).__name__}"
+            _STATE["last_error"] = error or "exit-check-via-tor: no-ip"
         return
     country = ""
     if exit_ip:
