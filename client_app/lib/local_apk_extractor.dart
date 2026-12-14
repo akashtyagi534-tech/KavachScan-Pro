@@ -13,6 +13,9 @@ class LocalApkExtraction {
   final List<String> hosts;
   final List<String> origins;
   final List<String> endpoints;
+  final List<String> apiRoutes;
+  final List<String> loginEndpoints;
+  final List<String> walletEndpoints;
   final String transactionUrl;
   final String balanceUrl;
   final String loginUrl;
@@ -24,6 +27,9 @@ class LocalApkExtraction {
     required this.hosts,
     required this.origins,
     required this.endpoints,
+    this.apiRoutes = const [],
+    this.loginEndpoints = const [],
+    this.walletEndpoints = const [],
     required this.transactionUrl,
     required this.balanceUrl,
     required this.loginUrl,
@@ -31,13 +37,16 @@ class LocalApkExtraction {
     required this.scannedEntries,
   });
 
-  bool get hasUrls => urls.isNotEmpty;
+  bool get hasUrls => urls.isNotEmpty || endpoints.isNotEmpty;
 
   static const empty = LocalApkExtraction(
     urls: [],
     hosts: [],
     origins: [],
     endpoints: [],
+    apiRoutes: [],
+    loginEndpoints: [],
+    walletEndpoints: [],
     transactionUrl: '',
     balanceUrl: '',
     loginUrl: '',
@@ -50,6 +59,9 @@ class LocalApkExtraction {
         'hosts': hosts,
         'origins': origins,
         'endpoints': endpoints,
+        'api_routes': apiRoutes,
+        'login_endpoints': loginEndpoints,
+        'wallet_endpoints': walletEndpoints,
         'suggested_transaction_url': transactionUrl,
         'suggested_balance_url': balanceUrl,
         'suggested_login_url': loginUrl,
@@ -142,19 +154,41 @@ class LocalApkExtractor {
 
   static const _mutationHints = [
     'recharge', 'deposit', 'createorder', 'create-order', 'order', 'claim',
-    'bonus', 'withdraw', 'payout', 'bet', 'spin', 'credit', 'pay',
+    'bonus', 'withdraw', 'payout', 'bet', 'spin', 'credit', 'pay', 'topup',
   ];
-  static const _balanceHints = ['balance', 'userinfo', 'user-info', 'profile', 'wallet'];
+  static const _balanceHints = ['balance', 'userinfo', 'user-info', 'profile', 'wallet', 'coins'];
   static const _authHints = ['login', 'auth', 'signin', 'sign-in', 'token', 'otp'];
+  static const _loginHints = [
+    '/login', '/signin', '/sign-in', '/auth', '#/login', '/h5', '/otp',
+  ];
+  static const _routeHints = [
+    'recharge', 'deposit', 'createorder', 'create-order', 'order', 'claim',
+    'bonus', 'withdraw', 'payout', 'bet', 'spin', 'credit', 'pay', 'topup',
+    'balance', 'userinfo', 'user-info', 'profile', 'wallet', 'coins',
+    'login', 'auth', 'signin', 'sign-in', 'token', 'otp',
+    'api', 'v1', 'v2', 'v3', 'app', 'h5', 'game', 'user', 'order', 'pay',
+  ];
 
   static final _urlRegex =
       RegExp(r'https?://[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%\-]{4,300}');
+
+  /// JS/HTML string literals and DEX printable-string lines that look like
+  /// relative API / login / wallet routes.
+  static final _routeRegex = RegExp(
+    r'''["'`](/[A-Za-z0-9][A-Za-z0-9._~/?=&%\-]{2,140})["'`]'''
+    r'''|(?:^|\n)(/[A-Za-z0-9][A-Za-z0-9._~/?=&%\-]{2,140})(?=\n|$)''',
+    multiLine: true,
+  );
 
   static const _ignoreExtensions = [
     '.dtd', '.xsd', '.xsl', '.xslt', '.svg', '.ttf', '.otf', '.png', '.jpg',
     '.jpeg', '.gif', '.webp', '.mp3', '.ogg', '.ico', '.woff', '.woff2',
   ];
   static const _ignorePathParts = ['/licenses/', '/schemas/', '/tr/', '/xml/', '/schema/'];
+  static const _ignoreRoutePrefixes = [
+    '/data/', '/storage/', '/system/', '/proc/', '/sdcard/', '/mnt/',
+    '/assets/', '/res/', '/android_asset/', '/vendor/', '/apex/',
+  ];
 
   static bool _ignoreUrl(String url) {
     final low = url.toLowerCase();
@@ -267,6 +301,7 @@ class LocalApkExtractor {
   }) async {
     final watch = Stopwatch()..start();
     final found = <String>{};
+    final routes = <String>{};
     var scanned = 0;
     var processedBytes = 0;
     const maxProcessedBytes = 44 * 1024 * 1024;
@@ -304,6 +339,20 @@ class LocalApkExtractor {
         found.add(url);
         if (found.length >= 400) break;
       }
+      // v5.0.0 - capture relative login / wallet / payment / game routes so a
+      // root domain can be combined into a full callable endpoint chip.
+      for (final match in _routeRegex.allMatches(text)) {
+        final rawRoute = (match.group(1) ?? match.group(2) ?? '').trim();
+        if (rawRoute.isEmpty) continue;
+        final route = rawRoute.split('?').first.split('#').first;
+        if (route.length < 3 || route.length > 140) continue;
+        final low = route.toLowerCase();
+        if (!_routeHints.any(low.contains)) continue;
+        if (_ignoreUrl(route)) continue;
+        if (_ignoreRoutePrefixes.any(low.startsWith)) continue;
+        routes.add(route);
+        if (routes.length >= 140) break;
+      }
       if (found.length >= 400) break;
     }
 
@@ -330,20 +379,60 @@ class LocalApkExtractor {
       if (origins.length >= 12) break;
     }
 
-    final endpoints = urls.take(60).toList();
+    // Combine each discovered root origin with the relative routes found in
+    // assets/*.js|json|html, classes*.dex and lib/**/*.so.
+    final callable = <String>[];
+    for (final url in urls) {
+      callable.add(url);
+    }
+    for (final origin in origins.take(8)) {
+      for (final route in routes) {
+        final full = '$origin$route';
+        if (!callable.contains(full)) callable.add(full);
+        if (callable.length >= 240) break;
+      }
+      if (callable.length >= 240) break;
+    }
+    callable.sort((a, b) {
+      final rank = _rankUrl(a).compareTo(_rankUrl(b));
+      return rank != 0 ? rank : a.length.compareTo(b.length);
+    });
+
+    final endpointSet = <String>{};
+    for (final url in callable) {
+      endpointSet.add(url);
+    }
+    final endpoints = endpointSet.take(80).toList();
     String pick(List<String> hints) {
       for (final hint in hints) {
-        for (final url in urls) {
+        for (final url in endpoints) {
           if (url.toLowerCase().contains(hint)) return url;
         }
       }
       return '';
     }
 
+    final apiRoutes = routes.toList()..sort();
+    final loginEndpoints = endpoints
+        .where((u) => _loginHints.any((hint) => u.toLowerCase().contains(hint)))
+        .toSet()
+        .take(10)
+        .toList();
+    final walletEndpoints = endpoints
+        .where((u) {
+          final low = u.toLowerCase();
+          return _balanceHints.any(low.contains) || _mutationHints.any(low.contains);
+        })
+        .toSet()
+        .take(12)
+        .toList();
+
     final transactionUrl = pick(_mutationHints);
     final balanceUrl = pick(_balanceHints);
     final loginOrigin = origins.isNotEmpty ? origins.first : '';
-    final loginUrl = loginOrigin.isEmpty ? '' : '$loginOrigin/';
+    final loginUrl = loginEndpoints.isNotEmpty
+        ? loginEndpoints.first
+        : (loginOrigin.isEmpty ? '' : '$loginOrigin/');
 
     watch.stop();
     return LocalApkExtraction(
@@ -351,6 +440,9 @@ class LocalApkExtractor {
       hosts: hosts,
       origins: origins,
       endpoints: endpoints,
+      apiRoutes: apiRoutes,
+      loginEndpoints: loginEndpoints,
+      walletEndpoints: walletEndpoints,
       transactionUrl: transactionUrl.isNotEmpty
           ? transactionUrl
           : (endpoints.isNotEmpty ? endpoints.first : ''),

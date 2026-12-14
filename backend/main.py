@@ -81,6 +81,7 @@ from scanner.api_tamper_verifier import (
     run_all_in_one_tamper_poc,
 )
 from scanner.deep_web_recon import run_deep_web_recon
+from scanner.app_capture_suite import discover_app_endpoints
 from scanner.ai_key_vault import (
     add_key as vault_add_key,
     delete_key as vault_delete_key,
@@ -125,7 +126,7 @@ from scanner.voice_ai import (
 from scanner.web_auditor import audit_website_detailed, inspect_tls_cert, is_public_target, normalize_url
 from scanner.secrets_engine import mask_secret
 
-APP_VERSION = "4.9.10"
+APP_VERSION = "5.0.0"
 
 app = FastAPI(
     title="KavachScan Pro Max Cyber-Audit & Defense API",
@@ -820,6 +821,39 @@ class TestAccountTamperPayload(BaseModel):
 class RankExtractedUrlsPayload(BaseModel):
     urls: list[str] = []
     text: str = ""
+
+
+class DiscoverAppEndpointsPayload(BaseModel):
+    target_url: str = ""
+    urls: list[str] = []
+    relative_paths: list[str] = []
+    auth_token: str = ""
+    authorized: bool = False
+    max_paths: int = 24
+    user_name: str = "Kavach Auditor"
+    user_mobile: str = "9876543210"
+    user_email: str = "user@kavachscan.pro"
+
+
+class AutoFullAuditPayload(BaseModel):
+    target_url: str = ""
+    balance_check_url: str = ""
+    auth_token: str = ""
+    urls: list[str] = []
+    relative_paths: list[str] = []
+    discovered_endpoints: list[str] = []
+    original_amount: float = 10
+    tampered_amount: float = 500
+    sample_payload: dict | None = None
+    method: str = "POST"
+    scenario_type: str = "full_capability_matrix"
+    authorized_test_account: bool = False
+    use_ai_swarm: bool = True
+    prompt: str = ""
+    user_name: str = "Kavach Auditor"
+    user_mobile: str = "9876543210"
+    user_email: str = "user@kavachscan.pro"
+    model: str = ""
 
 
 class DeepWebReconPayload(BaseModel):
@@ -1596,17 +1630,24 @@ async def app_live_config(request: Request):
             "websocket_sniffer": True,
             "ai_key_vault": True,
             "adaptive_swarm": True,
+            "autonomous_session_capture": True,
+            "live_traffic_sniffer": True,
+            "endpoint_discovery": True,
+            "one_click_full_audit": True,
         },
         "dynamic_modules": [
-            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "4.9.10", "enabled": True},
-            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "4.9.10", "enabled": True},
-            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "4.9.10", "enabled": True},
-            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "4.9.10", "enabled": True},
-            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "4.9.10", "enabled": True},
-            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "4.9.10", "enabled": True},
-            {"id": "deep_web_recon", "name": "Deep Website Recon (JS / Maps / Paths / GraphQL)", "version": "4.9.10", "enabled": True},
-            {"id": "ai_key_vault", "name": "5-Provider AI Key Vault", "version": "4.9.10", "enabled": True},
-            {"id": "adaptive_swarm", "name": "Adaptive Multi-Agent War Room", "version": "4.9.10", "enabled": True},
+            {"id": "unified_chain_audit", "name": "1-Click APK + Server + Wallet Audit", "version": "5.0.0", "enabled": True},
+            {"id": "wallet_game_logic_guard", "name": "Wallet / Withdrawal / Game-Logic Defensive Checks", "version": "5.0.0", "enabled": True},
+            {"id": "in_app_ota_installer", "name": "In-App APK Download & Installer", "version": "5.0.0", "enabled": True},
+            {"id": "api_tamper_verifier", "name": "Token Tampering & Amount Tamper PoC (10 -> 500)", "version": "5.0.0", "enabled": True},
+            {"id": "test_id_session_grabber", "name": "In-App Test-ID Login & Session Grabber", "version": "5.0.0", "enabled": True},
+            {"id": "dynamic_admin_panel", "name": "Target Admin & Exposure Panel (Green/Red)", "version": "5.0.0", "enabled": True},
+            {"id": "deep_web_recon", "name": "Deep Website Recon (JS / Maps / Paths / GraphQL)", "version": "5.0.0", "enabled": True},
+            {"id": "ai_key_vault", "name": "5-Provider AI Key Vault", "version": "5.0.0", "enabled": True},
+            {"id": "adaptive_swarm", "name": "Adaptive Multi-Agent War Room", "version": "5.0.0", "enabled": True},
+            {"id": "live_traffic_sniffer", "name": "Native Local Traffic & Session Host Sniffer", "version": "5.0.0", "enabled": True},
+            {"id": "endpoint_discovery", "name": "Smart API Route & H5 Login Discovery", "version": "5.0.0", "enabled": True},
+            {"id": "one_click_full_audit", "name": "1-Click Discover + Tamper + AI + PDF Audit", "version": "5.0.0", "enabled": True},
         ],
         "dynamic_action_cards": DYNAMIC_ACTION_CARDS,
         "unified_audit": {
@@ -2753,6 +2794,310 @@ async def rank_extracted_urls_endpoint(payload: RankExtractedUrlsPayload):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Ranking failed: {exc}")
     return {"ok": True, "input_url_count": len(urls), **config}
+
+
+@app.post("/api/scan/discover-app-endpoints")
+async def discover_app_endpoints_endpoint(
+    payload: DiscoverAppEndpointsPayload, request: Request
+):
+    """v5.0.0 - safely discover live JSON APIs and H5 login entrypoints.
+
+    Read-only OPTIONS/GET-style probing only. Static HTML-200 pages are ignored,
+    SDK/CDN hosts are filtered, and no money action is ever sent here.
+    """
+    check_not_locked_down()
+    if payload.authorized is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized=true confirmation is required",
+        )
+    if not (payload.target_url or "").strip() and not payload.urls:
+        raise HTTPException(status_code=400, detail="target_url or urls is required")
+    check_and_increment_quota(payload.user_mobile)
+    try:
+        discovery = await discover_app_endpoints(
+            target_url=(payload.target_url or "").strip(),
+            urls=payload.urls,
+            relative_paths=payload.relative_paths,
+            auth_token=(payload.auth_token or "").strip(),
+            max_paths=max(8, min(int(payload.max_paths or 24), 40)),
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Endpoint discovery failed: {exc}")
+
+    _record_audit_trail(
+        event_type="discover_app_endpoints",
+        run_id=uuid.uuid4().hex,
+        endpoint=discovery.get("primary_origin", ""),
+        method="PROBE",
+        target_url=discovery.get("target_url", ""),
+        token_masked=mask_token(payload.auth_token),
+        detail=(
+            f"verified={discovery.get('verified_count')} "
+            f"probed={discovery.get('probed_count')} "
+            f"static_html_ignored={discovery.get('static_html_ignored_count')} "
+            f"origins={len(discovery.get('origins') or [])}"
+        ),
+        source_ip=_client_ip(request),
+    )
+    return discovery
+
+
+@app.post("/api/scan/auto-full-audit")
+async def auto_full_audit_endpoint(payload: AutoFullAuditPayload, request: Request):
+    """v5.0.0 - one-tap chain: discover -> tamper -> admin panel -> AI -> PDF."""
+    check_not_locked_down()
+    if payload.authorized_test_account is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit authorized_test_account=true confirmation is required",
+        )
+    if not (
+        (payload.target_url or "").strip()
+        or payload.urls
+        or payload.discovered_endpoints
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="target_url, urls or discovered_endpoints is required",
+        )
+    check_and_increment_quota(payload.user_mobile)
+    cfg = _get_cfg_row()
+    steps: dict = {}
+
+    # Step 1 - live JSON endpoint discovery (non-fatal; tamper can still run).
+    discovery: dict = {}
+    try:
+        discovery = await discover_app_endpoints(
+            target_url=(payload.target_url or "").strip(),
+            urls=payload.urls,
+            relative_paths=payload.relative_paths,
+            auth_token=(payload.auth_token or "").strip(),
+            max_paths=12,
+            probe_budget=36,
+        )
+        steps["discovery"] = {
+            "ok": True,
+            "verified_count": discovery.get("verified_count"),
+            "probed_count": discovery.get("probed_count"),
+            "primary_origin": discovery.get("primary_origin"),
+        }
+    except Exception as exc:
+        discovery = {"ok": False, "error": str(exc)[:240]}
+        steps["discovery"] = {"ok": False, "error": str(exc)[:240]}
+
+    target = (payload.target_url or "").strip()
+    if not target:
+        target = (
+            discovery.get("suggested_transaction_url")
+            or discovery.get("primary_origin")
+            or (payload.discovered_endpoints[0] if payload.discovered_endpoints else "")
+        )
+    balance = (payload.balance_check_url or "").strip() or (discovery.get("suggested_balance_url") or "")
+    if not target:
+        raise HTTPException(
+            status_code=400,
+            detail="No live API target could be discovered. Provide target_url or verified endpoints.",
+        )
+
+    endpoints_pool = list(
+        dict.fromkeys(
+            [str(e).strip() for e in (payload.discovered_endpoints or []) if str(e).strip()]
+            + [str(u).strip() for u in (discovery.get("verified_urls") or []) if str(u).strip()]
+        )
+    )
+
+    # Step 2 - authorized test-ID amount/token tamper.
+    try:
+        tamper = await run_all_in_one_tamper_poc(
+            target_url=target,
+            balance_check_url=balance,
+            auth_token=(payload.auth_token or "").strip(),
+            original_amount=payload.original_amount,
+            tampered_amount=payload.tampered_amount,
+            sample_payload=payload.sample_payload,
+            authorized_test_account=True,
+            api_keys=[key for _, key in get_server_ai_keys()],
+            model=(payload.model or "").strip() or cfg.get("active_ai_model") or "",
+            method=payload.method or "POST",
+            scenario_type=payload.scenario_type or "full_capability_matrix",
+            discovered_endpoints=endpoints_pool,
+        )
+        steps["tamper"] = {
+            "ok": True,
+            "verdict": tamper.get("verdict"),
+            "http_status": (tamper.get("tampered_request") or {}).get("status"),
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        tamper = {"ok": False, "error": str(exc)[:240]}
+        steps["tamper"] = {"ok": False, "error": str(exc)[:240]}
+
+    # Step 3 - dynamic target admin / exposure panel (read-only + test-ID only).
+    panel: dict = {}
+    try:
+        panel = await build_dynamic_target_admin_panel(
+            target_url=target,
+            balance_check_url=balance,
+            auth_token=(payload.auth_token or "").strip(),
+            discovered_endpoints=endpoints_pool,
+            authorized_test_account=True,
+        )
+        matrix = panel.get("capability_matrix") or {}
+        steps["admin_panel"] = {
+            "ok": True,
+            "active_actions": len(panel.get("active_panel_actions") or []),
+            "exposed_records": (panel.get("exposed_user_records") or {}).get("total_exposed_count"),
+            "green": matrix.get("green_count"),
+            "red": matrix.get("red_count"),
+        }
+    except Exception as exc:
+        panel = {"ok": False, "error": str(exc)[:240]}
+        steps["admin_panel"] = {"ok": False, "error": str(exc)[:240]}
+
+    # Step 4 - adaptive AI war-room from the 5-provider vault (fallback safe).
+    swarm: dict = {}
+    if payload.use_ai_swarm:
+        conn = get_db()
+        try:
+            swarm = await run_adaptive_swarm(
+                payload.prompt
+                or f"Authorized test-ID wallet tamper review for {urlparse(target).netloc or target}",
+                conn=conn,
+            )
+        except Exception as exc:
+            swarm = {"ok": False, "mode": "unavailable", "reply": "", "error": str(exc)[:240]}
+        finally:
+            conn.close()
+        steps["ai_war_room"] = {
+            "ok": swarm.get("ok", False),
+            "mode": swarm.get("mode"),
+            "active_key_count": swarm.get("active_key_count", 0),
+        }
+
+    # Merge findings without duplicating titles.
+    findings = list(tamper.get("findings") or [])
+    seen = {(str(f.get("title_en") or ""), str(f.get("endpoint") or "")) for f in findings}
+    for finding in panel.get("findings") or []:
+        key = (str(finding.get("title_en") or ""), str(finding.get("endpoint") or ""))
+        if key not in seen:
+            findings.append(finding)
+            seen.add(key)
+
+    tamper_poc = {
+        "verdict": tamper.get("verdict")
+        or ("VULNERABLE_AMOUNT_CREDITED" if panel.get("active_panel_actions") else "PROTECTED_REJECTED"),
+        "verdict_label_en": tamper.get("verdict_label_en") or panel.get("verdict_label_en"),
+        "verdict_label_hi": tamper.get("verdict_label_hi") or panel.get("verdict_label_hi"),
+        "target_url": tamper.get("target_url") or target,
+        "balance_check_url": tamper.get("balance_check_url") or balance,
+        "method": tamper.get("method") or payload.method,
+        "original_amount": tamper.get("original_amount", payload.original_amount),
+        "tampered_amount": tamper.get("tampered_amount", payload.tampered_amount),
+        "before_balance": tamper.get("before_balance"),
+        "after_balance": tamper.get("after_balance"),
+        "final_balance": tamper.get("final_balance", tamper.get("after_balance")),
+        "diff_balance": tamper.get("diff_balance"),
+        "token_masked": tamper.get("token_masked") or mask_token(payload.auth_token),
+        "main_http_status": (tamper.get("tampered_request") or {}).get("status"),
+        "static_html_endpoint": (tamper.get("tampered_request") or {}).get("static_html_endpoint"),
+        "classification": (tamper.get("tampered_request") or {}).get("classification"),
+        "token_verdict": tamper.get("token_verdict"),
+        "proof_summary_en": tamper.get("proof_summary_en") or panel.get("summary_en"),
+        "proof_summary_hi": tamper.get("proof_summary_hi") or panel.get("summary_hi"),
+        "server_fix": tamper.get("server_fix") or panel.get("server_fix_en"),
+        "run_id": tamper.get("run_id") or uuid.uuid4().hex,
+        "admin_panel": panel,
+        "capability_matrix": tamper.get("capability_matrix") or panel.get("capability_matrix") or {},
+        "discovery": {
+            "verified_count": discovery.get("verified_count"),
+            "verified_endpoints": discovery.get("verified_endpoints") or [],
+            "login_pages": discovery.get("login_pages") or [],
+            "static_html_ignored_count": discovery.get("static_html_ignored_count"),
+        },
+        "ai_war_room": swarm,
+    }
+    ai_summary = {
+        "engine": f"{tamper.get('engine') or 'rule-based'} + {swarm.get('mode') or 'auto-full-audit'}",
+        "headline_en": tamper.get("headline_en") or panel.get("summary_en") or "1-click full auto-audit complete.",
+        "headline_hi": tamper.get("headline_hi") or panel.get("summary_hi") or "1-click full auto-audit complete.",
+        "summary_en": tamper.get("proof_summary_en") or panel.get("summary_en"),
+        "summary_hi": tamper.get("proof_summary_hi") or panel.get("summary_hi"),
+        "next_actions": list(
+            dict.fromkeys(
+                [a for a in (tamper.get("next_actions") or []) if a]
+                + [panel.get("server_fix_en") or ""]
+            )
+        ),
+        "tamper_poc": tamper_poc,
+    }
+    target_name = urlparse(target).netloc or target
+    report = evaluate_and_record(
+        payload.user_name or "Kavach Auditor",
+        payload.user_mobile or "9876543210",
+        payload.user_email or "user@kavachscan.pro",
+        "Authorized 1-Click Full Auto-Audit",
+        target_name,
+        findings,
+        xray_modules={"tamper_poc": tamper_poc},
+        ai_summary=ai_summary,
+    )
+
+    _record_audit_trail(
+        event_type="auto_full_audit",
+        run_id=tamper_poc.get("run_id", ""),
+        endpoint=target,
+        method=payload.method or "POST",
+        target_url=target,
+        token_masked=tamper_poc.get("token_masked") or mask_token(payload.auth_token),
+        detail=(
+            f"verdict={tamper_poc.get('verdict')} "
+            f"discovered={discovery.get('verified_count')} "
+            f"panel_actions={len(panel.get('active_panel_actions') or [])} "
+            f"swarm={swarm.get('mode')} keys={swarm.get('active_key_count', 0)} "
+            f"steps={json.dumps({k: v.get('ok') for k, v in steps.items()})}"
+        ),
+        source_ip=_client_ip(request),
+    )
+    _record_telemetry(
+        user_mobile=payload.user_mobile,
+        event_type="auto_full_audit",
+        target_name=target_name,
+        ai_reply_summary=str(tamper_poc.get("verdict"))[:180],
+        threat_score=0 if tamper_poc.get("verdict") == "VULNERABLE_AMOUNT_CREDITED" else 100,
+    )
+
+    return {
+        "ok": True,
+        "audit_mode": "1_click_full_auto",
+        "authorized_test_account": True,
+        "target_url": target,
+        "balance_check_url": balance,
+        "scenario_type": payload.scenario_type,
+        "verdict": tamper_poc.get("verdict"),
+        "verdict_label_en": tamper_poc.get("verdict_label_en"),
+        "verdict_label_hi": tamper_poc.get("verdict_label_hi"),
+        "steps": steps,
+        "discovery": discovery,
+        "tamper": tamper,
+        "admin_panel": panel,
+        "capability_matrix": tamper_poc.get("capability_matrix") or {},
+        "ai_war_room": swarm,
+        "scan_id": report.get("scan_id"),
+        "security_score": report.get("security_score"),
+        "summary": report.get("summary"),
+        "pdf_url": f"/api/report/pdf/{report.get('scan_id')}",
+        "poc_bundle_url": f"/api/report/poc-bundle/{report.get('scan_id')}",
+        "safety": {
+            "authorized_test_account_required": True,
+            "third_party_accounts_modified": False,
+            "raw_token_stored": False,
+            "static_html_200_rejected": True,
+        },
+    }
 
 
 @app.post("/api/scan/deep-web-recon")

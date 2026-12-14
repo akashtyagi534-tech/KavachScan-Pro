@@ -194,11 +194,24 @@ jobs:
           '''
           if 'application/vnd.android.package-archive' not in m:
               m = m.replace('</activity>', intent_filters + '\n        </activity>', 1)
+          vpn_service_xml = '''
+              <service
+                  android:name=".KavachPacketSnifferVpn"
+                  android:permission="android.permission.BIND_VPN_SERVICE"
+                  android:exported="true">
+                  <intent-filter>
+                      <action android:name="android.net.VpnService"/>
+                  </intent-filter>
+              </service>
+          '''
+          if 'KavachPacketSnifferVpn' not in m:
+              m = m.replace('</application>', vpn_service_xml + '\n    </application>', 1)
           with open(manifest_path, 'w') as f: f.write(m)
           kt_path = 'android/app/src/main/kotlin/com/kavachscan/client/kavachscan_client/MainActivity.kt'
           kt_code = '''
           package com.kavachscan.client.kavachscan_client
 
+          import android.app.Activity
           import android.content.Intent
           import android.content.pm.ApplicationInfo
           import android.content.pm.PackageManager
@@ -206,6 +219,7 @@ jobs:
           import android.graphics.Canvas
           import android.graphics.drawable.BitmapDrawable
           import android.net.Uri
+          import android.net.VpnService
           import android.os.Build
           import android.os.Bundle
           import android.provider.OpenableColumns
@@ -223,8 +237,11 @@ jobs:
               private val CHANNEL = "com.kavachscan/shared_file"
               private val INSTALLED_APPS_CHANNEL = "com.kavachscan/installed_apps"
               private val UPDATER_CHANNEL = "com.kavachscan/updater"
+              private val TRAFFIC_CHANNEL = "com.kavachscan.pro/traffic_sniffer"
+              private val VPN_CONSENT_REQUEST = 7109
               private var pendingPath: String? = null
               private var methodChannel: MethodChannel? = null
+              private var trafficChannel: MethodChannel? = null
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -310,6 +327,59 @@ jobs:
                       } else {
                           result.notImplemented()
                       }
+                  }
+
+                  // v5.0.0 - local VPN-based session capture (no root required).
+                  val traffic = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TRAFFIC_CHANNEL)
+                  trafficChannel = traffic
+                  KavachSnifferBridge.channel = traffic
+                  traffic.setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "startSniffer" -> {
+                              val consent = VpnService.prepare(this)
+                              if (consent != null) {
+                                  startActivityForResult(consent, VPN_CONSENT_REQUEST)
+                                  result.success(mapOf("ok" to false, "running" to false, "needsConsent" to true))
+                              } else {
+                                  startKavachSniffer()
+                                  result.success(mapOf("ok" to true, "running" to true))
+                              }
+                          }
+                          "stopSniffer" -> {
+                              stopService(Intent(this, KavachPacketSnifferVpn::class.java))
+                              KavachSnifferBridge.isRunning = false
+                              result.success(mapOf("ok" to true, "running" to false))
+                          }
+                          "isRunning" -> result.success(mapOf("running" to KavachSnifferBridge.isRunning))
+                          "getCapturedEvents" -> result.success(KavachSnifferBridge.snapshot())
+                          "clearCapturedEvents" -> {
+                              KavachSnifferBridge.clear()
+                              result.success(true)
+                          }
+                          else -> result.notImplemented()
+                      }
+                  }
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == VPN_CONSENT_REQUEST) {
+                      if (resultCode == Activity.RESULT_OK) startKavachSniffer()
+                  }
+              }
+
+              override fun onDestroy() {
+                  if (KavachSnifferBridge.channel === trafficChannel) {
+                      KavachSnifferBridge.channel = null
+                  }
+                  KavachSnifferBridge.isRunning = false
+                  super.onDestroy()
+              }
+
+              private fun startKavachSniffer() {
+                  try {
+                      startService(Intent(this, KavachPacketSnifferVpn::class.java))
+                  } catch (_: Exception) {
                   }
               }
 
@@ -422,6 +492,374 @@ jobs:
           }
           '''
           with open(kt_path, 'w') as f: f.write(textwrap.dedent(kt_code).lstrip())
+
+          vpn_kt_path = 'android/app/src/main/kotlin/com/kavachscan/client/kavachscan_client/KavachPacketSnifferVpn.kt'
+          vpn_kt_code = '''
+          package com.kavachscan.client.kavachscan_client
+
+          import android.content.Intent
+          import android.net.VpnService
+          import android.os.ParcelFileDescriptor
+          import io.flutter.plugin.common.MethodChannel
+          import java.io.FileInputStream
+          import java.io.FileOutputStream
+          import java.net.DatagramPacket
+          import java.net.DatagramSocket
+          import java.net.InetAddress
+          import java.net.InetSocketAddress
+          import java.util.Collections
+          import java.util.concurrent.atomic.AtomicBoolean
+
+          /**
+           * v5.0.0 - local, no-root session host observer.
+           *
+           * The tunnel routes ONLY the loopback DNS sink (10.111.0.1/32), so app
+           * DNS lookups reveal the real backend / game / payment hostnames while
+           * all normal TCP traffic keeps flowing untouched through the device's
+           * own network stack. Queries are forwarded to 1.1.1.1 over a protected
+           * socket, so connectivity is never black-holed.
+           *
+           * TLS SNI / HTTP Host parsers are included for plaintext or future
+           * routed flows; they never mutate or block a packet.
+           */
+          object KavachSnifferBridge {
+              @Volatile var channel: MethodChannel? = null
+              @Volatile var isRunning: Boolean = false
+              private val events = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+              private val seen = Collections.synchronizedSet(mutableSetOf<String>())
+
+              fun emit(event: Map<String, Any>) {
+                  val key = "${event["host"]}|${event["method"]}|${event["url"]}"
+                  if (key.isNotEmpty() && !seen.add(key)) return
+                  synchronized(events) {
+                      events.add(event)
+                      while (events.size > 80) events.removeAt(0)
+                  }
+                  channel?.invokeMethod("onTrafficEvent", event)
+              }
+
+              fun snapshot(): List<Map<String, Any>> = synchronized(events) { events.toList() }
+
+              fun clear() {
+                  synchronized(events) { events.clear() }
+                  synchronized(seen) { seen.clear() }
+              }
+          }
+
+          class KavachPacketSnifferVpn : VpnService() {
+              companion object {
+                  private const val VPN_ADDRESS = "10.111.0.2"
+                  private const val DNS_ADDRESS = "10.111.0.1"
+                  private const val UPSTREAM_DNS = "1.1.1.1"
+                  private val NOISE = arrayOf(
+                      "google", "gstatic", "googleapis", "crashlytics", "firebase",
+                      "facebook", "adjust", "appsflyer", "branch.io", "onesignal",
+                      "umeng", "bugly", "sentry.io", "doubleclick", "unity3d",
+                      "cocos", "cloudflare", "amazonaws", "schema.org"
+                  )
+              }
+
+              private var tun: ParcelFileDescriptor? = null
+              private var output: FileOutputStream? = null
+              private var worker: Thread? = null
+              private val running = AtomicBoolean(false)
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (running.get()) return START_STICKY
+                  val builder = VpnService.Builder()
+                  builder.setSession("KavachScan Session Capture")
+                  builder.addAddress(VPN_ADDRESS, 32)
+                  builder.addDnsServer(DNS_ADDRESS)
+                  builder.addRoute(DNS_ADDRESS, 32)
+                  try {
+                      builder.addDisallowedApplication(packageName)
+                  } catch (_: Exception) {
+                  }
+                  val pfd = try {
+                      builder.establish()
+                  } catch (_: Exception) {
+                      null
+                  }
+                  if (pfd == null) {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  tun = pfd
+                  output = FileOutputStream(pfd.fileDescriptor)
+                  running.set(true)
+                  KavachSnifferBridge.isRunning = true
+                  worker = Thread { readLoop(pfd) }.also {
+                      it.isDaemon = true
+                      it.start()
+                  }
+                  return START_STICKY
+              }
+
+              private fun readLoop(pfd: ParcelFileDescriptor) {
+                  val input = FileInputStream(pfd.fileDescriptor)
+                  val buffer = ByteArray(32767)
+                  while (running.get()) {
+                      val length = try {
+                          input.read(buffer)
+                      } catch (_: Exception) {
+                          break
+                      }
+                      if (length <= 0) continue
+                      try {
+                          handlePacket(buffer, length)
+                      } catch (_: Exception) {
+                      }
+                  }
+                  try {
+                      input.close()
+                  } catch (_: Exception) {
+                  }
+              }
+
+              private fun handlePacket(packet: ByteArray, length: Int) {
+                  if (length < 28) return
+                  val version = (packet[0].toInt() shr 4) and 0x0F
+                  if (version != 4) return
+                  val ihl = (packet[0].toInt() and 0x0F) * 4
+                  if (ihl < 20 || length < ihl + 8) return
+                  val protocol = packet[9].toInt() and 0xFF
+                  if (protocol == 6) {
+                      handleTcpPacket(packet, ihl, length)
+                      return
+                  }
+                  if (protocol != 17) return
+                  val dstIp = ipString(packet, 16)
+                  if (dstIp != DNS_ADDRESS) return
+                  val srcPort = u16(packet, ihl)
+                  val dstPort = u16(packet, ihl + 2)
+                  if (dstPort != 53) return
+                  val udpLen = u16(packet, ihl + 4)
+                  val payloadStart = ihl + 8
+                  val payloadEnd = minOf(length, ihl + udpLen)
+                  if (payloadEnd <= payloadStart) return
+                  val query = packet.copyOfRange(payloadStart, payloadEnd)
+                  val host = parseDnsQuestion(query) ?: return
+                  if (host.isEmpty()) return
+                  val low = host.lowercase()
+                  if (NOISE.any { low.contains(it) }) return
+                  emitHost(host, "DNS")
+                  forwardDns(query, ipString(packet, 12), srcPort)
+              }
+
+              private fun handleTcpPacket(packet: ByteArray, ihl: Int, length: Int) {
+                  val dstPort = u16(packet, ihl + 2)
+                  if (dstPort != 443 && dstPort != 80) return
+                  val dataOffset = ((packet[ihl + 12].toInt() shr 4) and 0x0F) * 4
+                  val payloadStart = ihl + dataOffset
+                  if (payloadStart >= length) return
+                  val payload = packet.copyOfRange(payloadStart, length)
+                  val host = if (dstPort == 443) parseTlsSni(payload) else parseHttpHost(payload)
+                  if (!host.isNullOrEmpty()) {
+                      val low = host.lowercase()
+                      if (!NOISE.any { low.contains(it) }) emitHost(host, if (dstPort == 443) "SNI" else "HTTP")
+                  }
+              }
+
+              private fun emitHost(host: String, method: String) {
+                  KavachSnifferBridge.emit(
+                      mapOf(
+                          "host" to host,
+                          "sni" to host,
+                          "url" to "https://$host",
+                          "method" to method,
+                          "kind" to "api",
+                          "port" to 443
+                      )
+                  )
+              }
+
+              private fun forwardDns(query: ByteArray, clientIp: String, clientPort: Int) {
+                  val socket = DatagramSocket()
+                  try {
+                      protect(socket)
+                      socket.soTimeout = 6000
+                      val upstream = InetSocketAddress(InetAddress.getByName(UPSTREAM_DNS), 53)
+                      socket.send(DatagramPacket(query, query.size, upstream))
+                      val responseBuffer = ByteArray(4096)
+                      val responsePacket = DatagramPacket(responseBuffer, responseBuffer.size)
+                      socket.receive(responsePacket)
+                      val response = responsePacket.data.copyOfRange(
+                          responsePacket.offset,
+                          responsePacket.offset + responsePacket.length
+                      )
+                      writeDnsResponse(response, clientIp, clientPort)
+                  } catch (_: Exception) {
+                  } finally {
+                      try {
+                          socket.close()
+                      } catch (_: Exception) {
+                      }
+                  }
+              }
+
+              private fun writeDnsResponse(dns: ByteArray, clientIp: String, clientPort: Int) {
+                  val total = 20 + 8 + dns.size
+                  val buffer = ByteArray(total)
+                  buffer[0] = 0x45
+                  putU16(buffer, 2, total)
+                  putU16(buffer, 4, (System.nanoTime() and 0xFFFF).toInt())
+                  putU16(buffer, 6, 0x4000)
+                  buffer[8] = 64
+                  buffer[9] = 17
+                  writeIp(buffer, 12, DNS_ADDRESS)
+                  writeIp(buffer, 16, clientIp)
+                  putU16(buffer, 20, 53)
+                  putU16(buffer, 22, clientPort)
+                  putU16(buffer, 24, 8 + dns.size)
+                  putU16(buffer, 26, 0)
+                  System.arraycopy(dns, 0, buffer, 28, dns.size)
+                  putU16(buffer, 10, checksum(buffer, 0, 20))
+                  try {
+                      output?.write(buffer)
+                      output?.flush()
+                  } catch (_: Exception) {
+                  }
+              }
+
+              private fun parseDnsQuestion(packet: ByteArray): String? {
+                  if (packet.size < 13) return null
+                  var index = 12
+                  val labels = mutableListOf<String>()
+                  var guard = 0
+                  while (index < packet.size && guard < 32) {
+                      guard++
+                      val len = packet[index].toInt() and 0xFF
+                      index++
+                      if (len == 0) break
+                      if ((len and 0xC0) != 0) break
+                      if (index + len > packet.size) break
+                      labels.add(String(packet, index, len, Charsets.US_ASCII))
+                      index += len
+                  }
+                  if (labels.size < 2) return null
+                  return labels.joinToString(".")
+              }
+
+              private fun parseTlsSni(payload: ByteArray): String? {
+                  try {
+                      if (payload.size < 43) return null
+                      if ((payload[0].toInt() and 0xFF) != 0x16) return null
+                      var index = 5
+                      if (index + 4 > payload.size) return null
+                      if ((payload[index].toInt() and 0xFF) != 0x01) return null
+                      index += 4
+                      index += 2 + 32
+                      if (index >= payload.size) return null
+                      val sessionLen = payload[index].toInt() and 0xFF
+                      index += 1 + sessionLen
+                      if (index + 2 > payload.size) return null
+                      val cipherLen = u16(payload, index)
+                      index += 2 + cipherLen
+                      if (index >= payload.size) return null
+                      val compLen = payload[index].toInt() and 0xFF
+                      index += 1 + compLen
+                      if (index + 2 > payload.size) return null
+                      val extTotal = u16(payload, index)
+                      index += 2
+                      val end = minOf(payload.size, index + extTotal)
+                      while (index + 4 <= end) {
+                          val type = u16(payload, index)
+                          val len = u16(payload, index + 2)
+                          index += 4
+                          if (index + len > payload.size) break
+                          if (type == 0 && len >= 5) {
+                              var cursor = index + 2
+                              val nameType = payload[cursor].toInt() and 0xFF
+                              val nameLen = u16(payload, cursor + 1)
+                              cursor += 3
+                              if (nameType == 0 && cursor + nameLen <= payload.size) {
+                                  return String(payload, cursor, nameLen, Charsets.US_ASCII)
+                              }
+                          }
+                          index += len
+                      }
+                  } catch (_: Exception) {
+                  }
+                  return null
+              }
+
+              private fun parseHttpHost(payload: ByteArray): String? {
+                  try {
+                      val text = String(payload, Charsets.ISO_8859_1)
+                      if (!text.startsWith("GET ") && !text.startsWith("POST ") &&
+                          !text.startsWith("PUT ") && !text.startsWith("PATCH ") &&
+                          !text.startsWith("HEAD ")
+                      ) {
+                          return null
+                      }
+                      for (line in text.split("\r\n")) {
+                          if (line.lowercase().startsWith("host:")) {
+                              return line.substringAfter(":").trim()
+                          }
+                      }
+                  } catch (_: Exception) {
+                  }
+                  return null
+              }
+
+              private fun u16(data: ByteArray, offset: Int): Int {
+                  if (offset + 1 >= data.size) return 0
+                  return ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
+              }
+
+              private fun putU16(data: ByteArray, offset: Int, value: Int) {
+                  data[offset] = ((value shr 8) and 0xFF).toByte()
+                  data[offset + 1] = (value and 0xFF).toByte()
+              }
+
+              private fun ipString(data: ByteArray, offset: Int): String {
+                  return "${data[offset].toInt() and 0xFF}.${data[offset + 1].toInt() and 0xFF}." +
+                      "${data[offset + 2].toInt() and 0xFF}.${data[offset + 3].toInt() and 0xFF}"
+              }
+
+              private fun writeIp(data: ByteArray, offset: Int, ip: String) {
+                  val parts = ip.split(".")
+                  for (i in 0 until 4) {
+                      data[offset + i] = (parts.getOrNull(i)?.toIntOrNull() ?: 0).toByte()
+                  }
+              }
+
+              private fun checksum(data: ByteArray, offset: Int, length: Int): Int {
+                  var sum = 0
+                  var index = offset
+                  val end = offset + length
+                  while (index + 1 < end) {
+                      sum += u16(data, index)
+                      index += 2
+                  }
+                  if (index < end) sum += (data[index].toInt() and 0xFF) shl 8
+                  while ((sum shr 16) != 0) sum = (sum and 0xFFFF) + (sum shr 16)
+                  return sum.inv() and 0xFFFF
+              }
+
+              override fun onRevoke() {
+                  stopSelf()
+                  super.onRevoke()
+              }
+
+              override fun onDestroy() {
+                  running.set(false)
+                  KavachSnifferBridge.isRunning = false
+                  try {
+                      output?.close()
+                  } catch (_: Exception) {
+                  }
+                  try {
+                      tun?.close()
+                  } catch (_: Exception) {
+                  }
+                  output = null
+                  tun = null
+                  super.onDestroy()
+              }
+          }
+          '''
+          with open(vpn_kt_path, 'w') as f: f.write(textwrap.dedent(vpn_kt_code).lstrip())
           PYEOF
           flutter pub get
           for attempt in 1 2 3; do
